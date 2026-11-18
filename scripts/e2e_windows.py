@@ -26,6 +26,10 @@ if sys.platform != "win32":
     print("Windows only")
     sys.exit(0)
 
+for _stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CONFIG_DIR = tempfile.mkdtemp(prefix="easydict-e2e-")

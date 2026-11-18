@@ -361,6 +361,9 @@ def setup_logging(verbose: bool = False) -> None:
     except OSError:
         pass
     if sys.stderr is not None:
+        if hasattr(sys.stderr, "reconfigure"):
+            # Chinese log messages must not raise on a cp1252/cp936 console
+            sys.stderr.reconfigure(errors="backslashreplace")
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)

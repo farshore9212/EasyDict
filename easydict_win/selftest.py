@@ -186,6 +186,8 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
     text = json.dumps(out, ensure_ascii=False, indent=2, default=str)
     if report == "-":
         if sys.stdout is not None:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(errors="backslashreplace")
             print(text)
     else:
         Path(report).write_text(text, encoding="utf-8")
