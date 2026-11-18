@@ -39,6 +39,13 @@ jobs:
           Get-Content selftest-source.json
           exit $code
 
+      - name: End-to-end interaction tests (SendInput vs. Notepad + full app)
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          python scripts/e2e_windows.py e2e-report.json
+          exit $LASTEXITCODE
+
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm easydict.spec
 
@@ -56,6 +63,15 @@ jobs:
           Compress-Archive -Path dist\Easydict -DestinationPath "dist\Easydict-$version-win-x64-portable.zip"
           & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$version" installer.iss
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            selftest-*.json
+            e2e-report.json
 
       - uses: actions/upload-artifact@v4
         with:

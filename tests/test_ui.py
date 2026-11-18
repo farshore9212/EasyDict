@@ -81,3 +81,19 @@ def test_settings_dialog_collect(store, qtbot):
 def test_theme_assets():
     assert "QToolButton" in stylesheet(LIGHT)
     assert not icon("copy", "#000000").isNull()
+
+
+def test_popup_button(qtbot):
+    from easydict_win.ui.popup_button import PopupButton
+    p = PopupButton(LIGHT)
+    qtbot.addWidget(p)
+    fired = []
+    p.triggered.connect(lambda: fired.append(1))
+    p.popup()
+    assert p.isVisible()
+    p._hover_timer.start()
+    qtbot.waitUntil(lambda: fired == [1], timeout=2000)
+    assert not p.isVisible()
+    p.popup()
+    p._hide_timer.start(30)
+    qtbot.waitUntil(lambda: not p.isVisible(), timeout=2000)

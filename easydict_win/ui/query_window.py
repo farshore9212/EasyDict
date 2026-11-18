@@ -174,16 +174,16 @@ class QueryWindow(QWidget):
         lay.addLayout(lrow)
 
         # --- results
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.results_scroll = QScrollArea()
+        self.results_scroll.setWidgetResizable(True)
+        self.results_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         holder = QWidget()
         self.results_layout = QVBoxLayout(holder)
         self.results_layout.setContentsMargins(0, 0, 2, 0)
         self.results_layout.setSpacing(8)
         self.results_layout.addStretch(1)
-        self.scroll.setWidget(holder)
-        lay.addWidget(self.scroll, 1)
+        self.results_scroll.setWidget(holder)
+        lay.addWidget(self.results_scroll, 1)
 
         grip_row = QHBoxLayout()
         grip_row.setContentsMargins(0, 0, 0, 0)
@@ -380,7 +380,7 @@ class QueryWindow(QWidget):
             card.set_loading()
         if not service_ids:
             self.detected_label.setText(self.detected_label.text() + "（没有启用适用的服务）")
-        self.scroll.verticalScrollBar().setValue(0)
+        self.results_scroll.verticalScrollBar().setValue(0)
 
     def _on_partial(self, qid: int, sid: str, text: str) -> None:
         if qid == self.controller.current_id and sid in self.cards:

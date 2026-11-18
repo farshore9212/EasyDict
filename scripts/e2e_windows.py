@@ -1,0 +1,574 @@
+"""End-to-end interaction tests on a real Windows desktop (used by CI).
+
+Drives real input with SendInput against Notepad and the full Easydict app:
+global hotkeys, selection capture + clipboard restore, mouse selection
+gestures, the floating popup, focus handling, screenshot overlay + OCR,
+silent OCR, and single-instance messaging.
+
+Usage:  python scripts/e2e_windows.py [report.json]
+Exit code 0 when every scenario passes.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from ctypes import wintypes as wt
+from pathlib import Path
+
+if sys.platform != "win32":
+    print("Windows only")
+    sys.exit(0)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+CONFIG_DIR = tempfile.mkdtemp(prefix="easydict-e2e-")
+os.environ["EASYDICT_CONFIG_DIR"] = CONFIG_DIR
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QFont, QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+
+from easydict_win.platform import selection, win32  # noqa: E402
+
+user32 = win32.user32
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+user32.SetCursorPos.restype = wt.BOOL
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+user32.FindWindowW.restype = wt.HWND
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindowVisible.restype = wt.BOOL
+user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+user32.FindWindowExW.restype = wt.HWND
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.PostMessageW.restype = wt.BOOL
+
+MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
+MOUSEEVENTF_ABSOLUTE = 0x8000
+VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "a": 0x41, "d": 0x44, "end": 0x23, "esc": 0x1B,
+      "f7": 0x76, "f9": 0x78, "f10": 0x79, "home": 0x24}
+CF_DIB = 8
+
+qapp = QApplication.instance() or QApplication([])
+results: dict[str, dict] = {}
+
+
+# ---------------------------------------------------------------- helpers ----
+def pump(seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
+def wait_until(cond, timeout: float = 5.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        qapp.processEvents()
+        if cond():
+            return True
+        time.sleep(0.02)
+    qapp.processEvents()
+    return bool(cond())
+
+
+def keys(*names: str) -> None:
+    """Press a chord: keys(ctrl, a)."""
+    codes = [VK[n] for n in names]
+    selection.send_keys([(c, False) for c in codes] + [(c, True) for c in reversed(codes)])
+    pump(0.05)
+
+
+def mouse_move(x: int, y: int) -> None:
+    w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    inp = win32.INPUT()
+    inp.type = 0
+    inp.mi.dx = round(x * 65535 / max(1, w - 1))
+    inp.mi.dy = round(y * 65535 / max(1, h - 1))
+    inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(win32.INPUT))
+    pump(0.01)
+
+
+def mouse_button(down: bool) -> None:
+    inp = win32.INPUT()
+    inp.type = 0
+    inp.mi.dwFlags = MOUSEEVENTF_LEFTDOWN if down else MOUSEEVENTF_LEFTUP
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(win32.INPUT))
+    pump(0.03)
+
+
+def drag(x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> None:
+    mouse_move(x1, y1)
+    mouse_button(True)
+    for i in range(1, steps + 1):
+        mouse_move(x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps)
+        pump(0.015)
+    mouse_button(False)
+
+
+def double_click(x: int, y: int) -> None:
+    mouse_move(x, y)
+    for _ in range(2):
+        mouse_button(True)
+        mouse_button(False)
+
+
+def window_rect(hwnd) -> tuple[int, int, int, int]:
+    r = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def foreground() -> int:
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def clipboard_formats() -> list[int]:
+    return [f for f, _ in selection.backup_clipboard()]
+
+
+def set_clipboard_dib() -> bytes:
+    # 2x2 32-bit BITMAPINFOHEADER + pixels
+    header = (40).to_bytes(4, "little") + (2).to_bytes(4, "little", signed=True) + (2).to_bytes(4, "little", signed=True)
+    header += (1).to_bytes(2, "little") + (32).to_bytes(2, "little") + bytes(24)
+    data = header + bytes([0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0])
+    selection.restore_clipboard([(CF_DIB, data)])
+    return data
+
+
+def scenario(name: str):
+    def deco(fn):
+        start = time.perf_counter()
+        try:
+            detail = fn()
+            results[name] = {"ok": True, "detail": detail}
+        except Exception as e:  # noqa: BLE001
+            results[name] = {"ok": False, "detail": repr(e), "trace": traceback.format_exc(limit=6)}
+        results[name]["ms"] = round((time.perf_counter() - start) * 1000)
+        print(f"[{'PASS' if results[name]['ok'] else 'FAIL'}] {name}: {results[name]['detail']}", flush=True)
+        return fn
+    return deco
+
+
+# --------------------------------------------------------------- notepad ----
+TEXT = "The quick brown fox jumps 你好世界"
+txt_file = Path(CONFIG_DIR) / "sample.txt"
+txt_file.write_text(TEXT, encoding="utf-8-sig")
+notepad = subprocess.Popen(["notepad.exe", str(txt_file)])
+NOTEPAD = {"hwnd": 0}
+
+
+def find_notepad() -> int:
+    hwnd = user32.FindWindowW("Notepad", None)
+    return int(hwnd or 0)
+
+
+def focus_notepad() -> None:
+    hwnd = NOTEPAD["hwnd"]
+    win32.force_foreground(hwnd)
+    if not wait_until(lambda: foreground() == hwnd, 3):
+        raise AssertionError(f"notepad not foreground (fg={foreground()}, notepad={hwnd})")
+    pump(0.1)
+
+
+def notepad_text_point(dx: int = 60) -> tuple[int, int]:
+    """A point on the first text line of Notepad's edit control."""
+    hwnd = NOTEPAD["hwnd"]
+    for cls in ("Edit", "RichEditD2DPT"):
+        child = user32.FindWindowExW(hwnd, None, cls, None)
+        if child:
+            l, t, _, _ = window_rect(child)
+            return l + dx, t + 10
+    l, t, _, _ = window_rect(hwnd)
+    return l + dx, t + 70
+
+
+@scenario("notepad_started")
+def _():
+    if not wait_until(lambda: find_notepad() != 0, 15):
+        raise AssertionError("Notepad window not found")
+    NOTEPAD["hwnd"] = find_notepad()
+    user32.ShowWindow(NOTEPAD["hwnd"], 1)
+    focus_notepad()
+    return {"hwnd": NOTEPAD["hwnd"], "rect": window_rect(NOTEPAD["hwnd"])}
+
+
+# --------------------------------------------------------------- hotkeys ----
+@scenario("hotkey_fires_on_keypress")
+def _():
+    from easydict_win.platform.hotkey import HotkeyManager
+    mgr = HotkeyManager()
+    hits = []
+    mgr.activated.connect(hits.append)
+    errors = mgr.set_bindings({"probe": "Ctrl+Alt+Shift+F10"})
+    assert not errors, errors
+    keys("ctrl", "alt", "shift", "f10")
+    ok = wait_until(lambda: hits == ["probe"], 3)
+    # re-binding must release the old hotkey
+    mgr.set_bindings({"probe2": "Ctrl+Alt+Shift+F9"})
+    keys("ctrl", "alt", "shift", "f10")
+    keys("ctrl", "alt", "shift", "f9")
+    ok2 = wait_until(lambda: hits == ["probe", "probe2"], 3)
+    mgr.stop()
+    assert ok and ok2, hits
+    return hits
+
+
+@scenario("hotkey_conflict_reported")
+def _():
+    from easydict_win.platform.hotkey import HotkeyManager
+    a, b = HotkeyManager(), HotkeyManager()
+    assert not a.set_bindings({"x": "Ctrl+Alt+Shift+F8"})
+    errors = b.set_bindings({"x": "Ctrl+Alt+Shift+F8"})
+    a.stop()
+    b.stop()
+    assert "x" in errors, errors
+    return errors
+
+
+# -------------------------------------------------------- selection copy ----
+@scenario("capture_selected_text_restores_clipboard")
+def _():
+    focus_notepad()
+    selection.set_clipboard_text("ORIGINAL-CLIP")
+    keys("ctrl", "a")
+    got = selection.get_selected_text(restore=True)
+    after = selection.get_clipboard_text()
+    assert got == TEXT, repr(got)
+    assert after == "ORIGINAL-CLIP", repr(after)
+    return {"captured": got}
+
+
+@scenario("capture_preserves_image_clipboard")
+def _():
+    focus_notepad()
+    dib = set_clipboard_dib()
+    keys("ctrl", "a")
+    got = selection.get_selected_text(restore=True)
+    backup = dict(selection.backup_clipboard())
+    assert got == TEXT, repr(got)
+    assert CF_DIB in backup and backup[CF_DIB][: len(dib)] == dib, list(backup)
+    return {"formats_after": sorted(backup)}
+
+
+@scenario("capture_nothing_selected")
+def _():
+    focus_notepad()
+    keys("ctrl", "end")  # collapse selection
+    selection.set_clipboard_text("KEEP-ME")
+    got = selection.get_selected_text(restore=True)
+    assert got == "", repr(got)
+    assert selection.get_clipboard_text() == "KEEP-ME"
+    return "empty selection -> '' and clipboard untouched"
+
+
+@scenario("capture_with_modifiers_still_held")
+def _():
+    # The user is still holding Alt from the hotkey when capture starts.
+    focus_notepad()
+    keys("ctrl", "a")
+    selection.send_keys([(VK["alt"], False)])
+    selection.set_clipboard_text("ORIG")
+    got = selection.get_selected_text(restore=True)  # waits, then releases Alt itself
+    held = selection.held_modifiers()
+    assert got == TEXT, repr(got)
+    assert not held, held
+    return {"captured": got}
+
+
+# ------------------------------------------------------- mouse gestures -----
+@scenario("mouse_gestures")
+def _():
+    from easydict_win.platform.mouse_hook import MouseSelectionWatcher
+    w = MouseSelectionWatcher()
+    gestures, presses = [], []
+    w.gesture.connect(lambda x, y, ib: gestures.append((x, y, ib)))
+    w.pressed.connect(lambda x, y: presses.append((x, y)))
+    w.start()
+    assert w.running
+    focus_notepad()
+    x, y = notepad_text_point()
+    drag(x, y, x + 150, y)
+    drag_ok = wait_until(lambda: len(gestures) == 1, 2)
+    pump(0.6)  # avoid the next click pairing with the drag
+    double_click(x + 20, y)
+    dbl_ok = wait_until(lambda: len(gestures) == 2, 2)
+    ibeam = gestures[0][2] if gestures else None
+    # a single click is not a gesture
+    pump(0.7)
+    mouse_move(x + 40, y)
+    mouse_button(True)
+    mouse_button(False)
+    pump(0.7)
+    single_ok = len(gestures) == 2
+    # dragging the title bar moves the window -> not a selection
+    l, t, r, _ = window_rect(NOTEPAD["hwnd"])
+    drag(l + (r - l) // 2, t + 12, l + (r - l) // 2 + 120, t + 60)
+    pump(0.5)
+    moved = window_rect(NOTEPAD["hwnd"])[:2] != (l, t)
+    title_ok = len(gestures) == 2
+    w.stop()
+    assert not w.running
+    info = {"drag": drag_ok, "double_click": dbl_ok, "single_click_ignored": single_ok,
+            "title_drag_moved_window": moved, "title_drag_ignored": title_ok, "ibeam": ibeam,
+            "presses": len(presses)}
+    assert drag_ok and dbl_ok and single_ok and title_ok and presses, info
+    return info
+
+
+# ------------------------------------------------------------- full app -----
+from easydict_win.app import EasydictApp  # noqa: E402
+from easydict_win.config import ConfigStore  # noqa: E402
+
+store = ConfigStore(Path(CONFIG_DIR))
+store.settings.enabled_services = []          # no network: we test the desktop flow
+store.settings.show_window_on_startup = False
+store.settings.mouse_select_translate = True
+store.settings.popup_query_on_hover = True
+store.save()
+APP: dict = {}
+
+
+def app() -> EasydictApp:
+    return APP["app"]
+
+
+@scenario("app_start")
+def _():
+    APP["app"] = EasydictApp(qapp, store, background=True)
+    pump(0.5)
+    a = app()
+    assert not a.hotkey_errors, a.hotkey_errors
+    assert a.watcher.running
+    return {"tray_visible": a.tray.isVisible()}
+
+
+@scenario("app_select_translate_hotkey")
+def _():
+    a = app()
+    focus_notepad()
+    keys("ctrl", "a")
+    selection.set_clipboard_text("BEFORE")
+    keys("alt", "d")  # default select-translate hotkey
+    shown = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == TEXT, 5)
+    fg_ok = wait_until(lambda: foreground() == int(a.window.winId()), 2)
+    clip = selection.get_clipboard_text()
+    info = {"shown": shown, "input": a.window.input.toPlainText(), "window_foreground": fg_ok, "clipboard": clip}
+    assert shown and clip == "BEFORE", info
+    return info
+
+
+@scenario("app_escape_hides")
+def _():
+    a = app()
+    if foreground() != int(a.window.winId()):
+        win32.force_foreground(int(a.window.winId()))
+        pump(0.2)
+    keys("esc")
+    ok = wait_until(lambda: not a.window.isVisible(), 2)
+    assert ok
+    return "hidden"
+
+
+@scenario("app_popup_hover_flow")
+def _():
+    a = app()
+    focus_notepad()
+    keys("ctrl", "home")
+    x, y = notepad_text_point()
+    drag(x - 50, y, x + 200, y)  # select some text on the first line
+    shown = wait_until(lambda: a.popup.isVisible(), 2)
+    still_fg = foreground() == NOTEPAD["hwnd"]  # the popup must not steal focus
+    assert shown, "popup not shown"
+    c = a.popup.geometry().center()
+    mouse_move(c.x(), c.y())
+    pump(0.05)
+    mouse_move(c.x() + 1, c.y())
+    got = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() != "", 5)
+    info = {"popup_shown": shown, "notepad_kept_focus": still_fg, "window_shown": got,
+            "input": a.window.input.toPlainText()}
+    assert got and still_fg, info
+    return info
+
+
+@scenario("app_click_outside_hides")
+def _():
+    a = app()
+    assert a.window.isVisible()
+    # click into Notepad, away from our window
+    l, t, r, b = window_rect(NOTEPAD["hwnd"])
+    g = a.window.frameGeometry()
+    for px, py in ((l + 40, b - 40), (r - 40, b - 40), (l + 40, t + 90)):
+        if not g.contains(px, py):
+            break
+    mouse_move(px, py)
+    mouse_button(True)
+    mouse_button(False)
+    ok = wait_until(lambda: not a.window.isVisible(), 2)
+    assert ok
+    return "hidden after outside click"
+
+
+@scenario("app_input_translate_hotkey")
+def _():
+    a = app()
+    focus_notepad()
+    keys("alt", "a")
+    ok = wait_until(lambda: a.window.isVisible() and a.window.input.hasFocus(), 3)
+    info = {"visible": a.window.isVisible(), "input_focus": a.window.input.hasFocus(),
+            "foreground": foreground() == int(a.window.winId())}
+    assert ok, info
+    a.window.hide()
+    return info
+
+
+TARGET = {}
+
+
+def show_target_label() -> QLabel:
+    lbl = QLabel("Hello Easydict")
+    lbl.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+    f = QFont("Arial")
+    f.setPixelSize(48)
+    lbl.setFont(f)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    lbl.move(80, 80)
+    lbl.show()
+    pump(0.3)
+    TARGET["label"] = lbl
+    return lbl
+
+
+def snip_over(lbl: QLabel) -> None:
+    g = lbl.frameGeometry()
+    wait_until(lambda: app()._snip is not None and app()._snip.overlays and
+               all(o.isVisible() for o in app()._snip.overlays), 3)
+    pump(0.3)
+    drag(g.left() + 4, g.top() + 4, g.right() - 4, g.bottom() - 4, steps=8)
+
+
+@scenario("app_snip_translate_ocr")
+def _():
+    a = app()
+    lbl = show_target_label()
+    a.snip_translate(False)
+    snip_over(lbl)
+    ok = wait_until(lambda: a.window.isVisible() and "Hello" in a.window.input.toPlainText(), 8)
+    info = {"window": a.window.isVisible(), "input": a.window.input.toPlainText()}
+    a.window.hide()
+    assert ok, info
+    return info
+
+
+@scenario("app_snip_cancel_with_escape")
+def _():
+    a = app()
+    a.snip_translate(False)
+    wait_until(lambda: a._snip is not None and a._snip.overlays, 3)
+    pump(0.4)
+    keys("esc")
+    ok = wait_until(lambda: a._snip is None, 3)
+    assert ok
+    return "cancelled"
+
+
+@scenario("app_silent_ocr_copies")
+def _():
+    a = app()
+    lbl = TARGET.get("label") or show_target_label()
+    QGuiApplication.clipboard().setText("")
+    a.snip_translate(True)
+    snip_over(lbl)
+    ok = wait_until(lambda: "Hello" in QGuiApplication.clipboard().text(), 8)
+    info = {"clipboard": QGuiApplication.clipboard().text(), "window_shown": a.window.isVisible()}
+    lbl.close()
+    assert ok and not a.window.isVisible(), info
+    return info
+
+
+@scenario("app_settings_dialog_save")
+def _():
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    a = app()
+    state = {}
+
+    def click_save():
+        dlg = next((w for w in qapp.topLevelWidgets() if isinstance(w, SettingsDialog) and w.isVisible()), None)
+        state["found"] = dlg is not None
+        if dlg is None:
+            return
+        from PySide6.QtGui import QKeySequence
+        dlg.hotkey_edits["clipboard_translate"].setKeySequence(QKeySequence("Ctrl+Alt+Shift+F7"))
+        dlg.checks["mouse_select_translate"].setChecked(False)
+        next(b for b in dlg.findChildren(QPushButton) if b.text() == "保存").click()
+
+    QTimer.singleShot(800, click_save)
+    a.open_settings()
+    info = {"dialog_found": state.get("found"), "hotkey": store.settings.hotkeys.clipboard_translate,
+            "mouse_hook_running": a.watcher.running, "errors": a.hotkey_errors}
+    assert state.get("found") and store.settings.hotkeys.clipboard_translate == "Ctrl+Alt+Shift+F7"
+    assert not a.watcher.running and not a.hotkey_errors, info
+    return info
+
+
+@scenario("app_clipboard_translate_hotkey")
+def _():
+    a = app()
+    selection.set_clipboard_text("clipboard words")
+    keys("ctrl", "alt", "shift", "f7")
+    ok = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == "clipboard words", 4)
+    info = {"input": a.window.input.toPlainText()}
+    a.window.hide()
+    assert ok, info
+    return info
+
+
+@scenario("app_quit")
+def _():
+    a = app()
+    a.hotkeys.stop()
+    a.watcher.stop()
+    a.controller.shutdown()
+    a.tray.hide()
+    return "stopped"
+
+
+# --------------------------------------------------------- single instance --
+@scenario("single_instance_messaging")
+def _():
+    env = dict(os.environ, EASYDICT_CONFIG_DIR=tempfile.mkdtemp(prefix="easydict-si-"))
+    exe = [sys.executable, "-m", "easydict_win"]
+    first = subprocess.Popen(exe + ["--background"], cwd=ROOT, env=env)
+    try:
+        time.sleep(4)
+        assert first.poll() is None, "first instance exited"
+        second = subprocess.run(exe + ["--text", "hello"], cwd=ROOT, env=env, timeout=20)
+        assert second.returncode == 0
+        time.sleep(1)
+        assert first.poll() is None, "first instance died after message"
+        log = (Path(env["EASYDICT_CONFIG_DIR"]) / "logs" / "easydict.log").read_text(encoding="utf-8")
+        assert "another instance is running" in log
+        return {"second_exit": second.returncode}
+    finally:
+        first.kill()
+
+
+notepad.kill()
+out = {"ok": all(r["ok"] for r in results.values()), "results": results}
+text = json.dumps(out, ensure_ascii=False, indent=2, default=str)
+if len(sys.argv) > 1:
+    Path(sys.argv[1]).write_text(text, encoding="utf-8")
+print(text)
+sys.exit(0 if out["ok"] else 1)
