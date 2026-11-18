@@ -108,16 +108,25 @@ class MouseSelectionWatcher(QObject):
         detector = SelectionGestureDetector(user32.GetDoubleClickTime())
         own_pid = self._own_pid
 
+        state = {"hwnd": 0, "pid": 0, "client": True}
+
         def handle(wparam: int, x: int, y: int) -> None:
             if wparam in (win32.WM_LBUTTONDOWN, win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN):
                 self.pressed.emit(x, y)
             if wparam == win32.WM_LBUTTONDOWN:
-                _, rect, _ = win32.foreground_window_info()
+                # Track the window under the cursor (not the foreground window: a click
+                # into an inactive window changes the foreground between down and up).
+                hwnd, rect, pid = win32.root_window_at(x, y)
+                state["hwnd"], state["pid"] = hwnd, pid
+                # Title bar / border drags are window moves; with "show window contents
+                # while dragging" off the window only moves after release, so the rect
+                # comparison alone cannot catch them.
+                state["client"] = win32.in_client_area(hwnd, x, y)
                 detector.on_down(x, y, rect, win32.cursor_is_ibeam())
             elif wparam == win32.WM_LBUTTONUP:
-                _, rect, pid = win32.foreground_window_info()
+                rect = win32.window_rect(state["hwnd"])  # same window: moved/resized => window drag
                 g = detector.on_up(x, y, rect, time.monotonic())
-                if g and pid != own_pid:
+                if g and state["pid"] != own_pid and state["client"]:
                     self.gesture.emit(x, y, detector.down_ibeam or win32.cursor_is_ibeam())
 
         @win32.LowLevelMouseProc

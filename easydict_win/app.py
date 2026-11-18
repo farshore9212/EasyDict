@@ -11,7 +11,7 @@ from dataclasses import fields
 from logging.handlers import RotatingFileHandler
 from typing import Any, Callable
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
@@ -164,11 +164,7 @@ class EasydictApp(QObject):
     def apply_settings(self, initial: bool = False) -> None:
         s = self.store.settings
         self.apply_theme()
-        bindings = {f.name: getattr(s.hotkeys, f.name) for f in fields(s.hotkeys)}
-        self.hotkey_errors = self.hotkeys.set_bindings(bindings)
-        if self.hotkey_errors and self.hotkeys.supported:
-            msgs = [f"{HOTKEY_LABELS.get(k, k)}：{v}" for k, v in self.hotkey_errors.items()]
-            self.notify("部分快捷键注册失败：\n" + "\n".join(msgs))
+        self._register_hotkeys()
         if s.mouse_select_translate:
             self.watcher.start()
         else:
@@ -184,24 +180,47 @@ class EasydictApp(QObject):
         if sys.platform == "win32" and autostart.is_enabled() != s.launch_at_login:
             autostart.set_enabled(s.launch_at_login)
 
+    def _register_hotkeys(self) -> None:
+        s = self.store.settings
+        bindings = {f.name: getattr(s.hotkeys, f.name) for f in fields(s.hotkeys)}
+        self.hotkey_errors = self.hotkeys.set_bindings(bindings)
+        if self.hotkey_errors and self.hotkeys.supported:
+            msgs = [f"{HOTKEY_LABELS.get(k, k)}：{v}" for k, v in self.hotkey_errors.items()]
+            self.notify("部分快捷键注册失败：\n" + "\n".join(msgs))
+
     def open_settings(self) -> None:
         if self._settings_open:
             return
         self._settings_open = True
         self.window.suppress_auto_hide = True
+        # Registered hotkeys are swallowed system-wide, so the shortcut editors could
+        # not record them (e.g. to move a combination to another action).
+        self.hotkeys.stop()
+        accepted = False
         try:
             dlg = SettingsDialog(self.store.settings, self.controller.http, self.hotkey_errors)
             dlg.setWindowIcon(app_icon())
             if dlg.exec():
+                accepted = True
+                old = self.store.settings.to_dict()
                 new: Settings = dlg.result_settings()
                 for f in fields(Settings):
                     setattr(self.store.settings, f.name, getattr(new, f.name))
                 self.store.save()
                 self.apply_settings()
-                self.window.requery()
+                if self._query_settings_changed(old, self.store.settings.to_dict()):
+                    self.window.requery()
         finally:
             self._settings_open = False
             self.window.suppress_auto_hide = False
+            if not accepted:
+                self._register_hotkeys()
+
+    @staticmethod
+    def _query_settings_changed(old: dict, new: dict) -> bool:
+        keys = ("first_language", "second_language", "service_order", "enabled_services", "service_options",
+                "proxy", "timeout")
+        return any(old.get(k) != new.get(k) for k in keys)
 
     # -------------------------------------------------------------- actions
     def on_hotkey(self, action: str) -> None:
@@ -225,7 +244,10 @@ class EasydictApp(QObject):
     def toggle_window(self) -> None:
         if time.monotonic() - self._outside_hide_at < 0.4:
             return  # the click that triggered this (e.g. on the tray icon) just hid the window
-        if self.window.isVisible() and self.window.isActiveWindow():
+        # Clicking the tray icon deactivates the window first, so "just deactivated"
+        # counts as active here (needed when the mouse hook is off).
+        recently_active = time.monotonic() - self.window.deactivated_at < 0.5
+        if self.window.isVisible() and (self.window.isActiveWindow() or recently_active):
             self.window.hide()
         else:
             self.window.show_at(None)
@@ -312,8 +334,13 @@ class EasydictApp(QObject):
         self._show_for_text(text, query=s.auto_query_ocr)
 
     # ---------------------------------------------------------- mouse hook
-    def on_gesture(self, _x: int, _y: int, _ibeam: bool) -> None:
-        if not self.store.settings.mouse_select_translate or self._snip is not None or self._capturing:
+    def on_gesture(self, _x: int, _y: int, ibeam: bool) -> None:
+        s = self.store.settings
+        if not s.mouse_select_translate or self._snip is not None or self._capturing:
+            return
+        # Drags in file lists, scrollbars, canvases... are not text selections; hovering
+        # the icon there would send Ctrl+C (SIGINT in a terminal without selection).
+        if s.popup_require_text_cursor and not ibeam:
             return
         pos = QCursor.pos()
         if self.window.isVisible() and self.window.frameGeometry().contains(pos):
@@ -325,7 +352,9 @@ class EasydictApp(QObject):
         if self.popup.isVisible() and not self.popup.contains_global(pos):
             self.popup.hide()
         w = self.window
-        if (w.isVisible() and not w.frameGeometry().contains(pos) and not self._settings_open
+        # Clicks on our own windows (combo-box lists, menus, dialogs) are not "outside".
+        ours = QApplication.widgetAt(pos) is not None or QApplication.activePopupWidget() is not None
+        if (w.isVisible() and not ours and not w.frameGeometry().contains(pos) and not self._settings_open
                 and self._snip is None and not self._capturing):
             w.maybe_auto_hide()
             if not w.isVisible():
@@ -380,8 +409,10 @@ def send_to_running_instance(message: str) -> bool:
         return False
     sock.write(message.encode("utf-8"))
     sock.flush()
-    sock.waitForBytesWritten(500)
+    sock.waitForBytesWritten(1000)
     sock.disconnectFromServer()
+    if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+        sock.waitForDisconnected(1000)
     return True
 
 
@@ -420,13 +451,25 @@ def main(argv: list[str] | None = None) -> int:
         return run_selftest(qapp, args.selftest)
 
     message = f"query:{args.text}" if args.text else ("ocr" if args.ocr else "show")
-    if send_to_running_instance(message):
-        log.info("another instance is running; message sent")
-        return 0
+    # A lock file decides which process is the primary instance, so two launches at
+    # the same moment (autostart + manual start) cannot both become servers.
+    lock_dir = config_dir()
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(lock_dir / "easydict.lock"))
+    lock.setStaleLockTime(0)  # a crashed instance's lock is detected via its PID
+    if not lock.tryLock(200):
+        for _ in range(20):  # the primary may still be starting its server
+            if send_to_running_instance(message):
+                log.info("another instance is running; message sent")
+                return 0
+            time.sleep(0.25)
+        log.error("another instance holds the lock but does not answer")
+        return 1
 
     QLocalServer.removeServer(SERVER_NAME)
     server = QLocalServer()
-    server.listen(SERVER_NAME)
+    if not server.listen(SERVER_NAME):
+        log.warning("single-instance server failed: %s", server.errorString())
 
     store = ConfigStore()
     app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
@@ -435,13 +478,16 @@ def main(argv: list[str] | None = None) -> int:
         sock = server.nextPendingConnection()
         if sock is None:
             return
+        chunks: list[bytes] = []
+        sock.readyRead.connect(lambda: chunks.append(bytes(sock.readAll())))
 
-        def read():
-            data = bytes(sock.readAll()).decode("utf-8", "replace")
+        def finished():
+            chunks.append(bytes(sock.readAll()))
+            data = b"".join(chunks).decode("utf-8", "replace")
             if data:
                 app.handle_message(data)
-        sock.readyRead.connect(read)
-        sock.disconnected.connect(sock.deleteLater)
+            sock.deleteLater()
+        sock.disconnected.connect(finished)
     server.newConnection.connect(on_connection)
 
     if args.text:
@@ -451,4 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     if not QSystemTrayIcon.isSystemTrayAvailable():
         log.warning("system tray not available")
     log.info("Easydict %s started (config: %s)", __version__, store.path)
-    return qapp.exec()
+    try:
+        return qapp.exec()
+    finally:
+        lock.unlock()

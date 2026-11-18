@@ -27,6 +27,11 @@ _MODIFIERS = {
 }
 
 
+# Qt records Shift+digit as the shifted symbol (US layout), e.g. "Shift+!"
+_SHIFTED_DIGITS = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
+_NUMPAD_KEYS = {"*": 0x6A, "+": 0x6B, "-": 0x6D, ".": 0x6E, "/": 0x6F, "ENTER": 0x0D}
+
+
 class HotkeyParseError(ValueError):
     pass
 
@@ -41,15 +46,24 @@ def parse_hotkey(text: str) -> tuple[int, int]:
     parts = [p for p in raw.split("+") if p != ""]
     if raw.endswith("++"):
         parts.append("+")
-    mods, vk = 0, None
+    mods, vk, numpad = 0, None, False
     for part in parts:
         token = part.strip().upper()
         if token in _MODIFIERS:
             mods |= _MODIFIERS[token]
             continue
+        if token == "NUM":  # Qt's keypad prefix: "Ctrl+Num+1"
+            numpad = True
+            continue
         if vk is not None:
             raise HotkeyParseError(f"more than one key in {text!r}")
-        if len(token) == 1 and ("A" <= token <= "Z" or "0" <= token <= "9"):
+        if numpad and len(token) == 1 and "0" <= token <= "9":
+            vk = 0x60 + int(token)
+        elif numpad and token in _NUMPAD_KEYS:
+            vk = _NUMPAD_KEYS[token]
+        elif token in _SHIFTED_DIGITS and mods & win32.MOD_SHIFT:
+            vk = ord(_SHIFTED_DIGITS[token])
+        elif len(token) == 1 and ("A" <= token <= "Z" or "0" <= token <= "9"):
             vk = ord(token)
         elif token.startswith("F") and token[1:].isdigit() and 1 <= int(token[1:]) <= 24:
             vk = 0x70 + int(token[1:]) - 1

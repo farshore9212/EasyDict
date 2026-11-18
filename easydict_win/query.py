@@ -23,9 +23,19 @@ _TRUSTED_DETECTORS = ("google", "deepl", "baidu", "azure", "tencent")
 _PARTIAL_INTERVAL = 0.06
 
 
+def normalize_proxy(proxy: str) -> str | None:
+    """``127.0.0.1:7890`` -> ``http://127.0.0.1:7890``; empty -> None (system proxy)."""
+    proxy = (proxy or "").strip()
+    if not proxy:
+        return None
+    if "://" not in proxy:
+        proxy = "http://" + proxy
+    return proxy
+
+
 def build_http_client(proxy: str, timeout: float) -> httpx.Client:
     return httpx.Client(
-        proxy=proxy or None,
+        proxy=normalize_proxy(proxy),
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
         follow_redirects=True,
         headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Easydict-Win/{__version__}"},
@@ -47,8 +57,10 @@ class _Job(QRunnable):
 
     def run(self) -> None:
         sid = self.service.id
-        ctx = QueryContext(self.controller.http(), self.cancel, self._on_partial)
+        if self.cancel.is_set():  # superseded while waiting in the pool queue
+            return
         try:
+            ctx = QueryContext(self.controller.http(), self.cancel, self._on_partial)
             result = self.service.run(self.req, ctx)
         except Cancelled:
             return
@@ -56,10 +68,12 @@ class _Job(QRunnable):
             if not self.cancel.is_set():
                 self.controller.failed.emit(self.qid, sid, str(e))
             return
-        except Exception as e:  # never let a worker crash silently
+        except Exception as e:  # never let a worker crash silently (e.g. a bad proxy URL)
             log.exception("service %s crashed", sid)
             if not self.cancel.is_set():
-                self.controller.failed.emit(self.qid, sid, f"内部错误：{e!r}")
+                msg = f"代理设置无效：{e}" if isinstance(e, (ValueError, ImportError)) and "proxy" in str(e).lower() \
+                    else f"内部错误：{e!r}"
+                self.controller.failed.emit(self.qid, sid, msg)
             return
         if not self.cancel.is_set():
             self.controller.finished.emit(self.qid, sid, result)
@@ -95,11 +109,13 @@ class QueryController(QObject):
         with self._http_lock:
             if self._http is None or key != self._http_key:
                 old = self._http
-                self._http = build_http_client(s.proxy, s.timeout)
+                self._http = build_http_client(s.proxy, s.timeout)  # may raise on a bad proxy
                 self._http_key = key
                 if old is not None:
-                    # close later; in-flight requests may still use it
-                    threading.Timer(60, old.close).start()
+                    # close later; in-flight requests (LLM streams up to 180 s) may still use it
+                    t = threading.Timer(300, old.close)
+                    t.daemon = True
+                    t.start()
             return self._http
 
     # ----------------------------------------------------------------- query

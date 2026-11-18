@@ -23,7 +23,8 @@ class AzureService(BaseService):
     auto_code = ""
     config_fields = [
         ConfigField("api_key", "资源密钥", kind="secret", required=True),
-        ConfigField("region", "区域", default="eastasia", placeholder="eastasia"),
+        ConfigField("region", "区域", placeholder="eastasia",
+                    help="区域资源（如 eastasia）必填；全局（Global）资源留空"),
         ConfigField("endpoint", "终结点", default="https://api.cognitive.microsofttranslator.com"),
     ]
 

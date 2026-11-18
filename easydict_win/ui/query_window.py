@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QTextOption
@@ -95,6 +96,7 @@ class QueryWindow(QWidget):
         self.cards: dict[str, ResultCard] = {}
         self.pinned = False
         self.suppress_auto_hide = False
+        self.deactivated_at = 0.0
         self._last_request: QueryRequest | None = None
         self._copied_for: int = 0
         self._played_for: int = 0
@@ -199,8 +201,8 @@ class QueryWindow(QWidget):
     # ------------------------------------------------------------- helpers
     def _tool(self, name: str, tip: str, size: int = 18) -> QToolButton:
         b = QToolButton()
-        b.setProperty("iconName", name)
-        b.setProperty("iconSize", size)
+        b.setProperty("edIconName", name)
+        b.setProperty("edIconSize", size)
         b.setIcon(icon(name, self.palette_.secondary, size))
         b.setToolTip(tip)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -217,15 +219,11 @@ class QueryWindow(QWidget):
     def apply_palette(self, palette: Palette) -> None:
         self.palette_ = palette
         for b in self.findChildren(QToolButton):
-            name = b.property("iconName")
+            name = b.property("edIconName")
             if name:
-                b.setIcon(icon(name, palette.secondary, b.property("iconSize") or 18))
-        # rebuild cards with the new palette on next query; refresh existing ones
-        req = self._last_request
-        for sid in list(self.cards):
-            self._remove_card(sid)
-        if req is not None and self.input.toPlainText().strip():
-            self.requery()
+                b.setIcon(icon(name, palette.secondary, b.property("edIconSize") or 18))
+        for card in self.cards.values():
+            card.set_palette(palette)
 
     @property
     def source(self) -> str:
@@ -282,6 +280,7 @@ class QueryWindow(QWidget):
 
     def changeEvent(self, e: QEvent) -> None:  # noqa: N802
         if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.deactivated_at = time.monotonic()
             # delay: a combo-box popup or our own dialogs may be taking focus
             QTimer.singleShot(150, self._check_deactivated)
         super().changeEvent(e)

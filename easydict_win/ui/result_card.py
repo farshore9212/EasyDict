@@ -14,6 +14,8 @@ from .theme import Palette, icon
 
 def _tool(name: str, tip: str, p: Palette, size: int = 16) -> QToolButton:
     b = QToolButton()
+    b.setProperty("edIconName", name)
+    b.setProperty("edIconSize", size)
     b.setIcon(icon(name, p.secondary, size))
     b.setToolTip(tip)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -148,7 +150,18 @@ class ResultCard(QFrame):
                 item.widget().deleteLater()
         self.word_row.hide()
 
+    def set_palette(self, palette: Palette) -> None:
+        """Re-render the current state with new theme colors (no re-query)."""
+        self.palette_ = palette
+        for b in self.findChildren(QToolButton):
+            if b.property("edIconName"):
+                b.setIcon(icon(b.property("edIconName"), palette.secondary, b.property("edIconSize") or 16))
+        self._apply_collapsed()
+        kind, *args = self._state
+        getattr(self, f"set_{kind}")(*args)
+
     def set_loading(self) -> None:
+        self._state = ("loading",)
         self.result = None
         self.status.setText("查询中…")
         self._clear_word_row()
@@ -157,10 +170,12 @@ class ResultCard(QFrame):
             b.hide()
 
     def set_partial(self, text: str) -> None:
+        self._state = ("partial", text)
         self.status.setText("生成中…")
         self.content.setText(html.escape(text).replace("\n", "<br>"))
 
     def set_error(self, message: str) -> None:
+        self._state = ("error", message)
         self.result = None
         self.status.setText("失败")
         self._clear_word_row()
@@ -170,6 +185,7 @@ class ResultCard(QFrame):
         self.retry_btn.show()
 
     def set_result(self, result: QueryResult, target_lang: str) -> None:
+        self._state = ("result", result, target_lang)
         self.result = result
         self.target_lang = target_lang
         self.status.setText("")

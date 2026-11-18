@@ -194,7 +194,10 @@ class BaseService:
     def supports(self, req: QueryRequest) -> bool:
         if not self.language_map:
             return True
-        return req.target in self.language_map and req.from_lang in self.language_map
+        # With "auto" the service receives its own auto code, so the (possibly
+        # wrong) offline guess must not make the service refuse the request.
+        source_ok = req.source == AUTO or req.from_lang in self.language_map
+        return req.target in self.language_map and source_ok
 
     def accepts(self, req: QueryRequest) -> bool:
         """Return False to silently skip this service for the request

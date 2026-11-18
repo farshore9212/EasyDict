@@ -83,10 +83,12 @@ def _detect_latin(text: str) -> str:
     words = re.findall(r"[^\W\d_]+", lower)
     if not words:
         return "en"
-    wordset = words
-    best, best_score = "en", sum(1 for w in wordset if w in _EN_WORDS) * 1.0
+    # Stop words are only meaningful with some context: single short words such as
+    # "do", "no", "die", "van" are far more likely to be English look-ups.
+    use_stopwords = len(words) >= 3
+    best, best_score = "en", (sum(1 for w in words if w in _EN_WORDS) * 1.0 if use_stopwords else 0.0)
     for code, diacritics, stopwords in _LATIN_HINTS:
-        score = sum(1 for w in wordset if w in stopwords) * 1.0
+        score = sum(1 for w in words if w in stopwords) * 1.0 if use_stopwords else 0.0
         score += len(diacritics.findall(lower)) * 0.8
         if score > best_score:
             best, best_score = code, score

@@ -30,7 +30,7 @@ class DeepLService(BaseService):
         return bool(self.option("api_key") or self.option("endpoint"))
 
     def supports(self, req: QueryRequest) -> bool:
-        return req.target in _TARGET and req.from_lang in _SOURCE
+        return req.target in _TARGET and (req.source == "auto" or req.source in _SOURCE)
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         key, endpoint = self.option("api_key"), self.option("endpoint")

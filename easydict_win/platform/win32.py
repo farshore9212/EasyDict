@@ -133,10 +133,15 @@ if IS_WINDOWS:  # pragma: no cover - exercised on Windows CI only
     _sig(user32.SetClipboardData, HANDLE, wt.UINT, HANDLE)
     _sig(user32.IsClipboardFormatAvailable, wt.BOOL, wt.UINT)
     _sig(user32.GetClipboardSequenceNumber, wt.DWORD)
+    _sig(user32.RegisterClipboardFormatW, wt.UINT, wt.LPCWSTR)
     _sig(user32.SetForegroundWindow, wt.BOOL, wt.HWND)
     _sig(user32.GetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int)
     _sig(user32.SetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int, ctypes.c_ssize_t)
     _sig(user32.AttachThreadInput, wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
+    _sig(user32.WindowFromPoint, wt.HWND, wt.POINT)
+    _sig(user32.GetClientRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+    _sig(user32.ClientToScreen, wt.BOOL, wt.HWND, ctypes.POINTER(wt.POINT))
+    _sig(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
     _sig(user32.BringWindowToTop, wt.BOOL, wt.HWND)
     _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
     _sig(kernel32.GetCurrentThreadId, wt.DWORD)
@@ -160,6 +165,44 @@ def foreground_window_info() -> tuple[int, tuple[int, int, int, int], int]:
     if hwnd:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return int(hwnd or 0), (rect.left, rect.top, rect.right, rect.bottom), int(pid.value)
+
+
+def root_window_at(x: int, y: int) -> tuple[int, tuple[int, int, int, int], int]:
+    """(hwnd, rect, pid) of the top-level window under a screen point."""
+    if not IS_WINDOWS:
+        return 0, (0, 0, 0, 0), 0
+    hwnd = user32.WindowFromPoint(wt.POINT(x, y))
+    if hwnd:
+        hwnd = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
+    return int(hwnd or 0), window_rect(hwnd), window_pid(hwnd)
+
+
+def in_client_area(hwnd, x: int, y: int) -> bool:
+    """False for title bars, borders and the menu bar (non-client area).
+
+    Uses no window messages, so it is safe inside a low-level hook.
+    """
+    if not IS_WINDOWS or not hwnd:
+        return True
+    rect = wt.RECT()
+    origin = wt.POINT(0, 0)
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)) or not user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+        return True
+    return origin.x <= x < origin.x + rect.right and origin.y <= y < origin.y + rect.bottom
+
+
+def window_rect(hwnd) -> tuple[int, int, int, int]:
+    rect = wt.RECT()
+    if IS_WINDOWS and hwnd:
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def window_pid(hwnd) -> int:
+    pid = wt.DWORD()
+    if IS_WINDOWS and hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
 
 
 _IBEAM = None

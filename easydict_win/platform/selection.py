@@ -94,8 +94,13 @@ def _read_global(handle) -> bytes | None:
         k32.GlobalUnlock(handle)
 
 
-def backup_clipboard(max_bytes: int = 64 * 1024 * 1024) -> list[tuple[int, bytes]]:
-    """Copy every memory-based clipboard format (text, HTML, DIB images, file lists...)."""
+def backup_clipboard(max_bytes: int = 64 * 1024 * 1024) -> list[tuple[int, bytes]] | None:
+    """Copy every memory-based clipboard format (text, HTML, DIB images, file lists...).
+
+    Returns None when a faithful backup is impossible (clipboard locked by another
+    program, or contents too large); callers must then NOT restore, because
+    restoring a partial/empty backup would destroy the user's data.
+    """
     if not win32.IS_WINDOWS:
         return []
     items: list[tuple[int, bytes]] = []
@@ -117,18 +122,36 @@ def backup_clipboard(max_bytes: int = 64 * 1024 * 1024) -> list[tuple[int, bytes
                     continue
                 total += len(data)
                 if total > max_bytes:
-                    log.info("clipboard too large to back up completely")
-                    break
+                    log.info("clipboard too large to back up; it will not be restored")
+                    return None
                 items.append((fmt, data))
     except OSError:
-        log.warning("could not back up clipboard")
+        log.warning("could not back up clipboard; it will not be restored")
+        return None
     return items
 
 
-def restore_clipboard(items: list[tuple[int, bytes]]) -> None:
+_history_formats: list[int] = []
+
+
+def _no_history_formats() -> list[int]:
+    """Formats asking Win+V history / clipboard managers to ignore our restore
+    (the original content is already recorded there)."""
+    if not _history_formats and win32.IS_WINDOWS:
+        for name in ("CanIncludeInClipboardHistory", "ExcludeClipboardContentFromMonitorProcessing"):
+            fmt = win32.user32.RegisterClipboardFormatW(name)
+            if fmt:
+                _history_formats.append(fmt)
+    return _history_formats
+
+
+def restore_clipboard(items: list[tuple[int, bytes]], exclude_from_history: bool = False) -> None:
     if not win32.IS_WINDOWS:
         return
     k32 = win32.kernel32
+    if exclude_from_history and items:
+        zero = (0).to_bytes(4, "little")
+        items = list(items) + [(fmt, zero) for fmt in _no_history_formats() if fmt not in dict(items)]
     try:
         with _Clipboard():
             win32.user32.EmptyClipboard()
@@ -182,7 +205,7 @@ def get_selected_text(restore: bool = True, timeout: float = 0.5) -> str:
     if not win32.IS_WINDOWS:
         return ""
     wait_modifiers_released()
-    backup = backup_clipboard() if restore else []
+    backup = backup_clipboard() if restore else None
     before = sequence_number()
     send_copy()
     deadline = time.monotonic() + timeout
@@ -196,6 +219,6 @@ def get_selected_text(restore: bool = True, timeout: float = 0.5) -> str:
         return ""
     time.sleep(0.03)  # let the source app finish writing all formats
     text = get_clipboard_text()
-    if restore:
-        restore_clipboard(backup)
+    if backup is not None:
+        restore_clipboard(backup, exclude_from_history=True)
     return text.strip("\0").strip()

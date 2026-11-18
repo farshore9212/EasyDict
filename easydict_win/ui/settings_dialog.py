@@ -144,13 +144,20 @@ class ServiceEditor(QWidget):
 
         def work():
             try:
-                res = service.run(req, QueryContext(self.http_factory()))
+                http = self.http_factory()
+            except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
+                self._bridge.done.emit(f"✘ 代理设置无效：{e}", False)
+                return
+            try:
+                res = service.run(req, QueryContext(http))
                 msg = res.copy_text()[:120] or "（成功，但结果为空）"
                 self._bridge.done.emit(f"✔ {msg}", True)
             except ServiceError as e:
                 self._bridge.done.emit(f"✘ {e}", False)
             except Exception as e:  # pragma: no cover
                 self._bridge.done.emit(f"✘ {e!r}", False)
+            finally:
+                http.close()
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -210,6 +217,7 @@ class SettingsDialog(QDialog):
         for key, label in [
             ("mouse_select_translate", "鼠标划词后显示查询图标"),
             ("popup_query_on_hover", "鼠标悬停在图标上即查询（否则需点击）"),
+            ("popup_require_text_cursor", "仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）"),
             ("window_follows_cursor", "划词 / 截图翻译时窗口显示在鼠标附近"),
             ("hide_on_deactivate", "窗口失去焦点时自动隐藏（固定时除外）"),
             ("clear_input_on_show", "输入翻译时清空上次的输入"),
@@ -315,7 +323,7 @@ class SettingsDialog(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
             item.setCheckState(Qt.CheckState.Checked if sid in enabled else Qt.CheckState.Unchecked)
             self.service_list.addItem(item)
-            editor = ServiceEditor(cls, self.s, self.http_factory)
+            editor = ServiceEditor(cls, self.s, self._test_http_client)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(editor)
@@ -333,6 +341,11 @@ class SettingsDialog(QDialog):
         page = self.editor_pages.get(sid)
         if page is not None:
             self.service_stack.setCurrentWidget(page)
+
+    def _test_http_client(self):
+        """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog."""
+        from ..query import build_http_client
+        return build_http_client(self.proxy.text().strip(), float(self.timeout.value()))
 
     # -------------------------------------------------------------- about
     def _about_tab(self) -> QWidget:

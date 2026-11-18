@@ -12,7 +12,7 @@ from typing import Iterator
 import httpx
 
 from ..langdetect import is_word_like
-from ..languages import english_name
+from ..languages import AUTO, english_name
 from .base import (
     BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, iter_sse, raise_for_status,
 )
@@ -41,10 +41,18 @@ DICT_PROMPT = (
 
 
 def build_prompt(req: QueryRequest, dict_mode: bool) -> tuple[str, str]:
-    src = english_name(req.from_lang)
+    # With automatic detection the offline guess can be wrong ("el gato" looks English),
+    # so let the model work out the source language itself.
+    src = "the source language" if req.source == AUTO else english_name(req.from_lang)
     tgt = english_name(req.target)
     template = DICT_PROMPT if dict_mode and is_word_like(req.text) else TRANSLATE_PROMPT
     return template.format(src=src, tgt=tgt), req.text
+
+
+def supports_temperature(model: str) -> bool:
+    """OpenAI reasoning models (o1/o3/o4, gpt-5*) reject a non-default temperature."""
+    m = model.lower().rsplit("/", 1)[-1]
+    return not (m.startswith(("o1", "o3", "o4", "gpt-5")) or "reasoner" in m)
 
 
 _COMMON_FIELDS = [
@@ -112,7 +120,7 @@ class OpenAICompatService(LLMService):
             "stream": True,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
-        if self.send_temperature:
+        if self.send_temperature and supports_temperature(body["model"]):
             body["temperature"] = 0.2
         with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=LLM_TIMEOUT) as resp:
             raise_for_status(resp)

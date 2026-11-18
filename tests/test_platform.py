@@ -14,6 +14,9 @@ from easydict_win.platform.ocr import normalize_ocr_text
     ("F9", (0, 0x78)),
     ("Ctrl+Space", (win32.MOD_CONTROL, 0x20)),
     ("Ctrl+.", (win32.MOD_CONTROL, 0xBE)),
+    ("Ctrl+Num+1", (win32.MOD_CONTROL, 0x61)),
+    ("Ctrl+Num+*", (win32.MOD_CONTROL, 0x6A)),
+    ("Ctrl+Shift+!", (win32.MOD_CONTROL | win32.MOD_SHIFT, ord("1"))),
 ])
 def test_parse_hotkey(seq, expected):
     assert parse_hotkey(seq) == expected

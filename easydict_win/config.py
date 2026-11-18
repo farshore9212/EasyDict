@@ -69,6 +69,7 @@ class Settings:
     # behaviour
     mouse_select_translate: bool = True     # show the floating query icon after selecting text
     popup_query_on_hover: bool = True       # icon triggers on hover (otherwise on click)
+    popup_require_text_cursor: bool = True  # only after selecting where the cursor is the text I-beam
     auto_query_ocr: bool = True
     auto_copy_ocr_text: bool = False
     auto_copy_first_result: bool = False

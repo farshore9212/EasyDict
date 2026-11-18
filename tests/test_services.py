@@ -229,3 +229,54 @@ def test_llm_dict_mode_prompt():
     assert "dictionary" in system and user == "hello"
     system, _ = build_prompt(SENT, dict_mode=True)
     assert "translation engine" in system
+
+
+# ---- regressions from the review -------------------------------------------
+def test_reasoning_models_get_no_temperature():
+    from easydict_win.services.llm import supports_temperature
+    assert supports_temperature("gpt-4.1-mini") and supports_temperature("qwen2.5")
+    for m in ("gpt-5-mini", "o3-mini", "o4-mini", "deepseek-reasoner", "openai/gpt-5"):
+        assert not supports_temperature(m)
+
+
+@respx.mock
+def test_gpt5_request_has_no_temperature():
+    route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("openai", api_key="k", model="gpt-5-mini").run(SENT, ctx())
+    assert "temperature" not in json.loads(route.calls[0].request.content)
+
+
+def test_auto_source_prompt_does_not_assert_language():
+    system, _ = build_prompt(QueryRequest("el gato negro", "auto", "zh-Hans", "en"), dict_mode=False)
+    assert "English" not in system and "Simplified Chinese" in system
+    system, _ = build_prompt(QueryRequest("el gato negro", "es", "zh-Hans", "es"), dict_mode=False)
+    assert "Spanish" in system
+
+
+def test_auto_source_not_rejected_by_small_language_maps():
+    # offline guess "fil" is not in Caiyun's map, but with auto the service gets "auto"
+    svc = make("caiyun", token="t")
+    assert svc.supports(QueryRequest("x", "auto", "zh-Hans", "fil"))
+    assert not svc.supports(QueryRequest("x", "fil", "zh-Hans", "fil"))
+
+
+@respx.mock
+def test_google_long_text_uses_post():
+    route = respx.post("https://translate.googleapis.com/translate_a/single").mock(
+        return_value=httpx.Response(200, json={"sentences": [{"trans": "长"}], "src": "en"}))
+    long_text = "word " * 400
+    r = make("google").run(QueryRequest(long_text, "auto", "zh-Hans", "en"), ctx())
+    assert r.translation == "长"
+    req = route.calls[0].request
+    assert "q" not in req.url.params and b"q=word" in req.content
+
+
+@respx.mock
+def test_azure_region_can_be_empty():
+    route = respx.post("https://api.cognitive.microsofttranslator.com/translate").mock(
+        return_value=httpx.Response(200, json=[{"translations": [{"text": "好"}]}]))
+    make("azure", api_key="k", region="").run(SENT, ctx())
+    assert "Ocp-Apim-Subscription-Region" not in route.calls[0].request.headers
+    make("azure", api_key="k", region="eastasia").run(SENT, ctx())
+    assert route.calls[1].request.headers["Ocp-Apim-Subscription-Region"] == "eastasia"

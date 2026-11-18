@@ -43,3 +43,14 @@ def test_pick_target(src, expected):
 
 def test_pick_target_second_language_traditional():
     assert pick_target("zh-Hant", "zh-Hans", "zh-Hant") == "zh-Hans"
+
+
+@pytest.mark.parametrize("word", ["do", "as", "no", "die", "van", "per", "con", "dan", "pain", "chat", "gift"])
+def test_short_english_words_stay_english(word):
+    # these collide with foreign stop words; as single words they are English look-ups
+    assert detect(word) == "en"
+
+
+@pytest.mark.parametrize("text,lang", [("café", "fr"), ("Straße", "de"), ("¿Qué?", "es")])
+def test_diacritics_still_count_for_single_words(text, lang):
+    assert detect(text) == lang

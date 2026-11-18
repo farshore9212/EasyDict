@@ -329,6 +329,33 @@ def _():
     return info
 
 
+@scenario("mouse_gesture_in_inactive_window")
+def _():
+    # Drag-select in Notepad while another window is in the foreground: the click
+    # activates Notepad between button-down and button-up.
+    from easydict_win.platform.mouse_hook import MouseSelectionWatcher
+    other = QLabel("other window")
+    other.resize(200, 80)
+    other.move(900, 600)
+    other.show()
+    pump(0.2)
+    win32.force_foreground(int(other.winId()))
+    wait_until(lambda: foreground() == int(other.winId()), 2)
+    was_other = foreground() == int(other.winId())
+    w = MouseSelectionWatcher()
+    gestures = []
+    w.gesture.connect(lambda x, y, ib: gestures.append(ib))
+    w.start()
+    x, y = notepad_text_point()
+    drag(x, y, x + 150, y)
+    ok = wait_until(lambda: len(gestures) == 1, 2)
+    w.stop()
+    other.close()
+    info = {"other_was_foreground": was_other, "gesture": ok, "ibeam": gestures[:1]}
+    assert ok, info
+    return info
+
+
 # ------------------------------------------------------------- full app -----
 from easydict_win.app import EasydictApp  # noqa: E402
 from easydict_win.config import ConfigStore  # noqa: E402

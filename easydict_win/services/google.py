@@ -49,7 +49,12 @@ class GoogleService(BaseService):
             ("hl", "zh-CN"), ("dj", "1"), ("ie", "UTF-8"), ("oe", "UTF-8"),
             ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),
         ]
-        resp = ctx.http.get(f"https://{host}/translate_a/single", params=params)
+        url = f"https://{host}/translate_a/single"
+        if len(req.text) > 500:
+            # long text would make the URL too long: send q in the form body instead
+            resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
+        else:
+            resp = ctx.http.get(url, params=params)
         raise_for_status(resp)
         return self.parse(resp.json())
 

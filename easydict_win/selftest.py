@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__
 
-CRITICAL = {"imports", "config", "query_window", "settings_dialog", "hotkey", "clipboard"}
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "hotkey", "clipboard"}
 
 
 def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
@@ -98,6 +98,28 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         return "ok"
 
     _check(results, "settings_dialog", settings_dialog)
+
+    def full_app():
+        from .app import EasydictApp
+        store = store_holder["store"]
+        store.settings.show_window_on_startup = False
+        a = EasydictApp(qapp, store, background=True)
+        try:
+            for theme in ("dark", "light"):
+                store.settings.theme = theme
+                a.apply_settings()
+            a.input_translate()
+            qapp.processEvents()
+            visible = a.window.isVisible()
+            a.window.hide()
+            return {"window": visible, "hotkey_errors": a.hotkey_errors, "mouse_hook": a.watcher.running}
+        finally:
+            a.hotkeys.stop()
+            a.watcher.stop()
+            a.controller.shutdown()
+            a.tray.hide()
+
+    _check(results, "full_app", full_app)
 
     def hotkey():
         from .platform.hotkey import HotkeyManager

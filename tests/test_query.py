@@ -43,3 +43,23 @@ def test_cancelled_results_are_dropped(store, qtbot):
     assert ctrl.query("   ") == 0
     qid = ctrl.query("hello")
     assert qid == ctrl.current_id and ctrl.current_request.target == "zh-Hans"
+
+
+def test_bad_proxy_reports_error_instead_of_hanging(store, qtbot):
+    store.settings.enabled_services = ["google"]
+    store.settings.proxy = "socks9://bad"
+    ctrl = QueryController(store)
+    failed = []
+    ctrl.failed.connect(lambda qid, sid, msg: failed.append(msg))
+    ctrl.query("hello")
+    qtbot.waitUntil(lambda: bool(failed), timeout=5000)
+    assert "代理" in failed[0] or "proxy" in failed[0].lower()
+    ctrl.shutdown()
+
+
+def test_proxy_without_scheme_is_accepted():
+    from easydict_win.query import build_http_client, normalize_proxy
+    assert normalize_proxy("127.0.0.1:7890") == "http://127.0.0.1:7890"
+    assert normalize_proxy(" ") is None
+    build_http_client("127.0.0.1:7890", 5).close()
+    build_http_client("socks5://127.0.0.1:1080", 5).close()  # httpx[socks] installed
