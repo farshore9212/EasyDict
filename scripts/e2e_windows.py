@@ -53,7 +53,7 @@ user32.PostMessageW.restype = wt.BOOL
 
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_ABSOLUTE = 0x8000
-VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "a": 0x41, "d": 0x44, "end": 0x23, "esc": 0x1B,
+VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "a": 0x41, "d": 0x44, "e": 0x45, "end": 0x23, "esc": 0x1B,
       "f7": 0x76, "f9": 0x78, "f10": 0x79, "home": 0x24}
 CF_DIB = 8
 
@@ -273,10 +273,10 @@ def _():
 
 @scenario("capture_with_modifiers_still_held")
 def _():
-    # The user is still holding Alt from the hotkey when capture starts.
+    # The user is still holding Ctrl+Alt from the hotkey when capture starts.
     focus_notepad()
     keys("ctrl", "a")
-    selection.send_keys([(VK["alt"], False)])
+    selection.send_keys([(VK["ctrl"], False), (VK["alt"], False)])
     selection.set_clipboard_text("ORIG")
     got = selection.get_selected_text(restore=True)  # waits, then releases Alt itself
     held = selection.held_modifiers()
@@ -358,7 +358,7 @@ def _():
     focus_notepad()
     keys("ctrl", "a")
     selection.set_clipboard_text("BEFORE")
-    keys("alt", "d")  # default select-translate hotkey
+    keys("ctrl", "alt", "d")  # default select-translate hotkey
     shown = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == TEXT, 5)
     fg_ok = wait_until(lambda: foreground() == int(a.window.winId()), 2)
     clip = selection.get_clipboard_text()
@@ -422,7 +422,7 @@ def _():
 def _():
     a = app()
     focus_notepad()
-    keys("alt", "a")
+    keys("ctrl", "alt", "e")
     ok = wait_until(lambda: a.window.isVisible() and a.window.input.hasFocus(), 3)
     info = {"visible": a.window.isVisible(), "input_focus": a.window.input.hasFocus(),
             "foreground": foreground() == int(a.window.winId())}

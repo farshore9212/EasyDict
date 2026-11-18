@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +18,11 @@ def launch_command() -> str:
     exe = sys.executable
     if exe.lower().endswith("python.exe"):
         exe = exe[:-10] + "pythonw.exe"
+    # Running from a source checkout: at login the working directory is not the
+    # repository, so ``-m easydict_win`` would fail unless the package is installed.
+    runner = Path(__file__).resolve().parents[2] / "scripts" / "run_easydict.py"
+    if runner.is_file():
+        return f'"{exe}" "{runner}" --background'
     return f'"{exe}" -m easydict_win --background'
 
 

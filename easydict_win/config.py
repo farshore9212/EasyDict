@@ -50,11 +50,14 @@ def config_dir() -> Path:
 
 @dataclass
 class Hotkeys:
-    input_translate: str = "Alt+A"
-    snip_translate: str = "Alt+S"
-    select_translate: str = "Alt+D"
-    show_window: str = "Alt+F"
-    silent_ocr: str = "Alt+Shift+S"
+    # macOS Easydict uses Option+A/S/D; plain Alt+letter is a bad global hotkey on
+    # Windows (Alt+D = browser address bar, Alt+F = File menu, Alt+A = WeChat
+    # screenshot), so the defaults add Ctrl.
+    input_translate: str = "Ctrl+Alt+E"
+    snip_translate: str = "Ctrl+Alt+S"
+    select_translate: str = "Ctrl+Alt+D"
+    show_window: str = "Ctrl+Alt+F"
+    silent_ocr: str = "Ctrl+Alt+Shift+S"
     clipboard_translate: str = ""
 
 

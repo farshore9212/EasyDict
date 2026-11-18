@@ -57,3 +57,16 @@ def test_gesture_double_click():
 
 def test_normalize_ocr_text():
     assert normalize_ocr_text(["你 好 世 界", " Hello  world ", "", "日本 語"]) == "你好世界\nHello  world\n日本語"
+
+
+def test_autostart_command_from_source_checkout(tmp_path):
+    import subprocess
+    import sys
+
+    from easydict_win.platform import autostart
+    cmd = autostart.launch_command()
+    assert cmd.endswith("--background") and "run_easydict.py" in cmd
+    # the runner works from an unrelated working directory
+    runner = cmd.split('" "')[1].split('"')[0]
+    out = subprocess.run([sys.executable, runner, "--help"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "--background" in out.stdout

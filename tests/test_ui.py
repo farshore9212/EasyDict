@@ -74,7 +74,7 @@ def test_settings_dialog_collect(store, qtbot):
     assert store.settings.first_language == "zh-Hans"  # original untouched until applied
     # duplicate hotkeys are rejected
     from PySide6.QtGui import QKeySequence
-    dlg.hotkey_edits["snip_translate"].setKeySequence(QKeySequence("Alt+A"))
+    dlg.hotkey_edits["snip_translate"].setKeySequence(QKeySequence("Ctrl+Alt+E"))
     assert dlg.collect() is None
 
 
