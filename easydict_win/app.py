@@ -1,0 +1,451 @@
+"""Application entry point: tray icon, hotkeys and wiring of all features."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import threading
+import time
+from dataclasses import fields
+from logging.handlers import RotatingFileHandler
+from typing import Any, Callable
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from . import APP_NAME, __version__
+from .config import ConfigStore, Settings, config_dir
+from .platform import autostart, ocr, selection
+from .platform.hotkey import HotkeyManager
+from .platform.mouse_hook import MouseSelectionWatcher
+from .query import QueryController
+from .ui.popup_button import PopupButton
+from .ui.query_window import QueryWindow
+from .ui.screenshot import ScreenshotSession
+from .ui.settings_dialog import HOTKEY_LABELS, SettingsDialog
+from .ui.theme import app_icon, current_palette, stylesheet
+from .ui.tts import Speaker
+
+log = logging.getLogger("easydict")
+
+SERVER_NAME = "EasydictWin-SingleInstance"
+
+
+class _Bridge(QObject):
+    """Deliver results of background work to the GUI thread."""
+
+    call = Signal(object, object)
+
+
+def image_to_png(img: QImage) -> bytes:
+    # OCR engines struggle with tiny text: upscale small captures.
+    if img.height() < 80 or img.width() < 120:
+        img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(data)
+
+
+class EasydictApp(QObject):
+    def __init__(self, qapp: QApplication, store: ConfigStore, background: bool = False) -> None:
+        super().__init__()
+        self.qapp, self.store = qapp, store
+        self.palette = current_palette(store.settings.theme)
+        self._bridge = _Bridge()
+        self._bridge.call.connect(lambda cb, value: cb(value))
+        self._capturing = False
+        self._snip: ScreenshotSession | None = None
+        self._settings_open = False
+        self._outside_hide_at = 0.0
+        self.hotkey_errors: dict[str, str] = {}
+
+        self.controller = QueryController(store, self)
+        self.speaker = Speaker(store.settings, self)
+        self.window = QueryWindow(store, self.controller, self.speaker, self.palette)
+        self.window.open_settings.connect(self.open_settings)
+        self.window.request_snip.connect(lambda: self.snip_translate(False))
+        self.popup = PopupButton(self.palette)
+        self.popup.triggered.connect(lambda: self.select_translate(from_popup=True))
+
+        self.hotkeys = HotkeyManager(self)
+        self.hotkeys.activated.connect(self.on_hotkey)
+        self.watcher = MouseSelectionWatcher(self)
+        self.watcher.gesture.connect(self.on_gesture)
+        self.watcher.pressed.connect(self.on_mouse_pressed)
+
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip(f"{APP_NAME} {__version__}")
+        self.tray.activated.connect(self._on_tray_activated)
+        self._build_tray_menu()
+        self.tray.show()
+
+        try:
+            QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.apply_theme())
+        except Exception:
+            pass
+
+        self.apply_settings(initial=True)
+        if not background and store.settings.show_window_on_startup:
+            QTimer.singleShot(0, self.input_translate)
+
+    # -------------------------------------------------------------- helpers
+    def run_bg(self, fn: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        def work():
+            try:
+                value = fn()
+            except Exception as e:  # delivered to the callback
+                log.exception("background task failed")
+                value = e
+            self._bridge.call.emit(done, value)
+        threading.Thread(target=work, daemon=True).start()
+
+    def notify(self, message: str, title: str = APP_NAME) -> None:
+        if self.tray.isVisible():
+            self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)
+
+    def _hk(self, key: str) -> str:
+        seq = getattr(self.store.settings.hotkeys, key, "")
+        return f"\t{seq}" if seq else ""
+
+    def _build_tray_menu(self) -> None:
+        menu = QMenu()
+        entries = [
+            ("输入翻译", "input_translate", self.input_translate),
+            ("截图翻译", "snip_translate", lambda: self.snip_translate(False)),
+            ("静默截图 OCR", "silent_ocr", lambda: self.snip_translate(True)),
+            ("翻译剪贴板", "clipboard_translate", self.clipboard_translate),
+        ]
+        for label, key, slot in entries:
+            act = QAction(label + self._hk(key), menu)
+            act.triggered.connect(slot)
+            menu.addAction(act)
+        menu.addSeparator()
+        self.mouse_action = QAction("鼠标划词查询", menu, checkable=True)
+        self.mouse_action.setChecked(self.store.settings.mouse_select_translate)
+        self.mouse_action.toggled.connect(self._toggle_mouse_select)
+        menu.addAction(self.mouse_action)
+        settings = QAction("设置…", menu)
+        settings.triggered.connect(self.open_settings)
+        menu.addAction(settings)
+        menu.addSeparator()
+        quit_action = QAction("退出", menu)
+        quit_action.triggered.connect(self.quit)
+        menu.addAction(quit_action)
+        old = self.tray.contextMenu()
+        self.tray.setContextMenu(menu)
+        self._menu = menu
+        if old is not None:
+            old.deleteLater()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.toggle_window()
+
+    def _toggle_mouse_select(self, on: bool) -> None:
+        self.store.settings.mouse_select_translate = on
+        self.store.save()
+        self.apply_settings()
+
+    # ------------------------------------------------------------- settings
+    def apply_theme(self) -> None:
+        s = self.store.settings
+        self.palette = current_palette(s.theme)
+        self.qapp.setStyleSheet(stylesheet(self.palette, s.font_size))
+        self.window.apply_palette(self.palette)
+        self.popup.set_palette(self.palette)
+
+    def apply_settings(self, initial: bool = False) -> None:
+        s = self.store.settings
+        self.apply_theme()
+        bindings = {f.name: getattr(s.hotkeys, f.name) for f in fields(s.hotkeys)}
+        self.hotkey_errors = self.hotkeys.set_bindings(bindings)
+        if self.hotkey_errors and self.hotkeys.supported:
+            msgs = [f"{HOTKEY_LABELS.get(k, k)}：{v}" for k, v in self.hotkey_errors.items()]
+            self.notify("部分快捷键注册失败：\n" + "\n".join(msgs))
+        if s.mouse_select_translate:
+            self.watcher.start()
+        else:
+            self.watcher.stop()
+            self.popup.hide()
+        self.popup.hover_mode = s.popup_query_on_hover
+        if hasattr(self, "mouse_action"):
+            self.mouse_action.blockSignals(True)
+            self.mouse_action.setChecked(s.mouse_select_translate)
+            self.mouse_action.blockSignals(False)
+        if not initial:
+            self._build_tray_menu()
+        if sys.platform == "win32" and autostart.is_enabled() != s.launch_at_login:
+            autostart.set_enabled(s.launch_at_login)
+
+    def open_settings(self) -> None:
+        if self._settings_open:
+            return
+        self._settings_open = True
+        self.window.suppress_auto_hide = True
+        try:
+            dlg = SettingsDialog(self.store.settings, self.controller.http, self.hotkey_errors)
+            dlg.setWindowIcon(app_icon())
+            if dlg.exec():
+                new: Settings = dlg.result_settings()
+                for f in fields(Settings):
+                    setattr(self.store.settings, f.name, getattr(new, f.name))
+                self.store.save()
+                self.apply_settings()
+                self.window.requery()
+        finally:
+            self._settings_open = False
+            self.window.suppress_auto_hide = False
+
+    # -------------------------------------------------------------- actions
+    def on_hotkey(self, action: str) -> None:
+        log.debug("hotkey %s", action)
+        {
+            "input_translate": self.input_translate,
+            "select_translate": self.select_translate,
+            "snip_translate": lambda: self.snip_translate(False),
+            "silent_ocr": lambda: self.snip_translate(True),
+            "show_window": self.toggle_window,
+            "clipboard_translate": self.clipboard_translate,
+        }.get(action, lambda: None)()
+
+    def input_translate(self) -> None:
+        self.popup.hide()
+        if self.store.settings.clear_input_on_show:
+            self.window.clear()
+        self.window.show_at(None)
+        self.window.focus_input()
+
+    def toggle_window(self) -> None:
+        if time.monotonic() - self._outside_hide_at < 0.4:
+            return  # the click that triggered this (e.g. on the tray icon) just hid the window
+        if self.window.isVisible() and self.window.isActiveWindow():
+            self.window.hide()
+        else:
+            self.window.show_at(None)
+            self.window.focus_input()
+
+    def _show_for_text(self, text: str, query: bool = True) -> None:
+        if self.store.settings.window_follows_cursor and not self.window.pinned:
+            self.window.show_near_cursor()
+        else:
+            self.window.show_at(None)
+        if query:
+            self.window.query(text)
+        else:
+            self.window.set_text(text)
+            self.window.focus_input(select_all=False)
+
+    def clipboard_translate(self) -> None:
+        text = QGuiApplication.clipboard().text().strip()
+        if text:
+            self._show_for_text(text)
+        else:
+            self.input_translate()
+
+    def select_translate(self, from_popup: bool = False) -> None:
+        if self._capturing:
+            return
+        self._capturing = True
+        self.popup.hide()
+        restore = self.store.settings.restore_clipboard
+
+        def done(text) -> None:
+            self._capturing = False
+            if isinstance(text, Exception) or not text:
+                if not from_popup:
+                    self.input_translate()  # nothing selected: fall back to input translate
+                return
+            self._show_for_text(text)
+
+        self.run_bg(lambda: selection.get_selected_text(restore=restore), done)
+
+    def snip_translate(self, silent: bool = False) -> None:
+        if self._snip is not None:
+            return
+        self.popup.hide()
+        was_visible = self.window.isVisible()
+        self.window.suppress_auto_hide = True
+        self.window.hide()
+        session = ScreenshotSession(self.palette.accent, self)
+        self._snip = session
+
+        def finished(img: QImage) -> None:
+            self._snip = None
+            self.window.suppress_auto_hide = False
+            png = image_to_png(img)
+            s = self.store.settings
+            self.run_bg(lambda: ocr.recognize(png, s.ocr_engine), lambda r: self._ocr_done(r, silent))
+
+        def cancelled() -> None:
+            self._snip = None
+            self.window.suppress_auto_hide = False
+            if was_visible and not silent:
+                self.window.show_at(None)
+
+        session.finished.connect(finished)
+        session.cancelled.connect(cancelled)
+        # give the window time to disappear before grabbing the screen
+        QTimer.singleShot(150 if was_visible else 10, session.start)
+
+    def _ocr_done(self, result, silent: bool) -> None:
+        if isinstance(result, Exception):
+            self.notify(f"文字识别失败：{result}")
+            return
+        text = (result or "").strip()
+        if not text:
+            self.notify("没有识别到文字")
+            return
+        s = self.store.settings
+        if silent:
+            QGuiApplication.clipboard().setText(text)
+            self.notify("识别的文字已复制到剪贴板：\n" + text[:80])
+            return
+        if s.auto_copy_ocr_text:
+            QGuiApplication.clipboard().setText(text)
+        self._show_for_text(text, query=s.auto_query_ocr)
+
+    # ---------------------------------------------------------- mouse hook
+    def on_gesture(self, _x: int, _y: int, _ibeam: bool) -> None:
+        if not self.store.settings.mouse_select_translate or self._snip is not None or self._capturing:
+            return
+        pos = QCursor.pos()
+        if self.window.isVisible() and self.window.frameGeometry().contains(pos):
+            return
+        QTimer.singleShot(60, self.popup.popup)
+
+    def on_mouse_pressed(self, _x: int, _y: int) -> None:
+        pos = QCursor.pos()
+        if self.popup.isVisible() and not self.popup.contains_global(pos):
+            self.popup.hide()
+        w = self.window
+        if (w.isVisible() and not w.frameGeometry().contains(pos) and not self._settings_open
+                and self._snip is None and not self._capturing):
+            w.maybe_auto_hide()
+            if not w.isVisible():
+                self._outside_hide_at = time.monotonic()
+
+    # ----------------------------------------------------------- lifecycle
+    def handle_message(self, message: str) -> None:
+        if message.startswith("query:"):
+            text = message[6:]
+            self.window.show_at(None)
+            self.window.query(text)
+        elif message == "ocr":
+            self.snip_translate(False)
+        else:
+            self.input_translate()
+
+    def quit(self) -> None:
+        self.hotkeys.stop()
+        self.watcher.stop()
+        self.controller.shutdown()
+        self.tray.hide()
+        self.qapp.quit()
+
+
+# =============================================================== bootstrap ===
+def setup_logging(verbose: bool = False) -> None:
+    log_dir = config_dir() / "logs"
+    handlers: list[logging.Handler] = []
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handlers.append(RotatingFileHandler(log_dir / "easydict.log", maxBytes=1_000_000, backupCount=2,
+                                            encoding="utf-8"))
+    except OSError:
+        pass
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+
+    def excepthook(exc_type, exc, tb):
+        log.critical("uncaught exception", exc_info=(exc_type, exc, tb))
+    sys.excepthook = excepthook
+
+
+def send_to_running_instance(message: str) -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(SERVER_NAME)
+    if not sock.waitForConnected(300):
+        return False
+    sock.write(message.encode("utf-8"))
+    sock.flush()
+    sock.waitForBytesWritten(500)
+    sock.disconnectFromServer()
+    return True
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="easydict", description="Easydict for Windows")
+    p.add_argument("--background", action="store_true", help="start minimized to the tray")
+    p.add_argument("--text", help="translate this text (sent to the running instance if any)")
+    p.add_argument("--ocr", action="store_true", help="start a screenshot translation")
+    p.add_argument("--selftest", nargs="?", const="-", metavar="REPORT", help="run platform checks and exit")
+    p.add_argument("--verbose", action="store_true")
+    return p.parse_args(argv)
+
+
+def _set_app_user_model_id() -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Easydict.Windows")
+        except Exception:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    setup_logging(args.verbose)
+    _set_app_user_model_id()
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    qapp.setApplicationName(APP_NAME)
+    qapp.setApplicationVersion(__version__)
+    qapp.setQuitOnLastWindowClosed(False)
+    qapp.setWindowIcon(app_icon())
+
+    if args.selftest:
+        from .selftest import run_selftest
+        return run_selftest(qapp, args.selftest)
+
+    message = f"query:{args.text}" if args.text else ("ocr" if args.ocr else "show")
+    if send_to_running_instance(message):
+        log.info("another instance is running; message sent")
+        return 0
+
+    QLocalServer.removeServer(SERVER_NAME)
+    server = QLocalServer()
+    server.listen(SERVER_NAME)
+
+    store = ConfigStore()
+    app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
+
+    def on_connection():
+        sock = server.nextPendingConnection()
+        if sock is None:
+            return
+
+        def read():
+            data = bytes(sock.readAll()).decode("utf-8", "replace")
+            if data:
+                app.handle_message(data)
+        sock.readyRead.connect(read)
+        sock.disconnected.connect(sock.deleteLater)
+    server.newConnection.connect(on_connection)
+
+    if args.text:
+        QTimer.singleShot(0, lambda: app.handle_message(f"query:{args.text}"))
+    elif args.ocr:
+        QTimer.singleShot(300, lambda: app.snip_translate(False))
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        log.warning("system tray not available")
+    log.info("Easydict %s started (config: %s)", __version__, store.path)
+    return qapp.exec()

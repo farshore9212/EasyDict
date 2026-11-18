@@ -1,0 +1,74 @@
+name: Windows build
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Selftest (source, real Windows desktop)
+        shell: pwsh
+        run: |
+          python -m easydict_win --selftest selftest-source.json
+          $code = $LASTEXITCODE
+          Get-Content selftest-source.json
+          exit $code
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm easydict.spec
+
+      - name: Selftest (packaged exe)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Easydict\Easydict.exe -ArgumentList "--selftest", "$PWD\selftest-exe.json" -Wait -PassThru
+          Get-Content selftest-exe.json
+          exit $p.ExitCode
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = python -c "import easydict_win; print(easydict_win.__version__)"
+          Compress-Archive -Path dist\Easydict -DestinationPath "dist\Easydict-$version-win-x64-portable.zip"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$version" installer.iss
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Easydict-${{ env.VERSION }}-windows
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            selftest-*.json
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*-setup.exe

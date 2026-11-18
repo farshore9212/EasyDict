@@ -1,0 +1,45 @@
+; Inno Setup script. Build after PyInstaller:  iscc /DAppVersion=0.1.0 installer.iss
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+
+[Setup]
+AppId={{6F0B3C51-7C1A-4C55-9F3D-EA5D1C7B2E10}
+AppName=Easydict
+AppVersion={#AppVersion}
+AppPublisher=Easydict for Windows contributors
+DefaultDirName={localappdata}\Programs\Easydict
+DefaultGroupName=Easydict
+PrivilegesRequired=lowest
+OutputDir=dist
+OutputBaseFilename=Easydict-{#AppVersion}-setup
+SetupIconFile=easydict_win\resources\easydict.ico
+UninstallDisplayIcon={app}\Easydict.exe
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+
+[Files]
+Source: "dist\Easydict\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\Easydict"; Filename: "{app}\Easydict.exe"
+Name: "{group}\卸载 Easydict"; Filename: "{uninstallexe}"
+Name: "{userdesktop}\Easydict"; Filename: "{app}\Easydict.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\Easydict.exe"; Description: "启动 Easydict"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/C taskkill /IM Easydict.exe /F"; Flags: runhidden; RunOnceId: "KillEasydict"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Easydict"; Flags: uninsdeletevalue dontcreatekey

@@ -1,0 +1,424 @@
+"""The main query window (input box, language bar, result cards)."""
+
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QTextOption
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QSizeGrip, QToolButton, QVBoxLayout,
+    QWidget,
+)
+
+from ..config import ConfigStore
+from ..languages import AUTO, LANGUAGE_CODES, display_name
+from ..query import QueryController
+from ..services import SERVICE_CLASSES, QueryRequest, QueryResult
+from .result_card import ResultCard
+from .theme import Palette, icon
+from .tts import Speaker
+
+log = logging.getLogger(__name__)
+
+
+class InputEdit(QPlainTextEdit):
+    submitted = Signal()
+    escaped = Signal()
+
+    MIN_LINES, MAX_LINES = 2, 8
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("InputEdit")
+        self.setPlaceholderText("输入文字，Enter 翻译，Shift+Enter 换行")
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self._fit()
+
+    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            self.submitted.emit()
+            return
+        if e.key() == Qt.Key.Key_Escape:
+            self.escaped.emit()
+            return
+        super().keyPressEvent(e)
+
+    def _fit(self, *_):
+        line = self.fontMetrics().lineSpacing()
+        doc_lines = max(1, int(self.document().size().height()))
+        lines = min(max(doc_lines, self.MIN_LINES), self.MAX_LINES)
+        margins = self.contentsMargins()
+        self.setFixedHeight(int(lines * line + self.document().documentMargin() * 2 + margins.top() + margins.bottom() + 2))
+
+
+class TitleBar(QFrame):
+    """Drag area for the frameless window."""
+
+    def __init__(self, window: QWidget) -> None:
+        super().__init__(window)
+        self.setObjectName("TitleBar")
+        self._window = window
+        self._drag: QPoint | None = None
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                return
+            self._drag = e.globalPosition().toPoint() - self._window.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if self._drag is not None:
+            self._window.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class QueryWindow(QWidget):
+    open_settings = Signal()
+    request_snip = Signal()
+    hidden = Signal()
+
+    def __init__(self, store: ConfigStore, controller: QueryController, speaker: Speaker,
+                 palette: Palette) -> None:
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        self.setObjectName("QueryWindow")
+        self.setWindowTitle("Easydict")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.store, self.controller, self.speaker, self.palette_ = store, controller, speaker, palette
+        self.cards: dict[str, ResultCard] = {}
+        self.pinned = False
+        self.suppress_auto_hide = False
+        self._last_request: QueryRequest | None = None
+        self._copied_for: int = 0
+        self._played_for: int = 0
+        s = store.settings
+        self.resize(s.window_width, s.window_height)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.root = QFrame()
+        self.root.setObjectName("QueryRoot")
+        outer.addWidget(self.root)
+        lay = QVBoxLayout(self.root)
+        lay.setContentsMargins(10, 4, 10, 6)
+        lay.setSpacing(8)
+
+        # --- title bar
+        self.title_bar = TitleBar(self)
+        tl = QHBoxLayout(self.title_bar)
+        tl.setContentsMargins(2, 2, 0, 0)
+        tl.setSpacing(2)
+        title = QLabel("Easydict")
+        title.setObjectName("Title")
+        tl.addWidget(title)
+        tl.addStretch(1)
+        self.pin_btn = self._tool("pin", "固定窗口（不自动隐藏）")
+        self.pin_btn.setCheckable(True)
+        self.pin_btn.toggled.connect(self.set_pinned)
+        self.settings_btn = self._tool("settings", "设置")
+        self.settings_btn.clicked.connect(self.open_settings)
+        self.close_btn = self._tool("close", "隐藏 (Esc)")
+        self.close_btn.clicked.connect(self.hide)
+        for b in (self.pin_btn, self.settings_btn, self.close_btn):
+            tl.addWidget(b)
+        lay.addWidget(self.title_bar)
+
+        # --- input card
+        input_card = QFrame()
+        input_card.setObjectName("InputCard")
+        il = QVBoxLayout(input_card)
+        il.setContentsMargins(6, 6, 6, 4)
+        il.setSpacing(2)
+        self.input = InputEdit()
+        self.input.submitted.connect(self.submit)
+        self.input.escaped.connect(self.hide)
+        il.addWidget(self.input)
+        irow = QHBoxLayout()
+        irow.setSpacing(2)
+        self.detected_label = QLabel("")
+        self.detected_label.setObjectName("Secondary")
+        irow.addWidget(self.detected_label)
+        irow.addStretch(1)
+        self.speak_input_btn = self._tool("speaker", "朗读输入", 16)
+        self.speak_input_btn.clicked.connect(self._speak_input)
+        self.copy_input_btn = self._tool("copy", "复制输入", 16)
+        self.copy_input_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.input.toPlainText()))
+        self.ocr_btn = self._tool("camera", "截图翻译", 16)
+        self.ocr_btn.clicked.connect(self.request_snip)
+        self.clear_btn = self._tool("clear", "清空", 16)
+        self.clear_btn.clicked.connect(self.clear)
+        for b in (self.speak_input_btn, self.copy_input_btn, self.ocr_btn, self.clear_btn):
+            irow.addWidget(b)
+        il.addLayout(irow)
+        lay.addWidget(input_card)
+
+        # --- language bar
+        lrow = QHBoxLayout()
+        lrow.setSpacing(6)
+        self.source_combo = self._lang_combo()
+        self.target_combo = self._lang_combo()
+        self.swap_btn = self._tool("swap", "交换语言")
+        self.swap_btn.clicked.connect(self.swap_languages)
+        lrow.addWidget(self.source_combo, 1)
+        lrow.addWidget(self.swap_btn)
+        lrow.addWidget(self.target_combo, 1)
+        self.source_combo.activated.connect(lambda _: self.requery())
+        self.target_combo.activated.connect(lambda _: self.requery())
+        lay.addLayout(lrow)
+
+        # --- results
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self.results_layout = QVBoxLayout(holder)
+        self.results_layout.setContentsMargins(0, 0, 2, 0)
+        self.results_layout.setSpacing(8)
+        self.results_layout.addStretch(1)
+        self.scroll.setWidget(holder)
+        lay.addWidget(self.scroll, 1)
+
+        grip_row = QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 0, 0)
+        grip_row.addStretch(1)
+        grip_row.addWidget(QSizeGrip(self.root), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        lay.addLayout(grip_row)
+
+        controller.started.connect(self._on_started)
+        controller.partial.connect(self._on_partial)
+        controller.finished.connect(self._on_finished)
+        controller.failed.connect(self._on_failed)
+
+    # ------------------------------------------------------------- helpers
+    def _tool(self, name: str, tip: str, size: int = 18) -> QToolButton:
+        b = QToolButton()
+        b.setProperty("iconName", name)
+        b.setProperty("iconSize", size)
+        b.setIcon(icon(name, self.palette_.secondary, size))
+        b.setToolTip(tip)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        return b
+
+    def _lang_combo(self) -> QComboBox:
+        c = QComboBox()
+        c.addItem(display_name(AUTO), AUTO)
+        for code in LANGUAGE_CODES:
+            c.addItem(display_name(code), code)
+        c.setMaxVisibleItems(16)
+        return c
+
+    def apply_palette(self, palette: Palette) -> None:
+        self.palette_ = palette
+        for b in self.findChildren(QToolButton):
+            name = b.property("iconName")
+            if name:
+                b.setIcon(icon(name, palette.secondary, b.property("iconSize") or 18))
+        # rebuild cards with the new palette on next query; refresh existing ones
+        req = self._last_request
+        for sid in list(self.cards):
+            self._remove_card(sid)
+        if req is not None and self.input.toPlainText().strip():
+            self.requery()
+
+    @property
+    def source(self) -> str:
+        return self.source_combo.currentData()
+
+    @property
+    def target(self) -> str:
+        return self.target_combo.currentData()
+
+    # --------------------------------------------------------- show / hide
+    def show_at(self, pos: QPoint | None = None) -> None:
+        if pos is None:
+            if not self.isVisible():
+                screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+                area = screen.availableGeometry()
+                pos = QPoint(area.center().x() - self.width() // 2, area.top() + area.height() // 6)
+            else:
+                pos = self.pos()
+        self.move(self._clamp(pos))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        try:
+            from ..platform.win32 import force_foreground
+            force_foreground(int(self.winId()))
+        except Exception:
+            log.debug("force_foreground failed", exc_info=True)
+
+    def show_near_cursor(self) -> None:
+        cur = QCursor.pos()
+        self.show_at(QPoint(cur.x() + 12, cur.y() + 16))
+
+    def _clamp(self, pos: QPoint) -> QPoint:
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        area: QRect = screen.availableGeometry()
+        x = min(max(pos.x(), area.left()), area.right() - self.width())
+        y = min(max(pos.y(), area.top()), area.bottom() - self.height())
+        return QPoint(x, y)
+
+    def focus_input(self, select_all: bool = True) -> None:
+        self.input.setFocus()
+        if select_all:
+            self.input.selectAll()
+
+    def set_pinned(self, pinned: bool) -> None:
+        self.pinned = pinned
+        if self.pin_btn.isChecked() != pinned:
+            self.pin_btn.setChecked(pinned)
+
+    def maybe_auto_hide(self) -> None:
+        s = self.store.settings
+        if self.isVisible() and not self.pinned and s.hide_on_deactivate and not self.suppress_auto_hide:
+            self.hide()
+
+    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+        if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            # delay: a combo-box popup or our own dialogs may be taking focus
+            QTimer.singleShot(150, self._check_deactivated)
+        super().changeEvent(e)
+
+    def _check_deactivated(self) -> None:
+        app = QGuiApplication.instance()
+        active = app.activeWindow() if hasattr(app, "activeWindow") else None
+        if not self.isActiveWindow() and active is None:
+            self.maybe_auto_hide()
+
+    def hideEvent(self, e) -> None:  # noqa: N802
+        s = self.store.settings
+        if (self.width(), self.height()) != (s.window_width, s.window_height):
+            s.window_width, s.window_height = self.width(), self.height()
+            self.store.save()
+        self.speaker.stop()
+        self.hidden.emit()
+        super().hideEvent(e)
+
+    def closeEvent(self, e) -> None:  # noqa: N802
+        e.ignore()
+        self.hide()
+
+    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+        if e.key() == Qt.Key.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(e)
+
+    # --------------------------------------------------------------- query
+    def clear(self) -> None:
+        self.controller.cancel()
+        self.input.clear()
+        self.detected_label.setText("")
+        for sid in list(self.cards):
+            self._remove_card(sid)
+        self.input.setFocus()
+
+    def set_text(self, text: str) -> None:
+        self.input.setPlainText(text)
+        cursor = self.input.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.input.setTextCursor(cursor)
+
+    def query(self, text: str) -> None:
+        self.set_text(text)
+        self.submit()
+
+    def submit(self) -> None:
+        text = self.input.toPlainText().strip()
+        if not text:
+            return
+        self.controller.query(text, self.source, self.target)
+
+    def requery(self) -> None:
+        if self.input.toPlainText().strip():
+            self.submit()
+
+    def swap_languages(self) -> None:
+        req = self._last_request
+        src = self.source if self.source != AUTO else (req.detected if req else AUTO)
+        tgt = self.target if self.target != AUTO else (req.target if req else AUTO)
+        if src == AUTO or tgt == AUTO:
+            return
+        self.source_combo.setCurrentIndex(self.source_combo.findData(tgt))
+        self.target_combo.setCurrentIndex(self.target_combo.findData(src))
+        self.requery()
+
+    def _remove_card(self, sid: str) -> None:
+        card = self.cards.pop(sid, None)
+        if card is not None:
+            self.results_layout.removeWidget(card)
+            card.deleteLater()
+
+    def _on_started(self, qid: int, req: QueryRequest, service_ids: list[str]) -> None:
+        self._last_request = req
+        if self.input.toPlainText().strip() != req.text:
+            self.set_text(req.text)
+        prefix = "识别为 " if req.source == AUTO else ""
+        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
+        for sid in list(self.cards):
+            if sid not in service_ids:
+                self._remove_card(sid)
+        collapsed = set(self.store.settings.collapsed_services)
+        for index, sid in enumerate(service_ids):
+            card = self.cards.get(sid)
+            if card is None:
+                cls = SERVICE_CLASSES[sid]
+                card = ResultCard(sid, cls.name, self.palette_, collapsed=sid in collapsed)
+                card.speak.connect(self.speaker.speak)
+                card.toggled.connect(self._on_card_toggled)
+                card.retry.connect(lambda _sid: self.requery())
+                self.cards[sid] = card
+            self.results_layout.removeWidget(card)
+            self.results_layout.insertWidget(index, card)
+            card.set_loading()
+        if not service_ids:
+            self.detected_label.setText(self.detected_label.text() + "（没有启用适用的服务）")
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _on_partial(self, qid: int, sid: str, text: str) -> None:
+        if qid == self.controller.current_id and sid in self.cards:
+            self.cards[sid].set_partial(text)
+
+    def _on_finished(self, qid: int, sid: str, result: QueryResult) -> None:
+        if qid != self.controller.current_id or sid not in self.cards:
+            return
+        req = self.controller.current_request
+        self.cards[sid].set_result(result, req.target if req else "en")
+        s = self.store.settings
+        if s.auto_copy_first_result and self._copied_for != qid and result.translation.strip():
+            self._copied_for = qid
+            QGuiApplication.clipboard().setText(result.copy_text())
+        if s.auto_play_word_audio and self._played_for != qid and result.phonetics:
+            audio = next((p for p in reversed(result.phonetics) if p.audio_url), None)
+            if audio is not None:
+                self._played_for = qid
+                self.speaker.speak(result.word or (req.text if req else ""), audio.lang, audio.audio_url)
+
+    def _on_failed(self, qid: int, sid: str, message: str) -> None:
+        if qid == self.controller.current_id and sid in self.cards:
+            self.cards[sid].set_error(message)
+
+    def _on_card_toggled(self, sid: str, collapsed: bool) -> None:
+        s = self.store.settings
+        items = set(s.collapsed_services)
+        if collapsed:
+            items.add(sid)
+        else:
+            items.discard(sid)
+        s.collapsed_services = sorted(items)
+        self.store.save()
+
+    def _speak_input(self) -> None:
+        text = self.input.toPlainText().strip()
+        if not text:
+            return
+        req = self._last_request
+        lang = req.detected if req and req.text == text else self.controller.make_request(text).detected
+        self.speaker.speak(text, lang)

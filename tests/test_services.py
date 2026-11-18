@@ -1,0 +1,231 @@
+import json
+
+import httpx
+import pytest
+import respx
+
+from easydict_win.config import Settings
+from easydict_win.services import (
+    SERVICE_CLASSES, NotConfigured, QueryContext, QueryRequest, ServiceError, UnsupportedLanguage,
+)
+from easydict_win.services.baidu import baidu_sign
+from easydict_win.services.llm import build_prompt
+from easydict_win.services.tencent import tc3_headers
+from easydict_win.services.youdao import youdao_sign
+
+
+def make(sid, **options):
+    s = Settings()
+    for k, v in options.items():
+        s.set_service_option(sid, k, v)
+    return SERVICE_CLASSES[sid](s)
+
+
+def ctx(partials=None):
+    return QueryContext(httpx.Client(), on_partial=(partials.append if partials is not None else None))
+
+
+EN_ZH = QueryRequest("hello", "auto", "zh-Hans", "en")
+SENT = QueryRequest("How are you today?", "auto", "zh-Hans", "en")
+
+
+def sse(events):
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+
+
+def test_all_services_have_metadata():
+    for sid, cls in SERVICE_CLASSES.items():
+        assert cls.id == sid and cls.name
+        assert cls.kind in ("translate", "dict", "ai")
+
+
+@respx.mock
+def test_google_free():
+    route = respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(200, json={
+        "sentences": [{"trans": "你好", "orig": "hello"}, {"src_translit": "həˈlō"}],
+        "dict": [{"pos": "noun", "terms": ["你好", "招呼"]}],
+        "src": "en",
+    }))
+    r = make("google").run(EN_ZH, ctx())
+    assert r.translation == "你好"
+    assert r.definitions[0].pos == "n." and "招呼" in r.definitions[0].meaning
+    assert r.detected_source == "en"
+    q = route.calls[0].request.url.params
+    assert q["sl"] == "auto" and q["tl"] == "zh-CN" and q.get_list("dt") == ["t", "bd", "rm"]
+
+
+@respx.mock
+def test_google_official_api():
+    respx.post("https://translation.googleapis.com/language/translate/v2").mock(return_value=httpx.Response(200, json={
+        "data": {"translations": [{"translatedText": "你好 &amp; 世界", "detectedSourceLanguage": "en"}]}}))
+    r = make("google", api_key="k").run(EN_ZH, ctx())
+    assert r.translation == "你好 & 世界"
+
+
+@respx.mock
+def test_youdao_dict_english_word():
+    respx.get("https://dict.youdao.com/jsonapi").mock(return_value=httpx.Response(200, json={
+        "ec": {"exam_type": ["CET4"], "word": [{
+            "usphone": "həˈloʊ", "ukphone": "həˈləʊ",
+            "trs": [{"tr": [{"l": {"i": ["int. 喂，你好"]}}]}, {"tr": [{"l": {"i": ["n. 招呼，问候"]}}]}],
+            "wfs": [{"wf": {"name": "复数", "value": "hellos"}}],
+            "return-phrase": {"l": {"i": "hello"}},
+        }]}}))
+    svc = make("youdao_dict")
+    assert svc.accepts(EN_ZH)
+    assert not svc.accepts(SENT)
+    r = svc.run(EN_ZH, ctx())
+    assert [p.label for p in r.phonetics] == ["英", "美"]
+    assert r.phonetics[1].audio_url.endswith("audio=hello&type=2")
+    assert r.definitions[0].pos == "int." and r.definitions[0].meaning == "喂，你好"
+    assert r.forms == [("复数", "hellos")] and r.tags == ["CET4"]
+
+
+@respx.mock
+def test_youdao_dict_chinese_word():
+    respx.get("https://dict.youdao.com/jsonapi").mock(return_value=httpx.Response(200, json={
+        "ce": {"word": [{"phone": "nǐ hǎo", "trs": [{"tr": [{"l": {
+            "i": ["", {"#text": "hello"}], "#tran": "喂，你好"}}]}]}]}}))
+    req = QueryRequest("你好", "auto", "en", "zh-Hans")
+    r = make("youdao_dict").run(req, ctx())
+    assert r.phonetics[0].text == "nǐ hǎo"
+    assert r.definitions[0].pos == "hello"
+
+
+@respx.mock
+def test_deepl_free_endpoint_and_quota():
+    route = respx.post("https://api-free.deepl.com/v2/translate").mock(return_value=httpx.Response(200, json={
+        "translations": [{"text": "你今天好吗？", "detected_source_language": "EN"}]}))
+    r = make("deepl", api_key="xyz:fx").run(SENT, ctx())
+    assert r.translation == "你今天好吗？" and r.detected_source == "en"
+    body = json.loads(route.calls[0].request.content)
+    assert body == {"text": [SENT.text], "target_lang": "ZH-HANS"}
+    assert route.calls[0].request.headers["Authorization"] == "DeepL-Auth-Key xyz:fx"
+    route.mock(return_value=httpx.Response(456))
+    with pytest.raises(ServiceError, match="额度"):
+        make("deepl", api_key="xyz:fx").run(SENT, ctx())
+
+
+@respx.mock
+def test_deeplx():
+    respx.post("http://127.0.0.1:1188/translate").mock(return_value=httpx.Response(200, json={"code": 200, "data": "好"}))
+    r = make("deepl", endpoint="http://127.0.0.1:1188/translate").run(SENT, ctx())
+    assert r.translation == "好"
+
+
+def test_not_configured_and_unsupported():
+    with pytest.raises(NotConfigured):
+        make("baidu").run(SENT, ctx())
+    with pytest.raises(UnsupportedLanguage):
+        make("caiyun", token="t").run(QueryRequest("x", "auto", "fil", "en"), ctx())
+
+
+def test_signatures():
+    assert baidu_sign("2015063000000001", "apple", "1435660288", "12345678") == "f89f9594663708c1605f3d736d01d2d4"
+    assert len(youdao_sign("k", "s", "a" * 30, "salt", "1")) == 64
+    h = tc3_headers("AKID", "SECRET", "TextTranslate", "2018-03-21", "ap-guangzhou", "{}", timestamp=1700000000)
+    assert h["Authorization"].startswith("TC3-HMAC-SHA256 Credential=AKID/2023-11-14/tmt/tc3_request")
+    assert h["X-TC-Timestamp"] == "1700000000"
+
+
+@respx.mock
+def test_baidu_error_code():
+    respx.post("https://fanyi-api.baidu.com/api/trans/vip/translate").mock(
+        return_value=httpx.Response(200, json={"error_code": "54001", "error_msg": "Invalid Sign"}))
+    with pytest.raises(ServiceError, match="签名错误"):
+        make("baidu", app_id="a", secret="b").run(SENT, ctx())
+
+
+@respx.mock
+def test_http_errors_are_mapped():
+    respx.post("https://api.niutrans.com/NiuTransServer/translation").mock(return_value=httpx.Response(401, text="bad key"))
+    with pytest.raises(ServiceError, match="认证失败"):
+        make("niutrans", api_key="k").run(SENT, ctx())
+    respx.post("https://api.niutrans.com/NiuTransServer/translation").mock(side_effect=httpx.ConnectTimeout("t"))
+    with pytest.raises(ServiceError, match="超时"):
+        make("niutrans", api_key="k").run(SENT, ctx())
+
+
+@respx.mock
+def test_openai_streaming():
+    route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, headers={"content-type": "text/event-stream"},
+        text=sse([{"choices": [{"delta": {"role": "assistant"}}]},
+                  {"choices": [{"delta": {"content": "你今天"}}]},
+                  {"choices": [{"delta": {"content": "好吗？"}}]}])))
+    partials = []
+    r = make("openai", api_key="sk").run(SENT, ctx(partials))
+    assert r.translation == "你今天好吗？"
+    assert partials[-1] == "你今天好吗？"
+    body = json.loads(route.calls[0].request.content)
+    assert body["stream"] is True and body["messages"][0]["role"] == "system"
+    assert "Simplified Chinese" in body["messages"][0]["content"]
+    assert route.calls[0].request.headers["Authorization"] == "Bearer sk"
+
+
+@respx.mock
+def test_ollama_needs_no_key_and_custom_base():
+    respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    assert make("ollama").run(SENT, ctx()).translation == "好"
+    respx.post("https://my.host/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "ok"}}]}])))
+    svc = make("custom_openai", base_url="https://my.host/v1", model="m")
+    assert svc.is_configured()
+    assert svc.run(SENT, ctx()).translation == "ok"
+    assert not make("custom_openai").is_configured()
+
+
+@respx.mock
+def test_gemini_streaming():
+    route = respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent").mock(
+        return_value=httpx.Response(200, text=sse([
+            {"candidates": [{"content": {"parts": [{"text": "你"}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "好"}]}}]}])))
+    assert make("gemini", api_key="g").run(SENT, ctx()).translation == "你好"
+    assert route.calls[0].request.headers["x-goog-api-key"] == "g"
+
+
+def test_claude_streaming_via_sdk(monkeypatch):
+    import httpx2
+
+    from easydict_win.services.llm import ClaudeService
+
+    events = [
+        ("message_start", {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 0}}}),
+        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "你今天"}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "好吗？"}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                           "usage": {"output_tokens": 5}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+    monkeypatch.setattr(ClaudeService, "transport", httpx2.MockTransport(handler))
+    partials = []
+    r = make("claude", api_key="sk-ant").run(SENT, ctx(partials))
+    assert r.translation == "你今天好吗？"
+    assert partials
+    req = seen[0]
+    assert str(req.url).startswith("https://api.anthropic.com/v1/messages")
+    sent = json.loads(req.content)
+    assert sent["model"] == "claude-opus-5-5"
+    assert sent["output_config"] == {"effort": "low"}
+    assert sent["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in req.headers.get("anthropic-beta", "")
+
+
+def test_llm_dict_mode_prompt():
+    system, user = build_prompt(EN_ZH, dict_mode=True)
+    assert "dictionary" in system and user == "hello"
+    system, _ = build_prompt(SENT, dict_mode=True)
+    assert "translation engine" in system

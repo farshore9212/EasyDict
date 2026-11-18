@@ -1,0 +1,217 @@
+"""A collapsible card showing one service's result."""
+
+from __future__ import annotations
+
+import html
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+
+from ..services import QueryResult
+from .theme import Palette, icon
+
+
+def _tool(name: str, tip: str, p: Palette, size: int = 16) -> QToolButton:
+    b = QToolButton()
+    b.setIcon(icon(name, p.secondary, size))
+    b.setToolTip(tip)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    return b
+
+
+class _Header(QFrame):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+def render_result_html(result: QueryResult, p: Palette) -> str:
+    """Rich text for the definitions / translation part of a result."""
+    out: list[str] = []
+    if result.translation.strip():
+        text = html.escape(result.translation.strip()).replace("\n", "<br>")
+        out.append(f"<div style='margin:2px 0;'>{text}</div>")
+    if result.definitions:
+        rows = []
+        for d in result.definitions:
+            pos = f'<span style="color:{p.secondary}; font-style:italic;">{html.escape(d.pos)}</span>&nbsp; ' if d.pos else ""
+            rows.append(f"<div style='margin:2px 0;'>{pos}{html.escape(d.meaning)}</div>")
+        out.append("".join(rows))
+    if result.forms:
+        forms = " · ".join(f"{html.escape(n)} <b>{html.escape(v)}</b>" for n, v in result.forms)
+        out.append(f"<div style='color:{p.secondary}; margin-top:6px;'>{forms}</div>")
+    if result.tags:
+        tags = "&nbsp;".join(
+            f"<span style='background:{p.badge}; color:{p.accent};'>&nbsp;{html.escape(t)}&nbsp;</span>"
+            for t in result.tags)
+        out.append(f"<div style='margin-top:6px;'>{tags}</div>")
+    return "".join(out)
+
+
+class ResultCard(QFrame):
+    """Signals: ``speak(text, lang, audio_url)``, ``toggled(service_id, collapsed)``, ``retry(service_id)``."""
+
+    speak = Signal(str, str, str)
+    toggled = Signal(str, bool)
+    retry = Signal(str)
+    copied = Signal(str)
+
+    def __init__(self, service_id: str, service_name: str, palette: Palette, collapsed: bool = False,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ResultCard")
+        self.service_id = service_id
+        self.palette_ = palette
+        self.result: QueryResult | None = None
+        self.target_lang = "en"
+        self._collapsed = collapsed
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 6, 8, 8)
+        root.setSpacing(4)
+
+        self.header = _Header()
+        self.header.setObjectName("ResultHeader")
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(4, 2, 2, 2)
+        self.name_label = QLabel(service_name)
+        self.name_label.setObjectName("ServiceName")
+        self.status = QLabel("")
+        self.status.setObjectName("Status")
+        self.chevron = QLabel()
+        hl.addWidget(self.name_label)
+        hl.addSpacing(6)
+        hl.addWidget(self.status)
+        hl.addStretch(1)
+        hl.addWidget(self.chevron)
+        self.header.clicked.connect(self.toggle)
+        root.addWidget(self.header)
+
+        self.body = QWidget()
+        bl = QVBoxLayout(self.body)
+        bl.setContentsMargins(4, 0, 4, 0)
+        bl.setSpacing(4)
+
+        self.word_row = QWidget()
+        self.word_layout = QHBoxLayout(self.word_row)
+        self.word_layout.setContentsMargins(0, 0, 0, 0)
+        self.word_layout.setSpacing(6)
+        bl.addWidget(self.word_row)
+
+        self.content = QLabel()
+        self.content.setWordWrap(True)
+        self.content.setTextFormat(Qt.TextFormat.RichText)
+        self.content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                             | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        bl.addWidget(self.content)
+
+        tools = QHBoxLayout()
+        tools.setContentsMargins(0, 2, 0, 0)
+        tools.setSpacing(2)
+        self.speak_btn = _tool("speaker", "朗读", palette)
+        self.copy_btn = _tool("copy", "复制", palette)
+        self.link_btn = _tool("link", "在网页中查看", palette)
+        self.retry_btn = _tool("retry", "重试", palette)
+        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
+            tools.addWidget(b)
+        tools.addStretch(1)
+        self.speak_btn.clicked.connect(self._speak_result)
+        self.copy_btn.clicked.connect(self._copy)
+        self.link_btn.clicked.connect(self._open_link)
+        self.retry_btn.clicked.connect(lambda: self.retry.emit(self.service_id))
+        bl.addLayout(tools)
+        root.addWidget(self.body)
+
+        self.set_loading()
+        self._apply_collapsed()
+
+    # ------------------------------------------------------------- state
+    def _apply_collapsed(self) -> None:
+        self.body.setVisible(not self._collapsed)
+        self.chevron.setPixmap(icon("chevron-right" if self._collapsed else "chevron-down",
+                                    self.palette_.secondary, 16).pixmap(16, 16))
+
+    def toggle(self) -> None:
+        self._collapsed = not self._collapsed
+        self._apply_collapsed()
+        self.toggled.emit(self.service_id, self._collapsed)
+
+    def _clear_word_row(self) -> None:
+        while self.word_layout.count():
+            item = self.word_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.word_row.hide()
+
+    def set_loading(self) -> None:
+        self.result = None
+        self.status.setText("查询中…")
+        self._clear_word_row()
+        self.content.setText(f"<span style='color:{self.palette_.secondary}'>…</span>")
+        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
+            b.hide()
+
+    def set_partial(self, text: str) -> None:
+        self.status.setText("生成中…")
+        self.content.setText(html.escape(text).replace("\n", "<br>"))
+
+    def set_error(self, message: str) -> None:
+        self.result = None
+        self.status.setText("失败")
+        self._clear_word_row()
+        self.content.setText(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
+        for b in (self.speak_btn, self.copy_btn, self.link_btn):
+            b.hide()
+        self.retry_btn.show()
+
+    def set_result(self, result: QueryResult, target_lang: str) -> None:
+        self.result = result
+        self.target_lang = target_lang
+        self.status.setText("")
+        self._clear_word_row()
+        p = self.palette_
+        if result.word or result.phonetics:
+            if result.word:
+                w = QLabel(f"<b>{html.escape(result.word)}</b>")
+                w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                self.word_layout.addWidget(w)
+            for ph in result.phonetics:
+                lbl = QLabel(f"{html.escape(ph.label)} {html.escape(ph.text)}")
+                lbl.setObjectName("Phonetic")
+                lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                btn = _tool("speaker", f"朗读（{ph.label}）", p, 14)
+                speak_text = ph.speak_text or result.word
+                btn.clicked.connect(lambda _=False, t=speak_text, l=ph.lang, u=ph.audio_url: self.speak.emit(t, l, u))
+                self.word_layout.addWidget(lbl)
+                self.word_layout.addWidget(btn)
+            self.word_layout.addStretch(1)
+            self.word_row.show()
+        if result.is_empty():
+            self.content.setText(f"<span style='color:{p.secondary}'>没有查询到结果</span>")
+        else:
+            self.content.setText(render_result_html(result, p))
+        has_text = bool(result.translation.strip())
+        self.speak_btn.setVisible(has_text)
+        self.copy_btn.setVisible(not result.is_empty())
+        self.link_btn.setVisible(bool(result.link))
+        self.retry_btn.hide()
+
+    # ----------------------------------------------------------- actions
+    def _speak_result(self) -> None:
+        if self.result and self.result.translation.strip():
+            self.speak.emit(self.result.translation.strip(), self.target_lang, "")
+
+    def _copy(self) -> None:
+        if self.result:
+            text = self.result.copy_text()
+            QGuiApplication.clipboard().setText(text)
+            self.copied.emit(text)
+
+    def _open_link(self) -> None:
+        if self.result and self.result.link:
+            QDesktopServices.openUrl(QUrl(self.result.link))

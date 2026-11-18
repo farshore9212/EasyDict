@@ -1,0 +1,192 @@
+"""``easydict --selftest [report.json]``: exercise the platform integration
+without user interaction. Used by CI on Windows and handy for bug reports."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QFont, QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from . import __version__
+
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "hotkey", "clipboard"}
+
+
+def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
+    start = time.perf_counter()
+    try:
+        detail = fn()
+        results[name] = {"ok": True, "detail": detail}
+    except Exception as e:
+        results[name] = {"ok": False, "detail": f"{e!r}", "trace": traceback.format_exc(limit=4)}
+    results[name]["ms"] = round((time.perf_counter() - start) * 1000)
+
+
+def _render_text_png(text: str) -> bytes:
+    from .app import image_to_png
+    img = QImage(900, 160, QImage.Format.Format_RGB32)
+    img.fill(QColor("white"))
+    p = QPainter(img)
+    f = QFont("Arial")
+    f.setPixelSize(56)
+    p.setFont(f)
+    p.setPen(QColor("black"))
+    p.drawText(QRect(0, 0, 900, 160), Qt.AlignmentFlag.AlignCenter, text)
+    p.end()
+    return image_to_png(img)
+
+
+def run_selftest(qapp: QApplication, report: str = "-") -> int:
+    os.environ.setdefault("EASYDICT_CONFIG_DIR", tempfile.mkdtemp(prefix="easydict-selftest-"))
+    results: dict[str, dict] = {}
+    from .config import ConfigStore
+
+    def imports():
+        from . import app, services  # noqa: F401
+        from .services import SERVICE_CLASSES
+        return sorted(SERVICE_CLASSES)
+
+    _check(results, "imports", imports)
+
+    store_holder = {}
+
+    def config():
+        store = ConfigStore(Path(os.environ["EASYDICT_CONFIG_DIR"]))
+        store.settings.font_size = 15
+        store.save()
+        again = ConfigStore(store.directory)
+        assert again.settings.font_size == 15
+        store_holder["store"] = again
+        return str(store.path)
+
+    _check(results, "config", config)
+
+    def query_window():
+        from .query import QueryController
+        from .ui.query_window import QueryWindow
+        from .ui.theme import LIGHT
+        from .ui.tts import Speaker
+        store = store_holder["store"]
+        ctrl = QueryController(store)
+        w = QueryWindow(store, ctrl, Speaker(store.settings), LIGHT)
+        w.show_at(None)
+        qapp.processEvents()
+        w.set_text("hello")
+        ok = w.isVisible()
+        w.hide()
+        return {"visible": ok}
+
+    _check(results, "query_window", query_window)
+
+    def settings_dialog():
+        from .query import build_http_client
+        from .ui.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(store_holder["store"].settings, lambda: build_http_client("", 5))
+        dlg.show()
+        qapp.processEvents()
+        assert dlg.collect() is not None
+        dlg.close()
+        return "ok"
+
+    _check(results, "settings_dialog", settings_dialog)
+
+    def hotkey():
+        from .platform.hotkey import HotkeyManager
+        mgr = HotkeyManager()
+        if not mgr.supported:
+            return "skipped (not Windows)"
+        errors = mgr.set_bindings({"test": "Ctrl+Alt+Shift+F11"})
+        mgr.stop()
+        assert not errors, errors
+        return "registered Ctrl+Alt+Shift+F11"
+
+    _check(results, "hotkey", hotkey)
+
+    def mouse_hook():
+        from .platform.mouse_hook import MouseSelectionWatcher
+        w = MouseSelectionWatcher()
+        if not w.supported:
+            return "skipped (not Windows)"
+        w.start()
+        running = w.running
+        w.stop()
+        assert running
+        return "hook installed"
+
+    _check(results, "mouse_hook", mouse_hook)
+
+    def clipboard():
+        from .platform import selection, win32
+        if not win32.IS_WINDOWS:
+            return "skipped (not Windows)"
+        selection.set_clipboard_text("easydict-selftest-1")
+        backup = selection.backup_clipboard()
+        selection.set_clipboard_text("easydict-selftest-2")
+        assert selection.get_clipboard_text() == "easydict-selftest-2"
+        selection.restore_clipboard(backup)
+        got = selection.get_clipboard_text()
+        assert got == "easydict-selftest-1", got
+        return {"formats_backed_up": [f for f, _ in backup]}
+
+    _check(results, "clipboard", clipboard)
+
+    def send_input():
+        from .platform import selection, win32
+        if not win32.IS_WINDOWS:
+            return "skipped (not Windows)"
+        n = selection.send_keys([(win32.VK_DUMMY, False), (win32.VK_DUMMY, True)])
+        return {"events_sent": n}
+
+    _check(results, "send_input", send_input)
+
+    def ocr_check():
+        from .platform import ocr
+        info = {"windows": ocr.windows_ocr_available(), "rapidocr": ocr.rapidocr_available()}
+        if sys.platform == "win32" and info["windows"]:
+            info["languages"] = ocr.windows_ocr_languages()
+        if not (info["windows"] or info["rapidocr"]):
+            return info | {"result": "no engine"}
+        text = ocr.recognize(_render_text_png("Hello Easydict 2026"))
+        info["result"] = text
+        assert "hello" in text.lower(), text
+        return info
+
+    _check(results, "ocr", ocr_check)
+
+    def tts():
+        from PySide6.QtTextToSpeech import QTextToSpeech
+        return {"engines": QTextToSpeech.availableEngines()}
+
+    _check(results, "tts", tts)
+
+    def screenshot():
+        shots = [(s.name(), s.grabWindow(0).size().toTuple()) for s in qapp.screens()]
+        return shots
+
+    _check(results, "screenshot", screenshot)
+
+    def autostart_check():
+        from .platform import autostart
+        return {"enabled": autostart.is_enabled(), "command": autostart.launch_command()}
+
+    _check(results, "autostart", autostart_check)
+
+    failed_critical = [k for k in CRITICAL if not results.get(k, {}).get("ok")]
+    out = {"version": __version__, "platform": sys.platform, "python": sys.version,
+           "ok": not failed_critical, "failed_critical": failed_critical, "checks": results}
+    text = json.dumps(out, ensure_ascii=False, indent=2, default=str)
+    if report == "-":
+        if sys.stdout is not None:
+            print(text)
+    else:
+        Path(report).write_text(text, encoding="utf-8")
+    return 0 if not failed_critical else 1

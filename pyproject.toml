@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "easydict-win"
+dynamic = ["version"]
+description = "Easydict for Windows: look up words and translate text (input, selection, screenshot OCR) with many services"
+readme = "README.md"
+license = { text = "GPL-3.0-only" }
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6",
+    "httpx>=0.27",
+    "anthropic>=1.0",
+    "winrt-runtime>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Globalization>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=2.0; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+rapidocr = ["rapidocr_onnxruntime>=1.3"]
+dev = ["pytest>=8", "pytest-qt>=4.4", "respx>=0.21", "pyinstaller>=6.6", "pillow>=10"]
+
+[project.scripts]
+easydict = "easydict_win.app:main"
+
+[project.gui-scripts]
+easydict-gui = "easydict_win.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "easydict_win.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["easydict_win*"]
+
+[tool.setuptools.package-data]
+easydict_win = ["resources/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"

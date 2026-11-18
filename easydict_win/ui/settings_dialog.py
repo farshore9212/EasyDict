@@ -1,0 +1,415 @@
+"""Settings dialog: general options, hotkeys, services, about."""
+
+from __future__ import annotations
+
+import copy
+import threading
+
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QToolButton,
+    QVBoxLayout, QWidget, QKeySequenceEdit,
+)
+
+from .. import __version__
+from ..config import Hotkeys, Settings
+from ..languages import LANGUAGE_CODES, display_name
+from ..platform.hotkey import HotkeyParseError, parse_hotkey
+from ..services import SERVICE_CLASSES, BaseService, ConfigField, QueryContext, ServiceError
+
+HOTKEY_LABELS = {
+    "input_translate": "输入翻译",
+    "select_translate": "划词翻译（翻译选中文本）",
+    "snip_translate": "截图翻译",
+    "silent_ocr": "静默截图 OCR（结果复制到剪贴板）",
+    "show_window": "显示 / 隐藏窗口",
+    "clipboard_translate": "翻译剪贴板内容",
+}
+
+REPO_URL = "https://github.com/farshore9212/EasyDict"
+UPSTREAM_URL = "https://github.com/tisfeng/Easydict"
+
+
+def _lang_combo(current: str) -> QComboBox:
+    c = QComboBox()
+    for code in LANGUAGE_CODES:
+        c.addItem(display_name(code), code)
+    c.setCurrentIndex(max(0, c.findData(current)))
+    return c
+
+
+def _choice_combo(items: list[tuple[str, str]], current: str) -> QComboBox:
+    c = QComboBox()
+    for value, label in items:
+        c.addItem(label, value)
+    c.setCurrentIndex(max(0, c.findData(current)))
+    return c
+
+
+class _TestBridge(QObject):
+    done = Signal(str, bool)
+
+
+class ServiceEditor(QWidget):
+    """Form for one service's options."""
+
+    def __init__(self, cls: type[BaseService], settings: Settings, http_factory) -> None:
+        super().__init__()
+        self.cls, self.settings, self.http_factory = cls, settings, http_factory
+        self.widgets: dict[str, QWidget] = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        title = QLabel(f"<b>{cls.name}</b>")
+        lay.addWidget(title)
+        if cls.description:
+            desc = QLabel(cls.description)
+            desc.setObjectName("Secondary")
+            desc.setWordWrap(True)
+            lay.addWidget(desc)
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        for f in cls.config_fields:
+            w = self._make_field(f)
+            self.widgets[f.key] = w
+            if f.kind == "bool":
+                form.addRow("", w)
+            else:
+                form.addRow(f.label + ("*" if f.required else ""), w)
+            if f.help:
+                hl = QLabel(f.help)
+                hl.setObjectName("Secondary")
+                hl.setWordWrap(True)
+                form.addRow("", hl)
+        lay.addLayout(form)
+        if not cls.config_fields:
+            note = QLabel("该服务无需配置。")
+            note.setObjectName("Secondary")
+            lay.addWidget(note)
+        row = QHBoxLayout()
+        self.test_btn = QPushButton("测试")
+        self.test_btn.clicked.connect(self.run_test)
+        self.test_result = QLabel("")
+        self.test_result.setWordWrap(True)
+        self.test_result.setObjectName("Secondary")
+        row.addWidget(self.test_btn)
+        row.addWidget(self.test_result, 1)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        self._bridge = _TestBridge()
+        self._bridge.done.connect(self._test_done)
+
+    def _value(self, f: ConfigField):
+        return self.settings.service_option(self.cls.id, f.key, f.default)
+
+    def _make_field(self, f: ConfigField) -> QWidget:
+        val = self._value(f)
+        if f.kind == "bool":
+            w = QCheckBox(f.label)
+            w.setChecked(bool(val))
+            return w
+        if f.kind == "choice":
+            w = QComboBox()
+            w.setEditable(True)
+            w.addItems(list(f.choices))
+            w.setCurrentText(str(val or ""))
+            return w
+        w = QLineEdit(str(val or ""))
+        if f.placeholder:
+            w.setPlaceholderText(f.placeholder)
+        if f.kind == "secret":
+            w.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        return w
+
+    def apply(self) -> None:
+        for f in self.cls.config_fields:
+            w = self.widgets[f.key]
+            if isinstance(w, QCheckBox):
+                value = w.isChecked()
+            elif isinstance(w, QComboBox):
+                value = w.currentText().strip()
+            else:
+                value = w.text().strip()
+            self.settings.set_service_option(self.cls.id, f.key, value)
+
+    def run_test(self) -> None:
+        self.apply()
+        service = self.cls(self.settings)
+        self.test_btn.setEnabled(False)
+        self.test_result.setText("测试中…")
+        from ..services import QueryRequest
+        text = "hello" if service.kind == "dict" else "Hello, world! This is a test."
+        req = QueryRequest(text, "en", "zh-Hans", "en")
+
+        def work():
+            try:
+                res = service.run(req, QueryContext(self.http_factory()))
+                msg = res.copy_text()[:120] or "（成功，但结果为空）"
+                self._bridge.done.emit(f"✔ {msg}", True)
+            except ServiceError as e:
+                self._bridge.done.emit(f"✘ {e}", False)
+            except Exception as e:  # pragma: no cover
+                self._bridge.done.emit(f"✘ {e!r}", False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _test_done(self, msg: str, ok: bool) -> None:
+        self.test_btn.setEnabled(True)
+        self.test_result.setText(msg)
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: Settings, http_factory, hotkey_errors: dict[str, str] | None = None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SettingsDialog")
+        self.setWindowTitle("Easydict 设置")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self.resize(720, 560)
+        self.original = settings
+        self.s = copy.deepcopy(settings)
+        self.http_factory = http_factory
+        self.hotkey_errors = hotkey_errors or {}
+
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        tabs.addTab(self._general_tab(), "通用")
+        tabs.addTab(self._hotkey_tab(), "快捷键")
+        tabs.addTab(self._services_tab(), "服务")
+        tabs.addTab(self._about_tab(), "关于")
+        lay.addWidget(tabs)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存")
+        save.setObjectName("Primary")
+        save.setDefault(True)
+        save.clicked.connect(self._save)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        lay.addLayout(buttons)
+
+    # ------------------------------------------------------------ general
+    def _general_tab(self) -> QWidget:
+        s = self.s
+        page = QWidget()
+        form = QFormLayout(page)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.first_lang = _lang_combo(s.first_language)
+        self.second_lang = _lang_combo(s.second_language)
+        form.addRow("第一语言", self.first_lang)
+        form.addRow("第二语言", self.second_lang)
+        hint = QLabel("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。")
+        hint.setObjectName("Secondary")
+        form.addRow("", hint)
+
+        self.checks: dict[str, QCheckBox] = {}
+        for key, label in [
+            ("mouse_select_translate", "鼠标划词后显示查询图标"),
+            ("popup_query_on_hover", "鼠标悬停在图标上即查询（否则需点击）"),
+            ("window_follows_cursor", "划词 / 截图翻译时窗口显示在鼠标附近"),
+            ("hide_on_deactivate", "窗口失去焦点时自动隐藏（固定时除外）"),
+            ("clear_input_on_show", "输入翻译时清空上次的输入"),
+            ("auto_query_ocr", "截图识别后自动翻译"),
+            ("auto_copy_ocr_text", "截图翻译时自动复制识别出的文字"),
+            ("auto_copy_first_result", "自动复制第一个翻译结果"),
+            ("auto_play_word_audio", "查询单词时自动播放发音"),
+            ("restore_clipboard", "划词取词后恢复剪贴板原有内容"),
+            ("show_window_on_startup", "启动时显示窗口"),
+            ("launch_at_login", "开机自动启动"),
+        ]:
+            cb = QCheckBox(label)
+            cb.setChecked(bool(getattr(s, key)))
+            self.checks[key] = cb
+            form.addRow("", cb)
+
+        self.theme = _choice_combo([("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], s.theme)
+        form.addRow("外观", self.theme)
+        self.font_size = QSpinBox()
+        self.font_size.setRange(11, 22)
+        self.font_size.setValue(s.font_size)
+        form.addRow("字号", self.font_size)
+        self.tts = _choice_combo([("youdao", "有道在线发音（英文）+ 系统语音"), ("system", "仅系统语音")], s.tts_engine)
+        form.addRow("发音", self.tts)
+        self.ocr = _choice_combo([("auto", "自动"), ("windows", "Windows OCR"), ("rapidocr", "RapidOCR（需安装）")],
+                                 s.ocr_engine)
+        form.addRow("OCR 引擎", self.ocr)
+        self.proxy = QLineEdit(s.proxy)
+        self.proxy.setPlaceholderText("留空使用系统代理，例如 http://127.0.0.1:7890")
+        form.addRow("网络代理", self.proxy)
+        self.timeout = QDoubleSpinBox()
+        self.timeout.setRange(3, 120)
+        self.timeout.setSuffix(" 秒")
+        self.timeout.setValue(s.timeout)
+        form.addRow("请求超时", self.timeout)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        return scroll
+
+    # ------------------------------------------------------------ hotkeys
+    def _hotkey_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        form.setContentsMargins(16, 16, 16, 16)
+        self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
+        for key, label in HOTKEY_LABELS.items():
+            edit = QKeySequenceEdit(QKeySequence(getattr(self.s.hotkeys, key)))
+            try:
+                edit.setMaximumSequenceLength(1)
+            except AttributeError:  # Qt < 6.5
+                pass
+            clear = QToolButton()
+            clear.setText("清除")
+            clear.clicked.connect(edit.clear)
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(clear)
+            wrapper = QWidget()
+            wrapper.setLayout(row)
+            row.setContentsMargins(0, 0, 0, 0)
+            form.addRow(label, wrapper)
+            if key in self.hotkey_errors:
+                err = QLabel(self.hotkey_errors[key])
+                err.setObjectName("Error")
+                form.addRow("", err)
+            self.hotkey_edits[key] = edit
+        note = QLabel("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
+                      "划词翻译通过模拟 Ctrl+C 获取选中文本。")
+        note.setObjectName("Secondary")
+        form.addRow("", note)
+        self.hotkey_status = QLabel("")
+        self.hotkey_status.setObjectName("Error")
+        form.addRow("", self.hotkey_status)
+        return page
+
+    # ----------------------------------------------------------- services
+    def _services_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(12, 12, 12, 12)
+        left = QVBoxLayout()
+        tip = QLabel("勾选启用，拖动排序")
+        tip.setObjectName("Secondary")
+        left.addWidget(tip)
+        self.service_list = QListWidget()
+        self.service_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.service_list.setFixedWidth(210)
+        left.addWidget(self.service_list, 1)
+        lay.addLayout(left)
+        self.service_stack = QStackedWidget()
+        lay.addWidget(self.service_stack, 1)
+        self.editors: dict[str, ServiceEditor] = {}
+        self.editor_pages: dict[str, QScrollArea] = {}
+        enabled = set(self.s.enabled_services)
+        for sid in self.s.service_order:
+            cls = SERVICE_CLASSES.get(sid)
+            if cls is None:
+                continue
+            item = QListWidgetItem(cls.name)
+            item.setData(Qt.ItemDataRole.UserRole, sid)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
+            item.setCheckState(Qt.CheckState.Checked if sid in enabled else Qt.CheckState.Unchecked)
+            self.service_list.addItem(item)
+            editor = ServiceEditor(cls, self.s, self.http_factory)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(editor)
+            self.service_stack.addWidget(scroll)
+            self.editors[sid] = editor
+            self.editor_pages[sid] = scroll
+        self.service_list.currentItemChanged.connect(self._on_service_selected)
+        self.service_list.setCurrentRow(0)
+        return page
+
+    def _on_service_selected(self, item: QListWidgetItem | None, _prev=None) -> None:
+        if item is None:
+            return
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        page = self.editor_pages.get(sid)
+        if page is not None:
+            self.service_stack.setCurrentWidget(page)
+
+    # -------------------------------------------------------------- about
+    def _about_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.addWidget(QLabel(f"<h2>Easydict for Windows</h2><p>版本 {__version__}</p>"))
+        text = QLabel(
+            "简洁优雅的查词翻译工具：输入翻译、划词翻译、截图 OCR 翻译，多服务同时查询。<br><br>"
+            f"Windows 版源码：<a href='{REPO_URL}'>{REPO_URL}</a><br>"
+            f"灵感与设计来自 macOS 版 <a href='{UPSTREAM_URL}'>tisfeng/Easydict</a>（GPL-3.0）。<br><br>"
+            f"配置文件位置：<code>{self._config_path()}</code>")
+        text.setWordWrap(True)
+        text.setOpenExternalLinks(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        lay.addWidget(text)
+        lay.addStretch(1)
+        return page
+
+    @staticmethod
+    def _config_path() -> str:
+        from ..config import config_dir
+        return str(config_dir() / "config.json")
+
+    # --------------------------------------------------------------- save
+    def collect(self) -> Settings | None:
+        s = self.s
+        s.first_language = self.first_lang.currentData()
+        s.second_language = self.second_lang.currentData()
+        if s.first_language == s.second_language:
+            s.second_language = "en" if s.first_language != "en" else "zh-Hans"
+        for key, cb in self.checks.items():
+            setattr(s, key, cb.isChecked())
+        s.theme = self.theme.currentData()
+        s.font_size = self.font_size.value()
+        s.tts_engine = self.tts.currentData()
+        s.ocr_engine = self.ocr.currentData()
+        s.proxy = self.proxy.text().strip()
+        s.timeout = float(self.timeout.value())
+
+        hk = Hotkeys()
+        seen: dict[str, str] = {}
+        for key, edit in self.hotkey_edits.items():
+            seq = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+            if seq:
+                try:
+                    parse_hotkey(seq)
+                except HotkeyParseError as e:
+                    self.hotkey_status.setText(f"{HOTKEY_LABELS[key]}：{seq} 无效（{e}）")
+                    return None
+                if seq in seen:
+                    self.hotkey_status.setText(f"{seq} 同时用于“{HOTKEY_LABELS[seen[seq]]}”和“{HOTKEY_LABELS[key]}”")
+                    return None
+                seen[seq] = key
+            setattr(hk, key, seq)
+        s.hotkeys = hk
+
+        order, enabled = [], []
+        for i in range(self.service_list.count()):
+            item = self.service_list.item(i)
+            sid = item.data(Qt.ItemDataRole.UserRole)
+            order.append(sid)
+            if item.checkState() == Qt.CheckState.Checked:
+                enabled.append(sid)
+        s.service_order = order + [x for x in s.service_order if x not in order]
+        s.enabled_services = enabled
+        for editor in self.editors.values():
+            editor.apply()
+        return s
+
+    def _save(self) -> None:
+        if self.collect() is not None:
+            self.accept()
+
+    def result_settings(self) -> Settings:
+        return self.s
+
+    @staticmethod
+    def open_url(url: str) -> None:
+        QDesktopServices.openUrl(QUrl(url))

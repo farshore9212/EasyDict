@@ -1,0 +1,215 @@
+"""Thin ctypes bindings for the Win32 APIs used by Easydict.
+
+Importing this module on non-Windows platforms is safe; ``IS_WINDOWS`` is
+False and the API objects are ``None``.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from ctypes import wintypes as wt  # wintypes is importable on every platform
+
+IS_WINDOWS = sys.platform == "win32"
+
+ULONG_PTR = ctypes.c_size_t
+LRESULT = ctypes.c_ssize_t
+HANDLE = ctypes.c_void_p
+
+# --- constants -------------------------------------------------------------
+WM_QUIT = 0x0012
+WM_HOTKEY = 0x0312
+WM_USER = 0x0400
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_RBUTTONDOWN = 0x0204
+WM_MBUTTONDOWN = 0x0207
+WM_MOUSEWHEEL = 0x020A
+PM_NOREMOVE = 0x0000
+
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_EXTENDEDKEY = 0x0001
+
+VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
+VK_LWIN, VK_RWIN = 0x5B, 0x5C
+VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5
+VK_C = 0x43
+VK_DUMMY = 0xFF  # unassigned; used to stop a lone Alt release from opening menus
+
+WH_MOUSE_LL = 14
+HC_ACTION = 0
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+# Clipboard formats whose handles are NOT HGLOBAL memory and must be skipped
+GDI_CLIPBOARD_FORMATS = {2, 3, 9, 14, 0x0080, 0x0081, 0x0082, 0x008E}  # BITMAP, METAFILEPICT, PALETTE, ENHMETAFILE, OWNERDISPLAY, DSP*
+
+IDC_IBEAM = 32513
+CURSOR_SHOWING = 0x00000001
+
+
+# --- structures --------------------------------------------------------------
+# Fixed-width types keep the layout identical to Windows on every platform
+# (on LP64 Linux c_long is 8 bytes), so the struct size can be unit tested.
+_WORD, _DWORD, _LONG = ctypes.c_uint16, ctypes.c_uint32, ctypes.c_int32
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", _WORD), ("wScan", _WORD), ("dwFlags", _DWORD),
+                ("time", _DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", _LONG), ("dy", _LONG), ("mouseData", _DWORD), ("dwFlags", _DWORD),
+                ("time", _DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", _DWORD), ("wParamL", _WORD), ("wParamH", _WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", _DWORD), ("u", _INPUTUNION)]
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wt.POINT), ("mouseData", wt.DWORD), ("flags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class CURSORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hCursor", HANDLE), ("ptScreenPos", wt.POINT)]
+
+
+user32 = kernel32 = None
+LowLevelMouseProc = None
+
+if IS_WINDOWS:  # pragma: no cover - exercised on Windows CI only
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    LowLevelMouseProc = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+
+    def _sig(fn, restype, *argtypes):
+        fn.restype = restype
+        fn.argtypes = list(argtypes)
+
+    _sig(user32.RegisterHotKey, wt.BOOL, wt.HWND, ctypes.c_int, wt.UINT, wt.UINT)
+    _sig(user32.UnregisterHotKey, wt.BOOL, wt.HWND, ctypes.c_int)
+    _sig(user32.GetMessageW, wt.BOOL, ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
+    _sig(user32.PeekMessageW, wt.BOOL, ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
+    _sig(user32.TranslateMessage, wt.BOOL, ctypes.POINTER(wt.MSG))
+    _sig(user32.DispatchMessageW, LRESULT, ctypes.POINTER(wt.MSG))
+    _sig(user32.PostThreadMessageW, wt.BOOL, wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM)
+    _sig(user32.SendInput, wt.UINT, wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+    _sig(user32.GetAsyncKeyState, wt.SHORT, ctypes.c_int)
+    _sig(user32.SetWindowsHookExW, HANDLE, ctypes.c_int, LowLevelMouseProc, wt.HINSTANCE, wt.DWORD)
+    _sig(user32.UnhookWindowsHookEx, wt.BOOL, HANDLE)
+    _sig(user32.CallNextHookEx, LRESULT, HANDLE, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+    _sig(user32.GetForegroundWindow, wt.HWND)
+    _sig(user32.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+    _sig(user32.GetWindowThreadProcessId, wt.DWORD, wt.HWND, ctypes.POINTER(wt.DWORD))
+    _sig(user32.GetDoubleClickTime, wt.UINT)
+    _sig(user32.GetCursorInfo, wt.BOOL, ctypes.POINTER(CURSORINFO))
+    _sig(user32.LoadCursorW, HANDLE, wt.HINSTANCE, ctypes.c_void_p)
+    _sig(user32.OpenClipboard, wt.BOOL, wt.HWND)
+    _sig(user32.CloseClipboard, wt.BOOL)
+    _sig(user32.EmptyClipboard, wt.BOOL)
+    _sig(user32.EnumClipboardFormats, wt.UINT, wt.UINT)
+    _sig(user32.GetClipboardData, HANDLE, wt.UINT)
+    _sig(user32.SetClipboardData, HANDLE, wt.UINT, HANDLE)
+    _sig(user32.IsClipboardFormatAvailable, wt.BOOL, wt.UINT)
+    _sig(user32.GetClipboardSequenceNumber, wt.DWORD)
+    _sig(user32.SetForegroundWindow, wt.BOOL, wt.HWND)
+    _sig(user32.GetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int)
+    _sig(user32.SetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int, ctypes.c_ssize_t)
+    _sig(user32.AttachThreadInput, wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
+    _sig(user32.BringWindowToTop, wt.BOOL, wt.HWND)
+    _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
+    _sig(kernel32.GetCurrentThreadId, wt.DWORD)
+    _sig(kernel32.GetModuleHandleW, wt.HMODULE, wt.LPCWSTR)
+    _sig(kernel32.GlobalAlloc, HANDLE, wt.UINT, ctypes.c_size_t)
+    _sig(kernel32.GlobalFree, HANDLE, HANDLE)
+    _sig(kernel32.GlobalLock, ctypes.c_void_p, HANDLE)
+    _sig(kernel32.GlobalUnlock, wt.BOOL, HANDLE)
+    _sig(kernel32.GlobalSize, ctypes.c_size_t, HANDLE)
+
+
+def foreground_window_info() -> tuple[int, tuple[int, int, int, int], int]:
+    """(hwnd, rect, pid) of the foreground window."""
+    if not IS_WINDOWS:
+        return 0, (0, 0, 0, 0), 0
+    hwnd = user32.GetForegroundWindow()
+    rect = wt.RECT()
+    if hwnd:
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    pid = wt.DWORD()
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(hwnd or 0), (rect.left, rect.top, rect.right, rect.bottom), int(pid.value)
+
+
+_IBEAM = None
+
+
+def cursor_is_ibeam() -> bool:
+    """True if the current system cursor is the text I-beam."""
+    global _IBEAM
+    if not IS_WINDOWS:
+        return False
+    if _IBEAM is None:
+        _IBEAM = user32.LoadCursorW(None, ctypes.c_void_p(IDC_IBEAM))
+    info = CURSORINFO()
+    info.cbSize = ctypes.sizeof(CURSORINFO)
+    if not user32.GetCursorInfo(ctypes.byref(info)):
+        return False
+    return bool(info.hCursor) and info.hCursor == _IBEAM
+
+
+def make_no_activate(hwnd: int) -> None:
+    """Add WS_EX_NOACTIVATE so clicking the window never steals focus."""
+    if not IS_WINDOWS or not hwnd:
+        return
+    GWL_EXSTYLE = -20
+    WS_EX_NOACTIVATE = 0x08000000
+    WS_EX_TOOLWINDOW = 0x00000080
+    style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+
+
+def force_foreground(hwnd: int) -> None:
+    """Bring our window to the foreground even when another app owns it.
+
+    Windows normally only lets the process that received the last input
+    take the foreground; attaching to the foreground thread's input queue
+    is the usual, well-known workaround.
+    """
+    if not IS_WINDOWS or not hwnd:
+        return
+    fg = user32.GetForegroundWindow()
+    if fg == hwnd:
+        return
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = False
+    if fg_tid and fg_tid != cur_tid:
+        attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(fg_tid, cur_tid, False)

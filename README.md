@@ -1,0 +1,167 @@
+<p align="center">
+  <img src="easydict_win/resources/easydict.png" height="128">
+</p>
+
+<h1 align="center">Easydict for Windows</h1>
+
+<p align="center">简洁优雅的查词翻译工具 —— <a href="https://github.com/tisfeng/Easydict">tisfeng/Easydict</a>（macOS）的 Windows 实现</p>
+
+---
+
+Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 macOS 版 Easydict 的核心体验：
+开箱即用、自动识别语言，支持**输入翻译、划词翻译、截图 OCR 翻译**，可同时查询多个翻译服务并逐个显示结果。
+
+## 功能
+
+| 功能 | 默认快捷键 | 说明 |
+| --- | --- | --- |
+| 输入翻译 | `Alt + A` | 呼出窗口，输入文字后按 `Enter` 翻译（`Shift + Enter` 换行） |
+| 划词翻译（快捷键） | `Alt + D` | 选中任意程序中的文字后按快捷键翻译 |
+| 鼠标划词 | — | 用鼠标拖选或双击选中文字后，旁边出现查询图标，鼠标悬停即可查询 |
+| 截图翻译 | `Alt + S` | 框选屏幕区域，OCR 识别后翻译 |
+| 静默截图 OCR | `Alt + Shift + S` | 框选区域，识别的文字直接复制到剪贴板 |
+| 显示 / 隐藏窗口 | `Alt + F` | |
+| 翻译剪贴板 | 未设置 | 可在设置中指定 |
+
+- 🚀 自动识别语言（离线识别 + 服务端识别纠正），**第一语言 ↔ 第二语言**自动切换目标语言
+- 📚 单词查询显示**音标、发音、词性释义、词形变化、考试标签**（有道词典，免费）
+- 🤖 大模型翻译**流式输出**；单词可使用“词典模式”给出音标、释义和例句
+- 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
+- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网），可选 RapidOCR
+- 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
+- 📌 窗口可固定；结果卡片可折叠（折叠状态会记住）；服务可拖动排序
+- 🔒 划词通过模拟 `Ctrl+C` 取词，取词后自动**恢复剪贴板原有内容**（包括图片、文件等格式）
+- 开机自启、单实例、托盘菜单、命令行调用
+
+### 支持的服务
+
+| 服务 | 类型 | 需要配置 |
+| --- | --- | --- |
+| 有道词典 | 词典（英↔中 单词/短语） | 无需配置 |
+| Google 翻译 | 翻译 | 无需配置（中国大陆需代理或镜像域名；也可填 Cloud Translation API Key） |
+| DeepL | 翻译 | Auth Key（`:fx` 结尾自动用免费版）或 DeepLX 地址 |
+| OpenAI | AI | API Key（可改 API 地址/模型） |
+| Claude | AI | API Key（默认 `claude-opus-5-5`，可选 Sonnet / Haiku） |
+| Gemini | AI | API Key |
+| DeepSeek | AI | API Key |
+| Ollama | AI（本地） | 无需 Key，需本地运行 Ollama |
+| 自定义 OpenAI 兼容 | AI | API 地址 + 模型（Groq、智谱、硅基流动、LM Studio、OneAPI 等） |
+| 微软翻译 (Azure) | 翻译 | 资源密钥 + 区域 |
+| 百度翻译 | 翻译 | APP ID + 密钥 |
+| 腾讯翻译君 | 翻译 | SecretId + SecretKey |
+| 彩云小译 | 翻译 | Token |
+| 小牛翻译 | 翻译 | API Key |
+| 有道翻译 | 翻译 | 应用 ID + 应用密钥 |
+
+默认只启用「有道词典」和「Google 翻译」。在 **设置 → 服务** 中勾选启用、拖动排序、填写 Key，并可点「测试」验证配置。
+
+## 安装
+
+### 下载
+
+从 [Releases](../../releases) 或 [Actions](../../actions) 的构建产物下载：
+
+- `Easydict-x.y.z-setup.exe`：安装版（安装到当前用户，无需管理员权限）
+- `Easydict-x.y.z-win-x64-portable.zip`：便携版，解压后运行 `Easydict.exe`
+
+系统要求：Windows 10 1809+ / Windows 11（x64）。
+
+### 从源码运行
+
+```powershell
+git clone https://github.com/farshore9212/EasyDict.git
+cd EasyDict
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m easydict_win
+```
+
+Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中文识别效果更好，但体积较大）。
+
+## 使用提示
+
+- **Windows OCR 语言**：Windows OCR 使用系统已安装的 OCR 语言包。若识别中文失败，请在
+  *设置 → 时间和语言 → 语言和区域* 中添加“中文(简体)”并确认安装了“光学字符识别”组件；
+  或在 Easydict 设置中把 OCR 引擎切换为 RapidOCR。
+- **快捷键冲突**：若某个快捷键已被其他程序占用，启动时会在托盘气泡中提示，可在 *设置 → 快捷键* 中修改。
+- **代理**：默认使用系统代理（IE/系统代理设置或 `HTTPS_PROXY` 环境变量）；也可在 *设置 → 通用 → 网络代理* 中指定。
+- **鼠标划词**：仅在拖选/双击后显示图标，不会自动读取剪贴板；鼠标悬停（或点击）图标时才模拟 `Ctrl+C` 取词。
+  可在托盘菜单中一键开关。
+- **命令行**：
+  ```powershell
+  Easydict.exe --text "hello world"   # 翻译文字（若已在运行，则交给运行中的实例）
+  Easydict.exe --ocr                  # 截图翻译
+  Easydict.exe --background           # 启动到托盘
+  Easydict.exe --selftest report.json # 自检：快捷键、鼠标钩子、剪贴板、OCR、语音等
+  ```
+- 配置文件：`%APPDATA%\Easydict\config.json`；日志：`%APPDATA%\Easydict\logs\easydict.log`。
+  API Key 以明文保存在配置文件中，请注意保护该文件。
+
+## 开发
+
+```powershell
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q                       # 单元测试（Linux 上设置 QT_QPA_PLATFORM=offscreen）
+pyinstaller --noconfirm easydict.spec     # 打包 -> dist\Easydict\Easydict.exe
+iscc installer.iss                        # 安装包（需要 Inno Setup 6）
+python scripts/make_icon.py               # 重新生成图标
+```
+
+GitHub Actions（`.github/workflows/windows.yml`）会在 `windows-latest` 上运行单元测试、源码与打包后 exe 的自检，
+并产出便携版 zip 与安装包；推送 `v*` 标签时自动发布 Release。
+
+### 项目结构
+
+```
+easydict_win/
+├── app.py              # 入口：托盘、快捷键、划词、截图、单实例
+├── query.py            # 并发查询调度（QThreadPool），流式结果、语言重检测
+├── config.py           # 设置（JSON）
+├── languages.py        # 语言表与目标语言选择规则
+├── langdetect.py       # 离线语言识别
+├── selftest.py         # --selftest 自检
+├── services/           # 各翻译服务（新增服务：继承 BaseService，注册到 services/__init__.py）
+├── platform/           # Windows 集成（ctypes）
+│   ├── hotkey.py       #   RegisterHotKey 全局快捷键
+│   ├── selection.py    #   模拟 Ctrl+C 取词 + 剪贴板备份/恢复
+│   ├── mouse_hook.py   #   WH_MOUSE_LL 鼠标划词手势识别
+│   ├── ocr.py          #   Windows.Media.Ocr / RapidOCR
+│   └── autostart.py    #   开机自启
+└── ui/                 # PySide6 界面：查询窗口、结果卡片、截图选区、悬浮图标、设置
+```
+
+#### 新增一个翻译服务
+
+```python
+from easydict_win.services.base import BaseService, ConfigField, QueryResult, raise_for_status
+
+class MyService(BaseService):
+    id = "my_service"
+    name = "我的翻译"
+    language_map = {"zh-Hans": "zh", "en": "en"}          # 内部语言代码 -> 服务语言代码
+    config_fields = [ConfigField("api_key", "API Key", kind="secret", required=True)]
+
+    def query(self, req, ctx):
+        resp = ctx.http.post("https://example.com/translate", json={
+            "q": req.text, "from": self.lang(req.source), "to": self.lang(req.target),
+            "key": self.option("api_key")})
+        raise_for_status(resp)
+        return QueryResult(self.id, translation=resp.json()["result"])
+```
+
+然后在 `services/__init__.py` 的 `SERVICE_CLASSES` 和 `config.py` 的 `DEFAULT_SERVICE_ORDER` 中加入即可。
+
+## 与 macOS 版的差异 / 已知限制
+
+- macOS 版的“苹果词典 / 苹果翻译 / 系统 TTS 声音选择 / PopClip / URL Scheme”等平台特性未移植；
+  对应地提供了 Windows OCR、Windows 语音、命令行调用。
+- Bing 网页翻译接口需要绕过其反滥用 token，本项目不使用，改为支持微软官方 Azure Translator API。
+- 划词依赖模拟 `Ctrl+C`：在终端等把 `Ctrl+C` 当作中断键的程序中请勿使用快捷键划词。
+- 界面目前仅提供中文。
+
+## 致谢与许可
+
+- 本项目的功能设计与交互参考了 [tisfeng/Easydict](https://github.com/tisfeng/Easydict)，向原作者致谢。
+  代码为针对 Windows 的独立实现（Python），未复用 macOS 版源码。
+- 以 [GPL-3.0](LICENSE) 许可发布，与上游保持一致。

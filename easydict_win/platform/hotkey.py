@@ -1,0 +1,141 @@
+"""System-wide hotkeys via ``RegisterHotKey`` on a dedicated message-loop thread."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import threading
+from ctypes import wintypes as wt
+
+from PySide6.QtCore import QObject, Signal
+
+from . import win32
+
+log = logging.getLogger(__name__)
+
+_NAMED_KEYS = {
+    "SPACE": 0x20, "TAB": 0x09, "ENTER": 0x0D, "RETURN": 0x0D, "ESC": 0x1B, "ESCAPE": 0x1B,
+    "BACKSPACE": 0x08, "INS": 0x2D, "INSERT": 0x2D, "DEL": 0x2E, "DELETE": 0x2E, "HOME": 0x24,
+    "END": 0x23, "PGUP": 0x21, "PAGEUP": 0x21, "PGDOWN": 0x22, "PAGEDOWN": 0x22, "LEFT": 0x25,
+    "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28, "PRINT": 0x2C, "PRINTSCREEN": 0x2C, "PAUSE": 0x13,
+    "`": 0xC0, "~": 0xC0, "-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD, "\\": 0xDC, ";": 0xBA,
+    "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF,
+}
+_MODIFIERS = {
+    "ALT": win32.MOD_ALT, "CTRL": win32.MOD_CONTROL, "CONTROL": win32.MOD_CONTROL,
+    "SHIFT": win32.MOD_SHIFT, "WIN": win32.MOD_WIN, "META": win32.MOD_WIN, "SUPER": win32.MOD_WIN,
+}
+
+
+class HotkeyParseError(ValueError):
+    pass
+
+
+def parse_hotkey(text: str) -> tuple[int, int]:
+    """Parse a Qt-style key sequence such as ``"Alt+Shift+S"`` into
+    ``(modifiers, virtual_key)`` for ``RegisterHotKey``."""
+    if not text or not text.strip():
+        raise HotkeyParseError("empty hotkey")
+    raw = text.strip()
+    # "Ctrl++" style: a trailing plus is the key itself
+    parts = [p for p in raw.split("+") if p != ""]
+    if raw.endswith("++"):
+        parts.append("+")
+    mods, vk = 0, None
+    for part in parts:
+        token = part.strip().upper()
+        if token in _MODIFIERS:
+            mods |= _MODIFIERS[token]
+            continue
+        if vk is not None:
+            raise HotkeyParseError(f"more than one key in {text!r}")
+        if len(token) == 1 and ("A" <= token <= "Z" or "0" <= token <= "9"):
+            vk = ord(token)
+        elif token.startswith("F") and token[1:].isdigit() and 1 <= int(token[1:]) <= 24:
+            vk = 0x70 + int(token[1:]) - 1
+        elif token.startswith("NUM") and token[3:].isdigit() and len(token) == 4:
+            vk = 0x60 + int(token[3:])
+        elif token == "+":
+            vk = 0xBB
+        elif token in _NAMED_KEYS:
+            vk = _NAMED_KEYS[token]
+        else:
+            raise HotkeyParseError(f"unknown key {part!r}")
+    if vk is None:
+        raise HotkeyParseError(f"no key in {text!r}")
+    is_function_key = 0x70 <= vk <= 0x87
+    if mods == 0 and not is_function_key:
+        raise HotkeyParseError("a global hotkey needs at least one modifier (or an F-key)")
+    return mods, vk
+
+
+class HotkeyManager(QObject):
+    """Emits :attr:`activated` with the action name when a hotkey is pressed.
+
+    ``set_bindings`` returns a dict of action -> error message for hotkeys that
+    could not be registered (e.g. already taken by another program).
+    """
+
+    activated = Signal(str)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._thread: threading.Thread | None = None
+        self._thread_id = 0
+        self._bindings: dict[str, str] = {}
+        self._errors: dict[str, str] = {}
+
+    @property
+    def supported(self) -> bool:
+        return win32.IS_WINDOWS
+
+    def set_bindings(self, bindings: dict[str, str]) -> dict[str, str]:
+        self.stop()
+        self._bindings = {k: v for k, v in bindings.items() if v}
+        self._errors = {}
+        if not self._bindings:
+            return {}
+        if not self.supported:
+            log.warning("global hotkeys are only supported on Windows")
+            return {k: "仅支持 Windows" for k in self._bindings}
+        ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(ready,), name="hotkeys", daemon=True)
+        self._thread.start()
+        ready.wait(3)
+        return dict(self._errors)
+
+    def stop(self) -> None:
+        if self._thread and self._thread.is_alive() and self._thread_id:
+            win32.user32.PostThreadMessageW(self._thread_id, win32.WM_QUIT, 0, 0)
+            self._thread.join(2)
+        self._thread = None
+        self._thread_id = 0
+
+    # runs on the hotkey thread ------------------------------------------------
+    def _run(self, ready: threading.Event) -> None:  # pragma: no cover - Windows only
+        user32 = win32.user32
+        msg = wt.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, win32.WM_USER, win32.WM_USER, win32.PM_NOREMOVE)
+        self._thread_id = win32.kernel32.GetCurrentThreadId()
+        ids: dict[int, str] = {}
+        for i, (action, seq) in enumerate(self._bindings.items(), start=1):
+            try:
+                mods, vk = parse_hotkey(seq)
+            except HotkeyParseError as e:
+                self._errors[action] = f"无效的快捷键：{e}"
+                continue
+            if user32.RegisterHotKey(None, i, mods | win32.MOD_NOREPEAT, vk):
+                ids[i] = action
+            else:
+                err = ctypes.get_last_error()
+                self._errors[action] = f"{seq} 已被其他程序占用" if err == 1409 else f"注册失败 (错误码 {err})"
+        ready.set()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == win32.WM_HOTKEY:
+                    action = ids.get(int(msg.wParam))
+                    if action:
+                        self.activated.emit(action)
+        finally:
+            for i in ids:
+                user32.UnregisterHotKey(None, i)

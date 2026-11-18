@@ -1,0 +1,32 @@
+"""NiuTrans (小牛翻译) API."""
+
+from __future__ import annotations
+
+from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
+
+_MAP = {
+    "zh-Hans": "zh", "zh-Hant": "cht", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
+    "es": "es", "it": "it", "pt": "pt", "ru": "ru", "ar": "ar", "th": "th", "vi": "vi", "id": "id",
+    "ms": "ms", "tr": "tr", "nl": "nl", "pl": "pl", "uk": "uk", "sv": "sv", "da": "da", "fi": "fi",
+    "no": "no", "cs": "cs", "el": "el", "hu": "hu", "ro": "ro", "bg": "bg", "he": "he", "hi": "hi",
+    "fa": "fa", "bn": "bn", "ta": "ta", "ur": "ur", "km": "km", "lo": "lo", "my": "my", "mn": "mn",
+    "fil": "fil",
+}
+
+
+class NiutransService(BaseService):
+    id = "niutrans"
+    name = "小牛翻译"
+    description = "小牛翻译开放平台 API Key（niutrans.com）。"
+    language_map = _MAP
+    config_fields = [ConfigField("api_key", "API Key", kind="secret", required=True)]
+
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        data = {"from": self.lang(req.source), "to": self.lang(req.target),
+                "apikey": self.option("api_key"), "src_text": req.text}
+        resp = ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=data)
+        raise_for_status(resp)
+        js = resp.json()
+        if "error_code" in js:
+            raise ServiceError(f"小牛翻译错误 {js['error_code']}：{js.get('error_msg', '')}")
+        return QueryResult(self.id, translation=js["tgt_text"])

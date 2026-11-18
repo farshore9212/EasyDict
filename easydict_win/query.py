@@ -1,0 +1,168 @@
+"""Runs a query against all enabled services concurrently (Qt thread pool)."""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import threading
+import time
+
+import httpx
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+
+from . import __version__
+from .config import ConfigStore
+from .langdetect import detect
+from .languages import AUTO, pick_target
+from .services import SERVICE_CLASSES, BaseService, Cancelled, QueryContext, QueryRequest, QueryResult, ServiceError
+
+log = logging.getLogger(__name__)
+
+# services whose language detection is trusted more than the offline heuristic
+_TRUSTED_DETECTORS = ("google", "deepl", "baidu", "azure", "tencent")
+_PARTIAL_INTERVAL = 0.06
+
+
+def build_http_client(proxy: str, timeout: float) -> httpx.Client:
+    return httpx.Client(
+        proxy=proxy or None,
+        timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+        follow_redirects=True,
+        headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Easydict-Win/{__version__}"},
+    )
+
+
+class _Job(QRunnable):
+    def __init__(self, controller: "QueryController", qid: int, service: BaseService,
+                 req: QueryRequest, cancel: threading.Event) -> None:
+        super().__init__()
+        self.controller, self.qid, self.service, self.req, self.cancel = controller, qid, service, req, cancel
+        self._last_emit = 0.0
+
+    def _on_partial(self, text: str) -> None:
+        now = time.monotonic()
+        if now - self._last_emit >= _PARTIAL_INTERVAL:
+            self._last_emit = now
+            self.controller.partial.emit(self.qid, self.service.id, text)
+
+    def run(self) -> None:
+        sid = self.service.id
+        ctx = QueryContext(self.controller.http(), self.cancel, self._on_partial)
+        try:
+            result = self.service.run(self.req, ctx)
+        except Cancelled:
+            return
+        except ServiceError as e:
+            if not self.cancel.is_set():
+                self.controller.failed.emit(self.qid, sid, str(e))
+            return
+        except Exception as e:  # never let a worker crash silently
+            log.exception("service %s crashed", sid)
+            if not self.cancel.is_set():
+                self.controller.failed.emit(self.qid, sid, f"内部错误：{e!r}")
+            return
+        if not self.cancel.is_set():
+            self.controller.finished.emit(self.qid, sid, result)
+
+
+class QueryController(QObject):
+    #: (query id, request, service ids that will run)
+    started = Signal(int, object, list)
+    partial = Signal(int, str, str)
+    finished = Signal(int, str, object)
+    failed = Signal(int, str, str)
+
+    def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(8)
+        self._ids = itertools.count(1)
+        self._cancel: threading.Event | None = None
+        self._http: httpx.Client | None = None
+        self._http_key: tuple | None = None
+        self._http_lock = threading.Lock()
+        self.current_id = 0
+        self.current_request: QueryRequest | None = None
+        self._redetected = False
+        self._target_auto = True
+        self.finished.connect(self._maybe_redetect)
+
+    # ------------------------------------------------------------------ http
+    def http(self) -> httpx.Client:
+        s = self.store.settings
+        key = (s.proxy, s.timeout)
+        with self._http_lock:
+            if self._http is None or key != self._http_key:
+                old = self._http
+                self._http = build_http_client(s.proxy, s.timeout)
+                self._http_key = key
+                if old is not None:
+                    # close later; in-flight requests may still use it
+                    threading.Timer(60, old.close).start()
+            return self._http
+
+    # ----------------------------------------------------------------- query
+    def make_request(self, text: str, source: str = AUTO, target: str = AUTO) -> QueryRequest:
+        s = self.store.settings
+        detected = detect(text) if source == AUTO else source
+        if target == AUTO:
+            target = pick_target(detected, s.first_language, s.second_language)
+        return QueryRequest(text=text, source=source, target=target, detected=detected)
+
+    def query(self, text: str, source: str = AUTO, target: str = AUTO) -> int:
+        self.cancel()
+        text = text.strip()
+        if not text:
+            return 0
+        req = self.make_request(text, source, target)
+        self._target_auto = target == AUTO
+        self._redetected = False
+        return self._dispatch(req)
+
+    def _dispatch(self, req: QueryRequest) -> int:
+        qid = next(self._ids)
+        self.current_id = qid
+        self.current_request = req
+        self._cancel = cancel = threading.Event()
+        services: list[BaseService] = []
+        for sid in self.store.settings.ordered_enabled_services():
+            cls = SERVICE_CLASSES.get(sid)
+            if cls is None:
+                continue
+            service = cls(self.store.settings)
+            if service.accepts(req):
+                services.append(service)
+        self.started.emit(qid, req, [s.id for s in services])
+        for service in services:
+            self.pool.start(_Job(self, qid, service, req, cancel))
+        return qid
+
+    def cancel(self) -> None:
+        if self._cancel is not None:
+            self._cancel.set()
+            self._cancel = None
+
+    def _maybe_redetect(self, qid: int, sid: str, result: QueryResult) -> None:
+        """If a reliable service detected a different source language and the
+        auto target would change, query again once with the corrected language."""
+        req = self.current_request
+        if (qid != self.current_id or req is None or self._redetected or req.source != AUTO
+                or sid not in _TRUSTED_DETECTORS or not result.detected_source
+                or result.detected_source == req.detected):
+            return
+        self._redetected = True
+        s = self.store.settings
+        new_target = pick_target(result.detected_source, s.first_language, s.second_language)
+        if not self._target_auto or new_target == req.target:
+            return
+        log.info("re-query: detected %s (was %s)", result.detected_source, req.detected)
+        self.cancel()
+        new_req = QueryRequest(req.text, AUTO, new_target, result.detected_source)
+        self._dispatch(new_req)
+
+    def shutdown(self) -> None:
+        self.cancel()
+        self.pool.waitForDone(2000)
+        if self._http is not None:
+            self._http.close()

@@ -1,0 +1,82 @@
+"""The small floating "query" icon shown after selecting text with the mouse."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
+from PySide6.QtWidgets import QWidget
+
+from .theme import Palette, icon
+
+SIZE = 30
+
+
+class PopupButton(QWidget):
+    triggered = Signal()
+
+    def __init__(self, palette: Palette) -> None:
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(SIZE, SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Easydict 查询")
+        self.palette_ = palette
+        self.hover_mode = True
+        self._hide_timer = QTimer(self, singleShot=True, interval=4500, timeout=self.hide)
+        self._hover_timer = QTimer(self, singleShot=True, interval=150, timeout=self._fire)
+        self._no_activate_applied = False
+
+    def set_palette(self, palette: Palette) -> None:
+        self.palette_ = palette
+        self.update()
+
+    def popup(self) -> None:
+        cur = QCursor.pos()
+        pos = QPoint(cur.x() + 8, cur.y() - SIZE - 8)
+        screen = QGuiApplication.screenAt(cur) or QGuiApplication.primaryScreen()
+        area = screen.geometry()
+        if pos.y() < area.top():
+            pos.setY(cur.y() + 12)
+        pos.setX(min(pos.x(), area.right() - SIZE))
+        self.move(pos)
+        self.show()
+        self.raise_()
+        if not self._no_activate_applied:
+            from ..platform.win32 import make_no_activate
+            make_no_activate(int(self.winId()))
+            self._no_activate_applied = True
+        self._hide_timer.start()
+
+    def contains_global(self, pos: QPoint) -> bool:
+        return self.isVisible() and self.frameGeometry().contains(pos)
+
+    def _fire(self) -> None:
+        if self.isVisible():
+            self.hide()
+            self.triggered.emit()
+
+    def enterEvent(self, e):  # noqa: N802
+        self._hide_timer.stop()
+        if self.hover_mode:
+            self._hover_timer.start()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self._hover_timer.stop()
+        if self.isVisible():
+            self._hide_timer.start(1500)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._fire()
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QColor(self.palette_.border))
+        p.setBrush(QColor(self.palette_.card))
+        p.drawRoundedRect(QRectF(0.5, 0.5, SIZE - 1, SIZE - 1), 8, 8)
+        icon("translate", self.palette_.accent, 20).paint(p, 5, 5, 20, 20)

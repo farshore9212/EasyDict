@@ -1,0 +1,223 @@
+"""Service framework: request/result types and the BaseService contract."""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator
+
+import httpx
+
+from ..languages import AUTO
+
+if TYPE_CHECKING:
+    from ..config import Settings
+
+
+class ServiceError(Exception):
+    """An error with a user-facing message."""
+
+
+class NotConfigured(ServiceError):
+    pass
+
+
+class UnsupportedLanguage(ServiceError):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class ConfigField:
+    key: str
+    label: str
+    kind: str = "text"  # text | secret | choice | bool | multiline
+    default: Any = ""
+    required: bool = False
+    choices: tuple[str, ...] = ()
+    placeholder: str = ""
+    help: str = ""
+
+
+@dataclass
+class QueryRequest:
+    text: str
+    source: str  # what the user selected; may be "auto"
+    target: str
+    detected: str  # resolved source language (never "auto")
+
+    @property
+    def from_lang(self) -> str:
+        return self.detected if self.source == AUTO else self.source
+
+
+@dataclass
+class Phonetic:
+    label: str  # 英 / 美 / 拼音
+    text: str
+    audio_url: str = ""
+    speak_text: str = ""
+    lang: str = "en"
+
+
+@dataclass
+class Definition:
+    pos: str
+    meaning: str
+
+
+@dataclass
+class QueryResult:
+    service_id: str
+    translation: str = ""
+    word: str = ""
+    phonetics: list[Phonetic] = field(default_factory=list)
+    definitions: list[Definition] = field(default_factory=list)
+    forms: list[tuple[str, str]] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    detected_source: str | None = None
+    link: str = ""
+
+    def is_empty(self) -> bool:
+        return not (self.translation.strip() or self.definitions or self.phonetics)
+
+    def copy_text(self) -> str:
+        if self.translation.strip():
+            return self.translation.strip()
+        return "\n".join(f"{d.pos} {d.meaning}".strip() for d in self.definitions)
+
+
+class QueryContext:
+    """Per-query helpers handed to a service: HTTP client, cancel flag, streaming."""
+
+    def __init__(
+        self,
+        http: httpx.Client,
+        cancel_event: threading.Event | None = None,
+        on_partial: Callable[[str], None] | None = None,
+    ) -> None:
+        self.http = http
+        self._cancel = cancel_event or threading.Event()
+        self._on_partial = on_partial
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def check(self) -> None:
+        if self._cancel.is_set():
+            raise Cancelled()
+
+    def partial(self, text: str) -> None:
+        """Report the accumulated translation so far (for streaming services)."""
+        if self._on_partial and not self.cancelled:
+            self._on_partial(text)
+
+
+def raise_for_status(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    try:
+        body = resp.read().decode("utf-8", "replace")
+    except Exception:
+        body = ""
+    detail = body.strip().replace("\n", " ")[:300]
+    if resp.status_code in (401, 403):
+        raise ServiceError(f"认证失败 (HTTP {resp.status_code})，请检查 API Key。{detail}")
+    if resp.status_code == 429:
+        raise ServiceError(f"请求过于频繁 (HTTP 429)。{detail}")
+    raise ServiceError(f"HTTP {resp.status_code}: {detail}")
+
+
+def iter_sse(resp: httpx.Response, ctx: QueryContext) -> Iterator[dict[str, Any]]:
+    """Yield JSON payloads from a ``text/event-stream`` response."""
+    for line in resp.iter_lines():
+        ctx.check()
+        if not line or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return
+        try:
+            yield json.loads(data)
+        except json.JSONDecodeError:
+            continue
+
+
+class BaseService:
+    id: ClassVar[str] = ""
+    name: ClassVar[str] = ""
+    kind: ClassVar[str] = "translate"  # translate | dict | ai
+    description: ClassVar[str] = ""
+    config_fields: ClassVar[list[ConfigField]] = []
+    # internal code -> service code; empty dict means "pass through unchanged"
+    language_map: ClassVar[dict[str, str]] = {}
+    # service code used for auto detection, None if unsupported
+    auto_code: ClassVar[str | None] = "auto"
+
+    def __init__(self, settings: "Settings") -> None:
+        self.settings = settings
+
+    # ---------------------------------------------------------------- options
+    def option(self, key: str) -> Any:
+        default = next((f.default for f in self.config_fields if f.key == key), "")
+        value = self.settings.service_option(self.id, key, default)
+        if isinstance(value, str):
+            value = value.strip()
+            if value == "" and isinstance(default, str):
+                return default
+        return value
+
+    def is_configured(self) -> bool:
+        for f in self.config_fields:
+            if f.required and not str(self.option(f.key) or "").strip():
+                return False
+        return True
+
+    # -------------------------------------------------------------- languages
+    def lang(self, code: str) -> str:
+        if code == AUTO:
+            if self.auto_code is None:
+                raise UnsupportedLanguage(f"{self.name} 不支持自动检测语言")
+            return self.auto_code
+        if not self.language_map:
+            return code
+        mapped = self.language_map.get(code)
+        if mapped is None:
+            raise UnsupportedLanguage(f"{self.name} 不支持该语言：{code}")
+        return mapped
+
+    def supports(self, req: QueryRequest) -> bool:
+        if not self.language_map:
+            return True
+        return req.target in self.language_map and req.from_lang in self.language_map
+
+    def accepts(self, req: QueryRequest) -> bool:
+        """Return False to silently skip this service for the request
+        (e.g. a dictionary service receiving a long sentence)."""
+        return True
+
+    # ------------------------------------------------------------------ query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        raise NotImplementedError
+
+    def run(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        """Validate and execute; maps transport errors to ServiceError."""
+        if not self.is_configured():
+            raise NotConfigured(f"{self.name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息")
+        if not self.supports(req):
+            raise UnsupportedLanguage(f"{self.name} 不支持此语言组合")
+        try:
+            return self.query(req, ctx)
+        except (ServiceError, Cancelled):
+            raise
+        except httpx.TimeoutException as e:
+            raise ServiceError("请求超时，请检查网络或代理设置") from e
+        except httpx.HTTPError as e:
+            raise ServiceError(f"网络错误：{e}") from e
+        except (KeyError, IndexError, TypeError, ValueError) as e:
+            raise ServiceError(f"解析返回结果失败：{e!r}") from e

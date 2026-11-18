@@ -1,0 +1,44 @@
+"""Microsoft Translator (Azure AI Translator) official API."""
+
+from __future__ import annotations
+
+from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, raise_for_status
+
+_MAP = {
+    "zh-Hans": "zh-Hans", "zh-Hant": "zh-Hant", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
+    "es": "es", "it": "it", "pt": "pt", "ru": "ru", "ar": "ar", "th": "th", "vi": "vi", "id": "id",
+    "ms": "ms", "tr": "tr", "nl": "nl", "pl": "pl", "uk": "uk", "sv": "sv", "da": "da", "fi": "fi",
+    "no": "nb", "cs": "cs", "el": "el", "hu": "hu", "ro": "ro", "bg": "bg", "he": "he", "hi": "hi",
+    "fa": "fa", "bn": "bn", "ta": "ta", "ur": "ur", "km": "km", "lo": "lo", "my": "my", "mn": "mn-Cyrl",
+    "fil": "fil",
+}
+_REVERSE = {v: k for k, v in _MAP.items()}
+
+
+class AzureService(BaseService):
+    id = "azure"
+    name = "微软翻译 (Azure)"
+    description = "Azure AI Translator，需要资源密钥与区域。"
+    language_map = _MAP
+    auto_code = ""
+    config_fields = [
+        ConfigField("api_key", "资源密钥", kind="secret", required=True),
+        ConfigField("region", "区域", default="eastasia", placeholder="eastasia"),
+        ConfigField("endpoint", "终结点", default="https://api.cognitive.microsofttranslator.com"),
+    ]
+
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        params = {"api-version": "3.0", "to": self.lang(req.target)}
+        src = self.lang(req.source)
+        if src:
+            params["from"] = src
+        headers = {"Ocp-Apim-Subscription-Key": self.option("api_key")}
+        if self.option("region"):
+            headers["Ocp-Apim-Subscription-Region"] = self.option("region")
+        endpoint = self.option("endpoint").rstrip("/")
+        resp = ctx.http.post(f"{endpoint}/translate", params=params, headers=headers, json=[{"Text": req.text}])
+        raise_for_status(resp)
+        item = resp.json()[0]
+        detected = (item.get("detectedLanguage") or {}).get("language")
+        return QueryResult(self.id, translation=item["translations"][0]["text"],
+                           detected_source=_REVERSE.get(detected) if detected else None)

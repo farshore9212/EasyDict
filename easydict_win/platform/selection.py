@@ -1,0 +1,201 @@
+"""Get the text currently selected in the foreground application.
+
+Strategy (same idea as PopClip / Easydict on macOS when Accessibility is
+unavailable): back up the clipboard, simulate ``Ctrl+C``, wait for the
+clipboard sequence number to change, read the text, then restore the
+original clipboard contents.
+
+All functions are blocking: call them from a worker thread.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import time
+
+from . import win32
+
+log = logging.getLogger(__name__)
+
+_MODIFIER_KEYS = (win32.VK_LSHIFT, win32.VK_RSHIFT, win32.VK_LCONTROL, win32.VK_RCONTROL,
+                  win32.VK_LMENU, win32.VK_RMENU, win32.VK_LWIN, win32.VK_RWIN)
+
+
+# ---------------------------------------------------------------- keyboard ----
+def _key_input(vk: int, up: bool) -> "win32.INPUT":
+    inp = win32.INPUT()
+    inp.type = win32.INPUT_KEYBOARD
+    inp.ki.wVk = vk
+    inp.ki.dwFlags = win32.KEYEVENTF_KEYUP if up else 0
+    return inp
+
+
+def send_keys(events: list[tuple[int, bool]]) -> int:
+    if not win32.IS_WINDOWS:
+        return 0
+    arr = (win32.INPUT * len(events))(*[_key_input(vk, up) for vk, up in events])
+    return win32.user32.SendInput(len(events), arr, ctypes.sizeof(win32.INPUT))
+
+
+def held_modifiers() -> list[int]:
+    if not win32.IS_WINDOWS:
+        return []
+    return [vk for vk in _MODIFIER_KEYS if win32.user32.GetAsyncKeyState(vk) & 0x8000]
+
+
+def wait_modifiers_released(timeout: float = 1.0) -> None:
+    """Wait until the user lets go of the hotkey modifiers; release them
+    synthetically if they are still held after ``timeout``."""
+    deadline = time.monotonic() + timeout
+    # A dummy key press stops a lone Alt/Win release from activating menus.
+    send_keys([(win32.VK_DUMMY, False), (win32.VK_DUMMY, True)])
+    while time.monotonic() < deadline:
+        if not held_modifiers():
+            return
+        time.sleep(0.01)
+    held = held_modifiers()
+    if held:
+        send_keys([(vk, True) for vk in held])
+
+
+def send_copy() -> None:
+    send_keys([(win32.VK_CONTROL, False), (win32.VK_C, False), (win32.VK_C, True), (win32.VK_CONTROL, True)])
+
+
+# --------------------------------------------------------------- clipboard ----
+class _Clipboard:
+    def __enter__(self):
+        for _ in range(20):
+            if win32.user32.OpenClipboard(None):
+                return self
+            time.sleep(0.015)
+        raise OSError("OpenClipboard failed")
+
+    def __exit__(self, *exc):
+        win32.user32.CloseClipboard()
+
+
+def sequence_number() -> int:
+    return int(win32.user32.GetClipboardSequenceNumber()) if win32.IS_WINDOWS else 0
+
+
+def _read_global(handle) -> bytes | None:
+    k32 = win32.kernel32
+    size = k32.GlobalSize(handle)
+    if not size:
+        return None
+    ptr = k32.GlobalLock(handle)
+    if not ptr:
+        return None
+    try:
+        return ctypes.string_at(ptr, size)
+    finally:
+        k32.GlobalUnlock(handle)
+
+
+def backup_clipboard(max_bytes: int = 64 * 1024 * 1024) -> list[tuple[int, bytes]]:
+    """Copy every memory-based clipboard format (text, HTML, DIB images, file lists...)."""
+    if not win32.IS_WINDOWS:
+        return []
+    items: list[tuple[int, bytes]] = []
+    total = 0
+    try:
+        with _Clipboard():
+            fmt = 0
+            while True:
+                fmt = win32.user32.EnumClipboardFormats(fmt)
+                if not fmt:
+                    break
+                if fmt in win32.GDI_CLIPBOARD_FORMATS:
+                    continue
+                handle = win32.user32.GetClipboardData(fmt)
+                if not handle:
+                    continue
+                data = _read_global(handle)
+                if data is None:
+                    continue
+                total += len(data)
+                if total > max_bytes:
+                    log.info("clipboard too large to back up completely")
+                    break
+                items.append((fmt, data))
+    except OSError:
+        log.warning("could not back up clipboard")
+    return items
+
+
+def restore_clipboard(items: list[tuple[int, bytes]]) -> None:
+    if not win32.IS_WINDOWS:
+        return
+    k32 = win32.kernel32
+    try:
+        with _Clipboard():
+            win32.user32.EmptyClipboard()
+            for fmt, data in items:
+                handle = k32.GlobalAlloc(win32.GMEM_MOVEABLE, max(len(data), 1))
+                if not handle:
+                    continue
+                ptr = k32.GlobalLock(handle)
+                if not ptr:
+                    k32.GlobalFree(handle)
+                    continue
+                ctypes.memmove(ptr, data, len(data))
+                k32.GlobalUnlock(handle)
+                if not win32.user32.SetClipboardData(fmt, handle):
+                    k32.GlobalFree(handle)  # ownership not transferred
+    except OSError:
+        log.warning("could not restore clipboard")
+
+
+def get_clipboard_text() -> str:
+    if not win32.IS_WINDOWS:
+        return ""
+    try:
+        with _Clipboard():
+            if not win32.user32.IsClipboardFormatAvailable(win32.CF_UNICODETEXT):
+                return ""
+            handle = win32.user32.GetClipboardData(win32.CF_UNICODETEXT)
+            if not handle:
+                return ""
+            ptr = win32.kernel32.GlobalLock(handle)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                win32.kernel32.GlobalUnlock(handle)
+    except OSError:
+        return ""
+
+
+def set_clipboard_text(text: str) -> None:
+    if not win32.IS_WINDOWS:
+        return
+    data = (text + "\0").encode("utf-16-le")
+    restore_clipboard([(win32.CF_UNICODETEXT, data)])
+
+
+# -------------------------------------------------------------------- main ----
+def get_selected_text(restore: bool = True, timeout: float = 0.5) -> str:
+    """Return the selected text of the foreground window ('' if none)."""
+    if not win32.IS_WINDOWS:
+        return ""
+    wait_modifiers_released()
+    backup = backup_clipboard() if restore else []
+    before = sequence_number()
+    send_copy()
+    deadline = time.monotonic() + timeout
+    changed = False
+    while time.monotonic() < deadline:
+        if sequence_number() != before:
+            changed = True
+            break
+        time.sleep(0.01)
+    if not changed:
+        return ""
+    time.sleep(0.03)  # let the source app finish writing all formats
+    text = get_clipboard_text()
+    if restore:
+        restore_clipboard(backup)
+    return text.strip("\0").strip()

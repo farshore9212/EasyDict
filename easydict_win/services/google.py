@@ -1,0 +1,92 @@
+"""Google Translate.
+
+Without an API key it uses the public ``translate_a/single`` endpoint
+(the one used by browser extensions). With a Cloud Translation API key it
+uses the official v2 REST API instead.
+"""
+
+from __future__ import annotations
+
+import html
+
+from .base import BaseService, ConfigField, Definition, Phonetic, QueryContext, QueryRequest, QueryResult, raise_for_status
+
+_MAP = {
+    "zh-Hans": "zh-CN", "zh-Hant": "zh-TW", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
+    "es": "es", "it": "it", "pt": "pt", "ru": "ru", "ar": "ar", "th": "th", "vi": "vi", "id": "id",
+    "ms": "ms", "tr": "tr", "nl": "nl", "pl": "pl", "uk": "uk", "sv": "sv", "da": "da", "fi": "fi",
+    "no": "no", "cs": "cs", "el": "el", "hu": "hu", "ro": "ro", "bg": "bg", "he": "iw", "hi": "hi",
+    "fa": "fa", "bn": "bn", "ta": "ta", "ur": "ur", "km": "km", "lo": "lo", "my": "my", "mn": "mn",
+    "fil": "tl",
+}
+_REVERSE = {v: k for k, v in _MAP.items()} | {"zh": "zh-Hans", "he": "he"}
+
+_POS_ZH = {
+    "noun": "n.", "verb": "v.", "adjective": "adj.", "adverb": "adv.", "pronoun": "pron.",
+    "preposition": "prep.", "conjunction": "conj.", "interjection": "int.", "abbreviation": "abbr.",
+    "phrase": "phr.", "prefix": "prefix", "suffix": "suffix", "article": "art.", "particle": "part.",
+}
+
+
+class GoogleService(BaseService):
+    id = "google"
+    name = "Google 翻译"
+    language_map = _MAP
+    description = "免费可用；中国大陆需要代理，或填写可用的镜像域名。"
+    config_fields = [
+        ConfigField("host", "域名", default="translate.googleapis.com", placeholder="translate.googleapis.com",
+                    help="使用镜像时修改此项"),
+        ConfigField("api_key", "Cloud Translation API Key（可选）", kind="secret",
+                    help="填写后改用 Google Cloud 官方 API"),
+    ]
+
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        if self.option("api_key"):
+            return self._query_official(req, ctx)
+        host = self.option("host") or "translate.googleapis.com"
+        params = [
+            ("client", "gtx"), ("sl", self.lang(req.source)), ("tl", self.lang(req.target)),
+            ("hl", "zh-CN"), ("dj", "1"), ("ie", "UTF-8"), ("oe", "UTF-8"),
+            ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),
+        ]
+        resp = ctx.http.get(f"https://{host}/translate_a/single", params=params)
+        raise_for_status(resp)
+        return self.parse(resp.json())
+
+    def parse(self, data: dict) -> QueryResult:
+        result = QueryResult(self.id)
+        parts, translit = [], ""
+        for s in data.get("sentences", []):
+            if "trans" in s:
+                parts.append(s["trans"])
+            elif s.get("src_translit"):
+                translit = s["src_translit"]
+        result.translation = "".join(parts)
+        if translit:
+            result.phonetics.append(Phonetic("音标", translit))
+        for d in data.get("dict", []) or []:
+            pos = _POS_ZH.get(d.get("pos", ""), d.get("pos", ""))
+            terms = d.get("terms") or [e.get("word") for e in d.get("entry", [])]
+            if terms:
+                result.definitions.append(Definition(pos, "；".join(t for t in terms if t)))
+        src = data.get("src")
+        if src:
+            result.detected_source = _REVERSE.get(src)
+        return result
+
+    def _query_official(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        body = {"q": req.text, "target": self.lang(req.target), "format": "text"}
+        if req.source != "auto":
+            body["source"] = self.lang(req.source)
+        resp = ctx.http.post(
+            "https://translation.googleapis.com/language/translate/v2",
+            params={"key": self.option("api_key")}, json=body,
+        )
+        raise_for_status(resp)
+        t = resp.json()["data"]["translations"][0]
+        detected = t.get("detectedSourceLanguage")
+        return QueryResult(
+            self.id,
+            translation=html.unescape(t["translatedText"]),
+            detected_source=_REVERSE.get(detected) if detected else None,
+        )
