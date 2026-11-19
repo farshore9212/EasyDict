@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import quote
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QTextOption
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeyEvent, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -31,6 +32,25 @@ from .tts import Speaker
 
 log = logging.getLogger(__name__)
 
+#: In-app shortcuts (active while the query window has focus), mirroring the
+#: macOS app with Cmd -> Ctrl. Ctrl+Y is redo in the input box, so "hide" is Ctrl+W.
+#: (key sequences, description, QueryWindow method)
+IN_APP_SHORTCUTS: list[tuple[tuple[str, ...], str, str]] = [
+    (("Ctrl+K",), "清空输入", "clear_input"),
+    (("Ctrl+Shift+K",), "清空输入和结果", "clear"),
+    (("Ctrl+Shift+C",), "复制查询文字", "copy_query"),
+    (("Ctrl+Shift+J",), "复制第一个结果", "copy_first_result"),
+    (("Ctrl+I",), "聚焦输入框", "focus_input"),
+    (("Ctrl+S",), "朗读查询文字", "speak_input"),
+    (("Ctrl+R",), "重新查询", "requery"),
+    (("Ctrl+T",), "交换源语言和目标语言", "swap_languages"),
+    (("Ctrl+P",), "固定 / 取消固定窗口", "toggle_pin"),
+    (("Ctrl+W",), "隐藏窗口（也可按 Esc）", "hide"),
+    (("Ctrl+=", "Ctrl++"), "增大字号", "increase_font"),
+    (("Ctrl+-",), "减小字号", "decrease_font"),
+    (("Ctrl+Return", "Ctrl+Enter"), "用 Google 搜索输入内容", "search_web"),
+]
+
 
 class InputEdit(QPlainTextEdit):
     submitted = Signal()
@@ -49,7 +69,8 @@ class InputEdit(QPlainTextEdit):
         self._fit()
 
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+        no_newline = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (e.modifiers() & no_newline):
             self.submitted.emit()
             return
         if e.key() == Qt.Key.Key_Escape:
@@ -93,6 +114,8 @@ class QueryWindow(QWidget):
     open_settings = Signal()
     request_snip = Signal()
     hidden = Signal()
+    #: +1 / -1: the app changes Settings.font_size and re-applies the theme
+    font_size_step = Signal(int)
 
     def __init__(self, store: ConfigStore, controller: QueryController, speaker: Speaker,
                  palette: Palette) -> None:
@@ -201,6 +224,14 @@ class QueryWindow(QWidget):
         grip_row.addStretch(1)
         grip_row.addWidget(QSizeGrip(self.root), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         lay.addLayout(grip_row)
+
+        self.shortcuts: dict[str, list[QShortcut]] = {}
+        for sequences, _desc, method in IN_APP_SHORTCUTS:
+            for seq in sequences:
+                sc = QShortcut(QKeySequence(seq), self)
+                sc.setContext(Qt.ShortcutContext.WindowShortcut)
+                sc.activated.connect(getattr(self, method))
+                self.shortcuts.setdefault(method, []).append(sc)
 
         controller.started.connect(self._on_started)
         controller.partial.connect(self._on_partial)
@@ -435,6 +466,46 @@ class QueryWindow(QWidget):
         if not collapsed and card is not None and card.is_pending():
             if self.controller.run_service(sid):
                 card.set_loading()
+
+    # ------------------------------------------------------- shortcut actions
+    def clear_input(self) -> None:
+        self.input.clear()
+        self.input.setFocus()
+
+    def copy_query(self) -> None:
+        text = self.input.toPlainText().strip()
+        if text:
+            QGuiApplication.clipboard().setText(text)
+
+    def first_result_text(self) -> str:
+        for i in range(self.results_layout.count()):
+            item = self.results_layout.itemAt(i)
+            card = item.widget() if item is not None else None
+            if isinstance(card, ResultCard) and card.result is not None and not card.result.is_empty():
+                return card.result.copy_text()
+        return ""
+
+    def copy_first_result(self) -> None:
+        text = self.first_result_text()
+        if text:
+            QGuiApplication.clipboard().setText(text)
+
+    def speak_input(self) -> None:
+        self._speak_input()
+
+    def toggle_pin(self) -> None:
+        self.pin_btn.toggle()
+
+    def increase_font(self) -> None:
+        self.font_size_step.emit(1)
+
+    def decrease_font(self) -> None:
+        self.font_size_step.emit(-1)
+
+    def search_web(self) -> None:
+        text = self.input.toPlainText().strip()
+        if text:
+            QDesktopServices.openUrl(QUrl("https://www.google.com/search?q=" + quote(text)))
 
     def _speak_input(self) -> None:
         text = self.input.toPlainText().strip()

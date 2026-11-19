@@ -314,7 +314,19 @@ class SettingsDialog(QDialog):
         self.hotkey_status = QLabel("")
         self.hotkey_status.setObjectName("Error")
         form.addRow("", self.hotkey_status)
-        return page
+
+        from .query_window import IN_APP_SHORTCUTS
+        rows = "".join(f"<tr><td style='padding-right:16px'><b>{' / '.join(keys)}</b></td><td>{desc}</td></tr>"
+                       for keys, desc, _ in IN_APP_SHORTCUTS)
+        in_app = QLabel("<p><b>窗口内快捷键</b>（查询窗口激活时可用，不可修改）</p>"
+                        "<table><tr><td style='padding-right:16px'><b>Enter / Shift+Enter</b></td>"
+                        f"<td>查询 / 换行</td></tr>{rows}</table>")
+        in_app.setTextFormat(Qt.TextFormat.RichText)
+        form.addRow("", in_app)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        return scroll
 
     # ----------------------------------------------------------- services
     def _services_tab(self) -> QWidget:

@@ -73,6 +73,7 @@ class EasydictApp(QObject):
         self.window = QueryWindow(store, self.controller, self.speaker, self.palette)
         self.window.open_settings.connect(self.open_settings)
         self.window.request_snip.connect(lambda: self.snip_translate(False))
+        self.window.font_size_step.connect(self.step_font_size)
         self.popup = PopupButton(self.palette)
         self.popup.triggered.connect(lambda: self.select_translate(from_popup=True))
 
@@ -181,6 +182,14 @@ class EasydictApp(QObject):
             self._build_tray_menu()
         if sys.platform == "win32" and autostart.is_enabled() != s.launch_at_login:
             autostart.set_enabled(s.launch_at_login)
+
+    def step_font_size(self, delta: int) -> None:
+        s = self.store.settings
+        size = min(22, max(11, s.font_size + delta))
+        if size != s.font_size:
+            s.font_size = size
+            self.store.save()
+            self.apply_theme()
 
     def _register_hotkeys(self) -> None:
         s = self.store.settings

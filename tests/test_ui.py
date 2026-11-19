@@ -114,3 +114,68 @@ def test_window_retry_and_expand_collapsed(store, qtbot, monkeypatch):
     assert calls[-1] == ("baidu", False)
     assert not w.cards["baidu"].is_pending()
     ctrl.shutdown()
+
+
+def test_in_app_shortcuts(store, qtbot, qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QDesktopServices
+
+    from easydict_win.ui.query_window import IN_APP_SHORTCUTS
+    store.settings.enabled_services = []
+    w, ctrl = make_window(store, qtbot)
+    w.show()
+    w.activateWindow()
+    qtbot.waitUntil(w.isActiveWindow, timeout=2000)
+    # every table entry is bound to an existing method
+    assert set(w.shortcuts) == {m for _, _, m in IN_APP_SHORTCUTS}
+    ctrl_mod = Qt.KeyboardModifier.ControlModifier
+    shift_ctrl = ctrl_mod | Qt.KeyboardModifier.ShiftModifier
+
+    w.query("hello")
+    qtbot.keyClick(w.input, Qt.Key.Key_T, ctrl_mod)           # swap
+    assert (w.source, w.target) == ("zh-Hans", "en")
+    qtbot.keyClick(w.input, Qt.Key.Key_C, shift_ctrl)         # copy query
+    assert qapp.clipboard().text() == "hello"
+    qtbot.keyClick(w.input, Qt.Key.Key_P, ctrl_mod)           # pin
+    assert w.pinned
+    steps = []
+    w.font_size_step.connect(steps.append)
+    qtbot.keyClick(w.input, Qt.Key.Key_Equal, ctrl_mod)
+    qtbot.keyClick(w.input, Qt.Key.Key_Minus, ctrl_mod)
+    assert steps == [1, -1]
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    qtbot.keyClick(w.input, Qt.Key.Key_Return, ctrl_mod)       # search, not a query
+    assert opened and opened[0].startswith("https://www.google.com/search?q=hello")
+    qtbot.keyClick(w.input, Qt.Key.Key_K, ctrl_mod)           # clear input only
+    assert w.input.toPlainText() == ""
+    qtbot.keyClick(w.input, Qt.Key.Key_W, ctrl_mod)           # hide
+    assert not w.isVisible()
+    ctrl.shutdown()
+
+
+def test_copy_first_result_skips_empty_cards(store, qtbot, qapp):
+    store.settings.enabled_services = ["youdao_dict", "google"]
+    w, ctrl = make_window(store, qtbot)
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    w._on_started(1, req, ["youdao_dict", "google"], [])
+    w._on_finished(1, "youdao_dict", QueryResult("youdao_dict"))            # empty
+    w._on_finished(1, "google", QueryResult("google", translation="你好"))
+    w.copy_first_result()
+    assert qapp.clipboard().text() == "你好"
+
+
+def test_font_size_step(store, qtbot, qapp):
+    from easydict_win.app import EasydictApp
+    store.settings.enabled_services = []
+    store.settings.show_window_on_startup = False
+    a = EasydictApp(qapp, store, background=True)
+    start = store.settings.font_size
+    a.step_font_size(1)
+    assert store.settings.font_size == start + 1
+    for _ in range(30):
+        a.step_font_size(1)
+    assert store.settings.font_size == 22
+    a.hotkeys.stop()
+    a.tray.hide()
