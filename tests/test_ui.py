@@ -312,10 +312,14 @@ def test_native_frame_path(store, qtbot, monkeypatch):
     ctrl.shutdown()
 
 
-def test_painted_frame_fallback(store, qtbot):
+def test_painted_frame_fallback(store, qtbot, monkeypatch):
+    """Windows 10 / non-Windows path (forced, so the test also holds on Windows 11 runners)."""
     from PySide6.QtCore import Qt
+
+    from easydict_win.platform import win32
+    monkeypatch.setattr(win32, "supports_native_corners", lambda: False)
     store.settings.enabled_services = []
-    w, ctrl = make_window(store, qtbot)            # Linux / Windows 10
+    w, ctrl = make_window(store, qtbot)
     assert not w.native_frame and w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert w.apply_native_frame() is False
     ctrl.shutdown()
