@@ -181,10 +181,24 @@ def test_font_size_step(store, qtbot, qapp):
     a.tray.hide()
 
 
-def test_markdown_line_breaks():
+def _md_blocks(md_text):
+    """(text, list item number or None) for each block Qt builds from Markdown."""
+    from PySide6.QtGui import QTextDocument
+    doc = QTextDocument()
+    doc.setMarkdown(md_text)
+    out, block = [], doc.begin()
+    while block.isValid():
+        lst = block.textList()
+        out.append((block.text().strip(), lst.itemNumber(block) + 1 if lst else None))
+        block = block.next()
+    return out
+
+
+def test_markdown_line_breaks(qapp):
     from easydict_win.ui.result_card import markdown_with_line_breaks as md
     # dictionary-style lines keep their line breaks
     assert md("hello [həˈləʊ]\nint. 你好\nn. 招呼") == "hello [həˈləʊ]  \nint. 你好  \nn. 招呼"
+    assert [t for t, _ in _md_blocks(md("hello [x]\nint. 你好\nn. 招呼"))] == ["hello [x]", "int. 你好", "n. 招呼"]
     # paragraphs and the last line are untouched
     assert md("a\n\nb") == "a\n\nb"
     # fenced code is left exactly as is
@@ -193,6 +207,14 @@ def test_markdown_line_breaks():
     # table rows are not broken
     table = "| a | b |\n|---|---|\n| 1 | 2 |"
     assert md(table) == table
+
+
+def test_markdown_list_continuation_keeps_numbering(qapp):
+    from easydict_win.ui.result_card import markdown_with_line_breaks as md
+    text = "例句\n1. Can you translate this?\n   你能翻译这个吗？\n2. Second one\n   第二个"
+    blocks = _md_blocks(md(text))
+    assert blocks == [("例句", None), ("Can you translate this?", 1), ("你能翻译这个吗？", None),
+                      ("Second one", 2), ("第二个", None)]
 
 
 def test_ai_card_renders_markdown(qtbot):

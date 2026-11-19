@@ -34,6 +34,7 @@ class _Header(QFrame):
 
 
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_LIST_RE = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
 
 
 def markdown_with_line_breaks(text: str) -> str:
@@ -41,21 +42,35 @@ def markdown_with_line_breaks(text: str) -> str:
 
     Markdown joins consecutive lines into one paragraph, which would collapse
     dictionary-style answers ("word [phonetic]" / "n. meanings" / examples).
-    Lines followed by another non-empty line get a hard break (two trailing
-    spaces), except inside fenced code blocks and in table rows.
+    Plain lines followed by another non-empty line get a hard break (two
+    trailing spaces). Not inside fenced code or tables, and not in lists: Qt
+    turns a hard break inside a list item into a new, separately *numbered*
+    block, so an indented continuation line becomes a paragraph of the same
+    item instead (blank line before it).
     """
     lines = text.split("\n")
     out: list[str] = []
-    in_code = False
+    in_code = in_list = False
     for i, line in enumerate(lines):
         if _FENCE_RE.match(line):
             in_code = not in_code
             out.append(line)
             continue
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
-        if (in_code or not line.strip() or not nxt.strip() or _FENCE_RE.match(nxt)
-                or line.lstrip().startswith("|")):
+        is_list = bool(_LIST_RE.match(line))
+        indented = line[:1] in (" ", "\t")
+        if is_list:
+            in_list = True
+        elif line.strip() and not indented:
+            in_list = False
+        if in_code or not line.strip() or not nxt.strip() or _FENCE_RE.match(nxt) or line.lstrip().startswith("|"):
             out.append(line)
+        elif in_list:
+            out.append(line)
+            if nxt[:1] in (" ", "\t") and not _LIST_RE.match(nxt):
+                out.append("")  # continuation -> paragraph inside the same list item
+        elif _LIST_RE.match(nxt):
+            out.append(line)    # a list starts on the next line anyway
         else:
             out.append(line.rstrip() + "  ")
     return "\n".join(out)
