@@ -408,7 +408,8 @@ class QueryWindow(QWidget):
             card = self.cards.get(sid)
             if card is None:
                 cls = SERVICE_CLASSES[sid]
-                card = ResultCard(sid, cls.name, self.palette_, collapsed=sid in collapsed)
+                card = ResultCard(sid, cls.name, self.palette_, collapsed=sid in collapsed,
+                                  markdown=cls.kind == "ai")
                 card.speak.connect(self.speaker.speak)
                 card.toggled.connect(self._on_card_toggled)
                 card.retry.connect(self.retry_service)

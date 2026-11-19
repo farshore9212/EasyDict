@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -30,6 +31,34 @@ class _Header(QFrame):
         if e.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(e)
+
+
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+def markdown_with_line_breaks(text: str) -> str:
+    """Make single newlines significant, as in the model's plain-text intent.
+
+    Markdown joins consecutive lines into one paragraph, which would collapse
+    dictionary-style answers ("word [phonetic]" / "n. meanings" / examples).
+    Lines followed by another non-empty line get a hard break (two trailing
+    spaces), except inside fenced code blocks and in table rows.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    in_code = False
+    for i, line in enumerate(lines):
+        if _FENCE_RE.match(line):
+            in_code = not in_code
+            out.append(line)
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        if (in_code or not line.strip() or not nxt.strip() or _FENCE_RE.match(nxt)
+                or line.lstrip().startswith("|")):
+            out.append(line)
+        else:
+            out.append(line.rstrip() + "  ")
+    return "\n".join(out)
 
 
 def render_result_html(result: QueryResult, p: Palette) -> str:
@@ -64,7 +93,7 @@ class ResultCard(QFrame):
     copied = Signal(str)
 
     def __init__(self, service_id: str, service_name: str, palette: Palette, collapsed: bool = False,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, markdown: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("ResultCard")
         self.service_id = service_id
@@ -72,6 +101,7 @@ class ResultCard(QFrame):
         self.result: QueryResult | None = None
         self.target_lang = "en"
         self._collapsed = collapsed
+        self.markdown = markdown  # AI services: render translation as Markdown
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 6, 8, 8)
@@ -169,7 +199,7 @@ class ResultCard(QFrame):
         self.result = None
         self.status.setText("已折叠，展开后查询")
         self._clear_word_row()
-        self.content.setText("")
+        self._set_rich("")
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
             b.hide()
 
@@ -181,21 +211,32 @@ class ResultCard(QFrame):
         self.result = None
         self.status.setText("查询中…")
         self._clear_word_row()
-        self.content.setText(f"<span style='color:{self.palette_.secondary}'>…</span>")
+        self._set_rich(f"<span style='color:{self.palette_.secondary}'>…</span>")
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
             b.hide()
+
+    def _set_rich(self, rich_text: str) -> None:
+        self.content.setTextFormat(Qt.TextFormat.RichText)
+        self.content.setText(rich_text)
+
+    def _set_markdown(self, text: str) -> None:
+        self.content.setTextFormat(Qt.TextFormat.MarkdownText)
+        self.content.setText(markdown_with_line_breaks(text))
 
     def set_partial(self, text: str) -> None:
         self._state = ("partial", text)
         self.status.setText("生成中…")
-        self.content.setText(html.escape(text).replace("\n", "<br>"))
+        if self.markdown:
+            self._set_markdown(text)
+        else:
+            self._set_rich(html.escape(text).replace("\n", "<br>"))
 
     def set_error(self, message: str) -> None:
         self._state = ("error", message)
         self.result = None
         self.status.setText("失败")
         self._clear_word_row()
-        self.content.setText(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
+        self._set_rich(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
         for b in (self.speak_btn, self.copy_btn, self.link_btn):
             b.hide()
         self.retry_btn.show()
@@ -224,9 +265,11 @@ class ResultCard(QFrame):
             self.word_layout.addStretch(1)
             self.word_row.show()
         if result.is_empty():
-            self.content.setText(f"<span style='color:{p.secondary}'>没有查询到结果</span>")
+            self._set_rich(f"<span style='color:{p.secondary}'>没有查询到结果</span>")
+        elif self.markdown and not (result.definitions or result.forms or result.tags):
+            self._set_markdown(result.translation.strip())
         else:
-            self.content.setText(render_result_html(result, p))
+            self._set_rich(render_result_html(result, p))
         has_text = bool(result.translation.strip())
         self.speak_btn.setVisible(has_text)
         self.copy_btn.setVisible(not result.is_empty())

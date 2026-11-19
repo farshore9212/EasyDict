@@ -179,3 +179,39 @@ def test_font_size_step(store, qtbot, qapp):
     assert store.settings.font_size == 22
     a.hotkeys.stop()
     a.tray.hide()
+
+
+def test_markdown_line_breaks():
+    from easydict_win.ui.result_card import markdown_with_line_breaks as md
+    # dictionary-style lines keep their line breaks
+    assert md("hello [həˈləʊ]\nint. 你好\nn. 招呼") == "hello [həˈləʊ]  \nint. 你好  \nn. 招呼"
+    # paragraphs and the last line are untouched
+    assert md("a\n\nb") == "a\n\nb"
+    # fenced code is left exactly as is
+    code = "```\nx = 1\ny = 2\n```"
+    assert md(code) == code
+    # table rows are not broken
+    table = "| a | b |\n|---|---|\n| 1 | 2 |"
+    assert md(table) == table
+
+
+def test_ai_card_renders_markdown(qtbot):
+    from PySide6.QtCore import Qt
+
+    from easydict_win.ui.result_card import ResultCard
+    ai = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    plain = ResultCard("google", "Google", LIGHT)
+    qtbot.addWidget(ai)
+    qtbot.addWidget(plain)
+    text = "**你好**\nint. 喂"
+    ai.set_partial(text)
+    assert ai.content.textFormat() == Qt.TextFormat.MarkdownText
+    ai.set_result(QueryResult("openai", translation=text), "zh-Hans")
+    assert ai.content.textFormat() == Qt.TextFormat.MarkdownText
+    ai._copy()
+    from PySide6.QtGui import QGuiApplication
+    assert QGuiApplication.clipboard().text() == text  # copy stays plain text
+    ai.set_error("boom")                                  # errors are rich text again
+    assert ai.content.textFormat() == Qt.TextFormat.RichText
+    plain.set_result(QueryResult("google", translation="**x**"), "en")
+    assert plain.content.textFormat() == Qt.TextFormat.RichText and "**x**" in plain.content.text()
