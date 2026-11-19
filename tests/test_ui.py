@@ -269,3 +269,31 @@ def test_auto_height_can_be_disabled(store, qtbot, qapp):
     w.refresh_height()
     assert w.height() == 520
     ctrl.shutdown()
+
+
+def test_native_frame_path(store, qtbot, monkeypatch):
+    """Windows 11 path (DWM mocked): no translucency, painted frame off, border follows theme."""
+    from PySide6.QtCore import Qt
+
+    from easydict_win.platform import win32
+    calls = []
+    monkeypatch.setattr(win32, "supports_native_corners", lambda: True)
+    monkeypatch.setattr(win32, "apply_native_frame", lambda hwnd, rgb=None: calls.append(rgb) or True)
+    store.settings.enabled_services = []
+    w, ctrl = make_window(store, qtbot)
+    assert w.native_frame and not w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert w.root.property("nativeFrame") is True
+    w.show()
+    assert calls == [(0xE1, 0xE1, 0xE6)]           # LIGHT.border
+    w.apply_palette(DARK)
+    assert calls[-1] == (0x3A, 0x3A, 0x3D)         # DARK.border
+    ctrl.shutdown()
+
+
+def test_painted_frame_fallback(store, qtbot):
+    from PySide6.QtCore import Qt
+    store.settings.enabled_services = []
+    w, ctrl = make_window(store, qtbot)            # Linux / Windows 10
+    assert not w.native_frame and w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert w.apply_native_frame() is False
+    ctrl.shutdown()

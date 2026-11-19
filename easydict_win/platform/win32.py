@@ -99,11 +99,16 @@ class CURSORINFO(ctypes.Structure):
 user32: Any = None
 kernel32: Any = None
 LowLevelMouseProc: Any = None
+dwmapi: Any = None
 
 # Spelled out (not IS_WINDOWS) so type checkers skip this block on other platforms.
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi")
+    except OSError:  # pragma: no cover - dwmapi exists on every supported Windows
+        dwmapi = None
 
     LowLevelMouseProc = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
 
@@ -231,6 +236,60 @@ def cursor_is_ibeam() -> bool:
     if not user32.GetCursorInfo(ctypes.byref(info)):
         return False
     return bool(info.hCursor) and info.hCursor == _IBEAM
+
+
+# ---------------------------------------------------------------- DWM frame ----
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWCP_ROUND = 2
+_HRESULT = ctypes.c_long
+
+
+class MARGINS(ctypes.Structure):
+    _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
+                ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
+
+
+def supports_native_corners() -> bool:
+    """Windows 11 (build 22000+) can round and shadow a frameless window itself."""
+    if sys.platform != "win32":
+        return False
+    return sys.getwindowsversion().build >= 22000
+
+
+def _dwm_set(hwnd: int, attribute: int, value: int) -> bool:
+    data = ctypes.c_int(value)
+    hr = dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), wt.DWORD(attribute), ctypes.byref(data),
+                                      wt.DWORD(ctypes.sizeof(data)))
+    return hr == 0
+
+
+def apply_native_frame(hwnd: int, border_rgb: tuple[int, int, int] | None = None) -> bool:
+    """Ask DWM for rounded corners, a shadow and a themed 1px border.
+
+    Returns False when unsupported (Windows 10, no DWM) so the caller can keep
+    its own painted rounded frame.
+    """
+    if not supports_native_corners() or dwmapi is None or not hwnd:
+        return False
+    if not _dwm_set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND):
+        return False
+    margins = MARGINS(1, 1, 1, 1)  # a 1px extended frame gives frameless windows the DWM shadow
+    dwmapi.DwmExtendFrameIntoClientArea(wt.HWND(hwnd), ctypes.byref(margins))
+    if border_rgb is not None:
+        r, g, b = border_rgb
+        _dwm_set(hwnd, DWMWA_BORDER_COLOR, r | (g << 8) | (b << 16))  # COLORREF is 0x00BBGGRR
+    return True
+
+
+def corner_preference(hwnd: int) -> int | None:
+    """Read back DWMWA_WINDOW_CORNER_PREFERENCE (for tests/selftest)."""
+    if sys.platform != "win32" or dwmapi is None or not hwnd:
+        return None
+    value = ctypes.c_int(-1)
+    hr = dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), wt.DWORD(DWMWA_WINDOW_CORNER_PREFERENCE),
+                                      ctypes.byref(value), wt.DWORD(ctypes.sizeof(value)))
+    return value.value if hr == 0 else None
 
 
 def make_no_activate(hwnd: int) -> None:

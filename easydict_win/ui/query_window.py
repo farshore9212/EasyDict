@@ -7,7 +7,16 @@ import time
 from urllib.parse import quote
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeyEvent, QKeySequence, QShortcut, QTextOption
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QDesktopServices,
+    QGuiApplication,
+    QKeyEvent,
+    QKeySequence,
+    QShortcut,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -123,7 +132,12 @@ class QueryWindow(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.setObjectName("QueryWindow")
         self.setWindowTitle("Easydict")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        # Windows 11 draws rounded corners + shadow for us (decided before the native
+        # window exists, because translucency cannot be toggled afterwards).
+        from ..platform.win32 import supports_native_corners
+        self.native_frame = supports_native_corners()
+        if not self.native_frame:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.store, self.controller, self.speaker, self.palette_ = store, controller, speaker, palette
         self.cards: dict[str, ResultCard] = {}
         self.pinned = False
@@ -144,6 +158,7 @@ class QueryWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         self.root = QFrame()
         self.root.setObjectName("QueryRoot")
+        self.root.setProperty("nativeFrame", self.native_frame)
         outer.addWidget(self.root)
         lay = QVBoxLayout(self.root)
         lay.setContentsMargins(10, 4, 10, 6)
@@ -265,8 +280,25 @@ class QueryWindow(QWidget):
         c.setMaxVisibleItems(16)
         return c
 
+    def apply_native_frame(self) -> bool:
+        """Apply DWM corners/shadow/border color; needs the native window handle."""
+        if not self.native_frame:
+            return False
+        from ..platform.win32 import apply_native_frame
+        c = QColor(self.palette_.border)
+        ok = apply_native_frame(int(self.winId()), (c.red(), c.green(), c.blue()))
+        if not ok:
+            log.info("native window frame unavailable; using the painted frame")
+        return ok
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        self.apply_native_frame()
+
     def apply_palette(self, palette: Palette) -> None:
         self.palette_ = palette
+        if self.isVisible():
+            self.apply_native_frame()  # border color follows the theme
         for b in self.findChildren(QToolButton):
             name = b.property("edIconName")
             if name:

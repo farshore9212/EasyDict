@@ -64,6 +64,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     * {{ font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: {font_size}px; color: {p.text}; }}
     #QueryWindow, #SettingsDialog, QDialog {{ background: {p.window}; }}
     #QueryRoot {{ background: {p.window}; border: 1px solid {p.border}; border-radius: 10px; }}
+    #QueryRoot[nativeFrame="true"] {{ border: none; border-radius: 0; }}
     #TitleBar QLabel#Title {{ color: {p.secondary}; font-weight: 600; font-size: {font_size - 1}px; }}
     QToolButton {{ border: none; border-radius: 6px; padding: 3px; background: transparent; }}
     QToolButton:hover {{ background: {p.hover}; }}
