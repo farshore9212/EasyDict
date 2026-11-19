@@ -136,7 +136,7 @@ GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型�
 ```
 easydict_win/
 ├── app.py              # 入口：托盘、快捷键、划词、截图、单实例
-├── query.py            # 并发查询调度（QThreadPool），流式结果、语言重检测
+├── query.py            # 并发查询调度（工作线程池），流式结果、语言重检测
 ├── config.py           # 设置（JSON）
 ├── languages.py        # 语言表与目标语言选择规则
 ├── langdetect.py       # 离线语言识别

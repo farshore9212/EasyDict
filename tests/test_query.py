@@ -121,7 +121,7 @@ def test_new_query_drops_queued_jobs(store, qtbot, monkeypatch):
     ran = []
     store.settings.enabled_services = ["google"]
     ctrl = QueryController(store)
-    ctrl.pool.setMaxThreadCount(1)
+    ctrl.pool.set_max_threads(1)
     from easydict_win.services.google import GoogleService
 
     def slow_query(self, req, ctx):
@@ -136,6 +136,53 @@ def test_new_query_drops_queued_jobs(store, qtbot, monkeypatch):
     ctrl.query("third")                 # clears "second" from the queue
     gate.set()
     qtbot.waitUntil(lambda: "third" in ran, timeout=5000)
-    ctrl.pool.waitForDone(3000)
+    ctrl.pool.wait_for_done(3000)
     assert ran == ["first", "third"]
+    ctrl.shutdown()
+
+
+# ---- worker pool (replaces QThreadPool/QRunnable, which crashed under GC on Windows)
+def test_worker_pool_runs_clears_and_waits():
+    import threading
+
+    from easydict_win.query import WorkerPool
+    pool = WorkerPool(1)
+    gate, ran = threading.Event(), []
+
+    class Job:
+        def __init__(self, name, block=False):
+            self.name, self.block = name, block
+
+        def run(self):
+            if self.block:
+                gate.wait(5)
+            ran.append(self.name)
+
+    pool.start(Job("first", block=True))
+    pool.start(Job("queued-1"))
+    pool.start(Job("queued-2"))
+    assert not pool.wait_for_done(50)          # still busy
+    assert pool.clear() == 2                   # the two queued jobs are dropped
+    gate.set()
+    assert pool.wait_for_done(3000)
+    assert ran == ["first"]
+
+
+def test_many_queries_with_gc_pressure(store, qtbot):
+    """Regression for a crash in the cyclic GC while query jobs ran (Windows)."""
+    import gc
+    store.settings.enabled_services = ["deepl", "baidu", "caiyun"]  # unconfigured: fail fast, no network
+    ctrl = QueryController(store)
+    failed = []
+    ctrl.failed.connect(lambda qid, sid, msg: failed.append(qid))
+    last = 0
+    for i in range(40):
+        last = ctrl.query(f"hello {i}")
+        gc.collect()
+        qtbot.wait(1)
+    qtbot.waitUntil(lambda: failed.count(last) == 3, timeout=10000)
+    for _ in range(5):
+        gc.collect()
+        qtbot.wait(5)
+    assert ctrl.pool.wait_for_done(5000)
     ctrl.shutdown()

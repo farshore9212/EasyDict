@@ -56,8 +56,8 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   single instance with a `QLockFile` + `QLocalServer` (messages: `show`, `ocr`, `query:<text>`).
 - **Query pipeline (`query.py`)**: `QueryController.query()` builds a `QueryRequest` (offline
   `langdetect.detect` + `languages.pick_target` first↔second language rule), instantiates enabled
-  services in `Settings.service_order`, filters with `service.accepts()`, and runs each as a
-  `QRunnable` in a `QThreadPool`. Results come back via `started/partial/finished/failed` signals
+  services in `Settings.service_order`, filters with `service.accepts()`, and runs each as a plain
+  `_Job` on `WorkerPool` (daemon Python threads). Results come back via `started/partial/finished/failed` signals
   tagged with a query id; the UI drops results whose id is not `current_id`. Cancellation is a
   `threading.Event` checked by streaming services. If a trusted service (Google, DeepL, …) detects a
   different source language that changes the auto target, the query is re-dispatched once.
@@ -107,3 +107,6 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
   that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
 - In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
+- Don't use `QThreadPool` with Python `QRunnable` subclasses: the C++/Python split lifetime crashed
+  in Python's cyclic GC on Windows while jobs ran (never reproduced on Linux). `query.WorkerPool` uses
+  plain Python threads; emitting Qt signals from them is fine (queued to the GUI thread).

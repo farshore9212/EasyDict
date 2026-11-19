@@ -1,14 +1,16 @@
-"""Runs a query against all enabled services concurrently (Qt thread pool)."""
+"""Runs a query against all enabled services concurrently (worker threads)."""
 
 from __future__ import annotations
 
 import itertools
 import logging
+import queue
 import threading
 import time
+from typing import Protocol
 
 import httpx
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, Signal
 
 from . import __version__
 from .config import ConfigStore
@@ -42,10 +44,75 @@ def build_http_client(proxy: str, timeout: float) -> httpx.Client:
     )
 
 
-class _Job(QRunnable):
+class _Runnable(Protocol):
+    def run(self) -> None: ...
+
+
+class WorkerPool:
+    """A small pool of daemon worker threads fed from a queue.
+
+    Deliberately not QThreadPool + QRunnable: a Python QRunnable subclass has its
+    lifetime split between C++ (autoDelete) and Python, and on Windows that crashed
+    in the garbage collector while a job was running. Plain Python objects on
+    Python threads avoid the problem; Qt signals emitted from these threads are
+    queued to the GUI thread as usual. Daemon threads never block quitting.
+    """
+
+    def __init__(self, max_threads: int = 8) -> None:
+        self._queue: queue.SimpleQueue[_Runnable] = queue.SimpleQueue()
+        self._max_threads = max_threads
+        self._threads: list[threading.Thread] = []
+        self._outstanding = 0  # queued + running
+        self._cond = threading.Condition()
+
+    def set_max_threads(self, count: int) -> None:
+        self._max_threads = max(1, count)
+
+    def start(self, job: _Runnable) -> None:
+        with self._cond:
+            self._outstanding += 1
+            self._threads = [t for t in self._threads if t.is_alive()]
+            if len(self._threads) < self._max_threads:
+                t = threading.Thread(target=self._work, name=f"query-{len(self._threads)}", daemon=True)
+                self._threads.append(t)
+                t.start()
+        self._queue.put(job)
+
+    def clear(self) -> int:
+        """Drop jobs that have not started yet; returns how many were dropped."""
+        dropped = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+            dropped += 1
+        if dropped:
+            with self._cond:
+                self._outstanding -= dropped
+                self._cond.notify_all()
+        return dropped
+
+    def wait_for_done(self, timeout_ms: int) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._outstanding <= 0, timeout_ms / 1000)
+
+    def _work(self) -> None:
+        while True:
+            job = self._queue.get()
+            try:
+                job.run()
+            except Exception:  # pragma: no cover - _Job.run already catches everything
+                log.exception("worker job crashed")
+            finally:
+                with self._cond:
+                    self._outstanding -= 1
+                    self._cond.notify_all()
+
+
+class _Job:
     def __init__(self, controller: QueryController, qid: int, service: BaseService,
                  req: QueryRequest, cancel: threading.Event) -> None:
-        super().__init__()
         self.controller, self.qid, self.service, self.req, self.cancel = controller, qid, service, req, cancel
         self._last_emit = 0.0
 
@@ -89,8 +156,7 @@ class QueryController(QObject):
     def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(8)
+        self.pool = WorkerPool(8)
         self._ids = itertools.count(1)
         self._cancel: threading.Event | None = None
         self._http: httpx.Client | None = None
@@ -202,6 +268,7 @@ class QueryController(QObject):
 
     def shutdown(self) -> None:
         self.cancel()
-        self.pool.waitForDone(2000)
+        self.pool.clear()
+        self.pool.wait_for_done(2000)
         if self._http is not None:
             self._http.close()
