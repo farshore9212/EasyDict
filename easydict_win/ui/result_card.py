@@ -160,6 +160,19 @@ class ResultCard(QFrame):
         kind, *args = self._state
         getattr(self, f"set_{kind}")(*args)
 
+    def set_pending(self) -> None:
+        """Collapsed service that was not queried; it runs when expanded."""
+        self._state = ("pending",)
+        self.result = None
+        self.status.setText("已折叠，展开后查询")
+        self._clear_word_row()
+        self.content.setText("")
+        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
+            b.hide()
+
+    def is_pending(self) -> bool:
+        return self._state[0] == "pending"
+
     def set_loading(self) -> None:
         self._state = ("loading",)
         self.result = None

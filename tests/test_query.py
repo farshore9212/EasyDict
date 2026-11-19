@@ -13,7 +13,7 @@ def test_redetect_requeries_with_corrected_language(store, qtbot):
         return_value=httpx.Response(200, json={"sentences": [{"trans": "hi"}], "src": "zh-CN"}))
     ctrl = QueryController(store)
     started = []
-    ctrl.started.connect(lambda qid, req, sids: started.append(req))
+    ctrl.started.connect(lambda qid, req, sids, deferred: started.append(req))
     ctrl.query("abc")
     qtbot.waitUntil(lambda: len(started) == 2, timeout=5000)
     assert started[0].detected == "en" and started[0].target == "zh-Hans"
@@ -28,7 +28,7 @@ def test_no_redetect_when_target_fixed(store, qtbot):
         return_value=httpx.Response(200, json={"sentences": [{"trans": "x"}], "src": "zh-CN"}))
     ctrl = QueryController(store)
     started, finished = [], []
-    ctrl.started.connect(lambda qid, req, sids: started.append(req))
+    ctrl.started.connect(lambda qid, req, sids, deferred: started.append(req))
     ctrl.finished.connect(lambda qid, sid, r: finished.append(r))
     ctrl.query("abc", target="ja")
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
@@ -63,3 +63,79 @@ def test_proxy_without_scheme_is_accepted():
     assert normalize_proxy(" ") is None
     build_http_client("127.0.0.1:7890", 5).close()
     build_http_client("socks5://127.0.0.1:1080", 5).close()  # httpx[socks] installed
+
+
+# ---- single-service retry, collapsed services, stale queued jobs -----------
+def _count_jobs(monkeypatch, ctrl):
+    started = []
+    real_start = ctrl.pool.start
+
+    def spy(job, *a):
+        started.append(job.service.id)
+        return real_start(job, *a)
+    monkeypatch.setattr(ctrl.pool, "start", spy)
+    return started
+
+
+def test_run_service_retries_only_one(store, qtbot, monkeypatch):
+    store.settings.enabled_services = ["google", "deepl", "baidu"]  # deepl/baidu fail fast: not configured
+    ctrl = QueryController(store)
+    jobs = _count_jobs(monkeypatch, ctrl)
+    failed = []
+    ctrl.failed.connect(lambda qid, sid, msg: failed.append(sid))
+    with respx.mock:
+        respx.get("https://translate.googleapis.com/translate_a/single").mock(
+            return_value=httpx.Response(200, json={"sentences": [{"trans": "x"}], "src": "en"}))
+        qid = ctrl.query("hello")
+        qtbot.waitUntil(lambda: {"deepl", "baidu"} <= set(failed), timeout=5000)
+        assert sorted(jobs) == ["baidu", "deepl", "google"]
+        assert not ctrl.run_service("deepl")          # already ran: no duplicate without force
+        assert ctrl.run_service("deepl", force=True)  # retry button
+        qtbot.waitUntil(lambda: failed.count("deepl") == 2, timeout=5000)
+        assert jobs.count("deepl") == 2 and jobs.count("google") == 1 and jobs.count("baidu") == 1
+        assert ctrl.current_id == qid
+    ctrl.shutdown()
+
+
+def test_collapsed_services_are_deferred(store, qtbot, monkeypatch):
+    store.settings.enabled_services = ["deepl", "baidu"]
+    store.settings.collapsed_services = ["baidu"]
+    ctrl = QueryController(store)
+    jobs = _count_jobs(monkeypatch, ctrl)
+    events = []
+    ctrl.started.connect(lambda qid, req, sids, deferred: events.append((sids, deferred)))
+    ctrl.query("hello")
+    assert events == [(["deepl", "baidu"], ["baidu"])]
+    assert jobs == ["deepl"]
+    assert ctrl.run_service("baidu")  # card expanded
+    assert jobs == ["deepl", "baidu"]
+    store.settings.skip_collapsed_services = False
+    ctrl.query("again")
+    assert events[-1] == (["deepl", "baidu"], [])
+    ctrl.shutdown()
+
+
+def test_new_query_drops_queued_jobs(store, qtbot, monkeypatch):
+    import threading
+    gate = threading.Event()
+    ran = []
+    store.settings.enabled_services = ["google"]
+    ctrl = QueryController(store)
+    ctrl.pool.setMaxThreadCount(1)
+    from easydict_win.services.google import GoogleService
+
+    def slow_query(self, req, ctx):
+        ran.append(req.text)
+        gate.wait(5)
+        from easydict_win.services import QueryResult
+        return QueryResult("google", translation="ok")
+    monkeypatch.setattr(GoogleService, "query", slow_query)
+    ctrl.query("first")                 # occupies the only thread
+    qtbot.waitUntil(lambda: ran == ["first"], timeout=3000)
+    ctrl.query("second")                # queued behind it
+    ctrl.query("third")                 # clears "second" from the queue
+    gate.set()
+    qtbot.waitUntil(lambda: "third" in ran, timeout=5000)
+    ctrl.pool.waitForDone(3000)
+    assert ran == ["first", "third"]
+    ctrl.shutdown()

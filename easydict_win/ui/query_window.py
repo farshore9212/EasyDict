@@ -355,7 +355,8 @@ class QueryWindow(QWidget):
             self.results_layout.removeWidget(card)
             card.deleteLater()
 
-    def _on_started(self, qid: int, req: QueryRequest, service_ids: list[str]) -> None:
+    def _on_started(self, qid: int, req: QueryRequest, service_ids: list[str],
+                    deferred: list[str] | None = None) -> None:
         self._last_request = req
         if self.input.toPlainText().strip() != req.text:
             self.set_text(req.text)
@@ -372,11 +373,14 @@ class QueryWindow(QWidget):
                 card = ResultCard(sid, cls.name, self.palette_, collapsed=sid in collapsed)
                 card.speak.connect(self.speaker.speak)
                 card.toggled.connect(self._on_card_toggled)
-                card.retry.connect(lambda _sid: self.requery())
+                card.retry.connect(self.retry_service)
                 self.cards[sid] = card
             self.results_layout.removeWidget(card)
             self.results_layout.insertWidget(index, card)
-            card.set_loading()
+            if deferred and sid in deferred:
+                card.set_pending()
+            else:
+                card.set_loading()
         if not service_ids:
             self.detected_label.setText(self.detected_label.text() + "（没有启用适用的服务）")
         self.results_scroll.verticalScrollBar().setValue(0)
@@ -404,6 +408,12 @@ class QueryWindow(QWidget):
         if qid == self.controller.current_id and sid in self.cards:
             self.cards[sid].set_error(message)
 
+    def retry_service(self, sid: str) -> None:
+        """Re-run a single service for the current query (not all of them)."""
+        card = self.cards.get(sid)
+        if card is not None and self.controller.run_service(sid, force=True):
+            card.set_loading()
+
     def _on_card_toggled(self, sid: str, collapsed: bool) -> None:
         s = self.store.settings
         items = set(s.collapsed_services)
@@ -413,6 +423,11 @@ class QueryWindow(QWidget):
             items.discard(sid)
         s.collapsed_services = sorted(items)
         self.store.save()
+        # A service skipped while collapsed is queried when it is expanded.
+        card = self.cards.get(sid)
+        if not collapsed and card is not None and card.is_pending():
+            if self.controller.run_service(sid):
+                card.set_loading()
 
     def _speak_input(self) -> None:
         text = self.input.toPlainText().strip()

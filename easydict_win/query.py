@@ -80,8 +80,8 @@ class _Job(QRunnable):
 
 
 class QueryController(QObject):
-    #: (query id, request, service ids that will run)
-    started = Signal(int, object, list)
+    #: (query id, request, service ids shown in order, ids deferred until expanded)
+    started = Signal(int, object, list, list)
     partial = Signal(int, str, str)
     finished = Signal(int, str, object)
     failed = Signal(int, str, str)
@@ -100,6 +100,7 @@ class QueryController(QObject):
         self.current_request: QueryRequest | None = None
         self._redetected = False
         self._target_auto = True
+        self._ran: set[str] = set()  # services started for the current query
         self.finished.connect(self._maybe_redetect)
 
     # ------------------------------------------------------------------ http
@@ -137,22 +138,44 @@ class QueryController(QObject):
         return self._dispatch(req)
 
     def _dispatch(self, req: QueryRequest) -> int:
+        # Jobs of the previous query that have not started yet are dropped outright,
+        # so stalled requests cannot keep the pool busy for the new query.
+        self.pool.clear()
         qid = next(self._ids)
         self.current_id = qid
         self.current_request = req
-        self._cancel = cancel = threading.Event()
-        services: list[BaseService] = []
-        for sid in self.store.settings.ordered_enabled_services():
+        self._cancel = threading.Event()
+        self._ran = set()
+        s = self.store.settings
+        collapsed = set(s.collapsed_services) if s.skip_collapsed_services else set()
+        shown: list[str] = []
+        for sid in s.ordered_enabled_services():
             cls = SERVICE_CLASSES.get(sid)
-            if cls is None:
-                continue
-            service = cls(self.store.settings)
-            if service.accepts(req):
-                services.append(service)
-        self.started.emit(qid, req, [s.id for s in services])
-        for service in services:
-            self.pool.start(_Job(self, qid, service, req, cancel))
+            if cls is not None and cls(s).accepts(req):
+                shown.append(sid)
+        deferred = [sid for sid in shown if sid in collapsed]
+        self.started.emit(qid, req, shown, deferred)
+        for sid in shown:
+            if sid not in collapsed:
+                self.run_service(sid)
         return qid
+
+    def run_service(self, service_id: str, force: bool = False) -> bool:
+        """Run one service for the current query (retry, or a card that was
+        expanded). Results carry the current query id, so they are filtered like
+        any other. ``force`` re-runs a service that already ran (retry)."""
+        req, cancel = self.current_request, self._cancel
+        cls = SERVICE_CLASSES.get(service_id)
+        if req is None or cancel is None or cls is None:
+            return False
+        if service_id in self._ran and not force:
+            return False
+        self._ran.add(service_id)
+        self.pool.start(_Job(self, self.current_id, cls(self.store.settings), req, cancel))
+        return True
+
+    def has_run(self, service_id: str) -> bool:
+        return service_id in self._ran
 
     def cancel(self) -> None:
         if self._cancel is not None:

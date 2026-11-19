@@ -97,3 +97,21 @@ def test_popup_button(qtbot):
     p.popup()
     p._hide_timer.start(30)
     qtbot.waitUntil(lambda: not p.isVisible(), timeout=2000)
+
+
+def test_window_retry_and_expand_collapsed(store, qtbot, monkeypatch):
+    store.settings.enabled_services = ["deepl", "baidu"]
+    store.settings.collapsed_services = ["baidu"]
+    w, ctrl = make_window(store, qtbot)
+    calls = []
+    real = ctrl.run_service
+    monkeypatch.setattr(ctrl, "run_service", lambda sid, force=False: calls.append((sid, force)) or real(sid, force))
+    w.query("hello")
+    assert w.cards["baidu"].is_pending() and calls == [("deepl", False)]
+    qtbot.waitUntil(lambda: w.cards["deepl"].status.text() == "失败", timeout=5000)
+    w.cards["deepl"].retry.emit("deepl")
+    assert calls[-1] == ("deepl", True)
+    w.cards["baidu"].toggle()  # expand -> query now
+    assert calls[-1] == ("baidu", False)
+    assert not w.cards["baidu"].is_pending()
+    ctrl.shutdown()

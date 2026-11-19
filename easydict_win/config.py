@@ -77,6 +77,7 @@ class Settings:
     clear_input_on_show: bool = True
     hide_on_deactivate: bool = True          # mini window hides when it loses focus (unless pinned)
     restore_clipboard: bool = True
+    skip_collapsed_services: bool = True     # collapsed (e.g. paid AI) services query only when expanded
     show_window_on_startup: bool = True
     launch_at_login: bool = False
     window_follows_cursor: bool = True       # show near the mouse cursor for select / OCR translate
