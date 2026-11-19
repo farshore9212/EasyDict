@@ -52,7 +52,8 @@ WORKER_IMPORTS: list[tuple[str, str]] = []
 
 
 def _audit(event, args):
-    if event == "import" and threading.current_thread() is not threading.main_thread():
+    thread = threading.current_thread()
+    if event == "import" and thread is not threading.main_thread() and not thread.name.startswith("e2e-"):
         WORKER_IMPORTS.append((threading.current_thread().name, args[0]))
 
 
@@ -109,15 +110,48 @@ def keys(*names: str) -> None:
     pump(0.05)
 
 
-def mouse_move(x: int, y: int) -> None:
-    w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+def _send_mouse(x: int | None, y: int | None, flags: int) -> None:
+    """Raw SendInput, no event pumping (safe from a helper thread)."""
     inp = win32.INPUT()
     inp.type = 0
-    inp.mi.dx = round(x * 65535 / max(1, w - 1))
-    inp.mi.dy = round(y * 65535 / max(1, h - 1))
-    inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+    if x is not None and y is not None:
+        w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        inp.mi.dx = round(x * 65535 / max(1, w - 1))
+        inp.mi.dy = round(y * 65535 / max(1, h - 1))
+    inp.mi.dwFlags = flags
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(win32.INPUT))
+
+
+def mouse_move(x: int, y: int) -> None:
+    _send_mouse(x, y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
     pump(0.01)
+
+
+def drag_from_thread(x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> None:
+    """Drag whose input comes from a helper thread while this thread keeps pumping.
+
+    Needed when the press starts a native modal loop (QWindow.startSystemMove): that loop
+    runs inside processEvents() and waits for the button release, which a same-thread
+    drag() would only send after processEvents() returned -> deadlock.
+    """
+    def run():
+        _send_mouse(x1, y1, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
+        time.sleep(0.05)
+        _send_mouse(None, None, MOUSEEVENTF_LEFTDOWN)
+        time.sleep(0.15)
+        for i in range(1, steps + 1):
+            _send_mouse(x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps,
+                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
+            time.sleep(0.03)
+        _send_mouse(None, None, MOUSEEVENTF_LEFTUP)
+
+    t = threading.Thread(target=run, name="e2e-input", daemon=True)
+    t.start()
+    end = time.monotonic() + 10
+    while t.is_alive() and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    pump(0.2)
 
 
 def mouse_button(down: bool) -> None:
@@ -180,12 +214,15 @@ def write_report() -> None:
 def scenario(name: str):
     def deco(fn):
         print(f"[START] {name}", flush=True)
+        # watchdog: a scenario stuck in a native modal loop dumps all stacks and exits
+        faulthandler.dump_traceback_later(90, exit=True)
         start = time.perf_counter()
         try:
             detail = fn()
             results[name] = {"ok": True, "detail": detail}
         except Exception as e:  # noqa: BLE001
             results[name] = {"ok": False, "detail": repr(e), "trace": traceback.format_exc(limit=6)}
+        faulthandler.cancel_dump_traceback_later()
         results[name]["ms"] = round((time.perf_counter() - start) * 1000)
         print(f"[{'PASS' if results[name]['ok'] else 'FAIL'}] {name}: {results[name]['detail']}", flush=True)
         if not results[name]["ok"]:
@@ -750,7 +787,7 @@ def _():
     before = a.window.pos()
     title = a.window.title_bar
     start = title.mapToGlobal(title.rect().center())
-    drag(start.x() - 60, start.y(), start.x() - 60 + 120, start.y() + 80, steps=12)
+    drag_from_thread(start.x() - 60, start.y(), start.x() - 60 + 120, start.y() + 80, steps=12)
     pump(0.4)
     after = a.window.pos()
     a.window.hide()
