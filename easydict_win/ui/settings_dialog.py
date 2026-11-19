@@ -239,6 +239,7 @@ class SettingsDialog(QDialog):
             ("popup_query_on_hover", "鼠标悬停在图标上即查询（否则需点击）"),
             ("popup_require_text_cursor", "仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）"),
             ("window_follows_cursor", "划词 / 截图翻译时窗口显示在鼠标附近"),
+            ("window_auto_height", "窗口高度随查询结果自动调整（最高不超过手动拖拽的高度）"),
             ("hide_on_deactivate", "窗口失去焦点时自动隐藏（固定时除外）"),
             ("clear_input_on_show", "输入翻译时清空上次的输入"),
             ("skip_collapsed_services", "折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）"),

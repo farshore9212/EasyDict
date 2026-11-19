@@ -162,6 +162,7 @@ class EasydictApp(QObject):
         self.palette = current_palette(s.theme)
         self.qapp.setStyleSheet(stylesheet(self.palette, s.font_size))
         self.window.apply_palette(self.palette)
+        self.window.refresh_height()
         self.popup.set_palette(self.palette)
 
     def apply_settings(self, initial: bool = False) -> None:

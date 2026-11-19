@@ -215,3 +215,57 @@ def test_ai_card_renders_markdown(qtbot):
     assert ai.content.textFormat() == Qt.TextFormat.RichText
     plain.set_result(QueryResult("google", translation="**x**"), "en")
     assert plain.content.textFormat() == Qt.TextFormat.RichText and "**x**" in plain.content.text()
+
+
+def _settle(qtbot, qapp, ms=50):
+    for _ in range(5):
+        qapp.processEvents()
+        qtbot.wait(ms // 5)
+
+
+def test_auto_height_follows_content_up_to_cap(store, qtbot, qapp):
+    store.settings.enabled_services = []
+    store.settings.window_height = 600
+    w, ctrl = make_window(store, qtbot)
+    w.show_at(None)
+    _settle(qtbot, qapp)
+    empty_height = w.height()
+    assert empty_height < 600                      # only input + language bar
+
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    sids = ["google", "deepl", "baidu", "caiyun", "niutrans", "tencent", "azure"]
+    w._on_started(1, req, sids, [])
+    w._on_finished(1, "google", QueryResult("google", translation="短"))
+    _settle(qtbot, qapp)
+    assert empty_height < w.height() <= 600        # grew with the cards
+    for sid in sids:
+        w._on_finished(1, sid, QueryResult(sid, translation="很长的结果。" * 80))
+    _settle(qtbot, qapp)
+    assert w.height() == 600                       # capped
+
+    # the user drags the size grip: that becomes the new cap
+    w.resize(w.width(), 450)
+    _settle(qtbot, qapp)
+    assert w.height() == 450 and w._height_cap == 450
+    w.hide()
+    assert store.settings.window_height == 450     # the cap is what gets saved
+    ctrl.shutdown()
+
+
+def test_auto_height_can_be_disabled(store, qtbot, qapp):
+    store.settings.enabled_services = []
+    store.settings.window_height = 520
+    store.settings.window_auto_height = False
+    w, ctrl = make_window(store, qtbot)
+    w.show_at(None)
+    _settle(qtbot, qapp)
+    assert w.height() == 520                       # fixed height
+    store.settings.window_auto_height = True
+    w.refresh_height()
+    _settle(qtbot, qapp)
+    assert w.height() < 520
+    store.settings.window_auto_height = False
+    w.refresh_height()
+    assert w.height() == 520
+    ctrl.shutdown()

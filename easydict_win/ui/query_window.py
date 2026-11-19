@@ -134,6 +134,11 @@ class QueryWindow(QWidget):
         self._played_for: int = 0
         s = store.settings
         self.resize(s.window_width, s.window_height)
+        # Auto height: the window grows with the results up to this cap, which the
+        # user sets by dragging the size grip (programmatic resizes don't count).
+        self._height_cap = s.window_height
+        self._auto_resizing = False
+        self._fit_pending = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -225,6 +230,10 @@ class QueryWindow(QWidget):
         grip_row.addWidget(QSizeGrip(self.root), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         lay.addLayout(grip_row)
 
+        # Card updates, collapses and input growth all post LayoutRequest events.
+        holder.installEventFilter(self)
+        self.root.installEventFilter(self)
+
         self.shortcuts: dict[str, list[QShortcut]] = {}
         for sequences, _desc, method in IN_APP_SHORTCUTS:
             for seq in sequences:
@@ -284,6 +293,7 @@ class QueryWindow(QWidget):
                 pos = self.pos()
         self.move(self._clamp(pos))
         self.show()
+        self.schedule_fit()
         self.raise_()
         self.activateWindow()
         try:
@@ -329,10 +339,67 @@ class QueryWindow(QWidget):
         if not self.isActiveWindow() and QApplication.activeWindow() is None:
             self.maybe_auto_hide()
 
+    # ------------------------------------------------------------ auto height
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.schedule_fit()
+        return super().eventFilter(obj, event)
+
+    def schedule_fit(self) -> None:
+        if self.store.settings.window_auto_height and not self._fit_pending:
+            self._fit_pending = True
+            QTimer.singleShot(0, self._fit_height)
+
+    def desired_height(self) -> int:
+        """Window height that shows all results without scrolling (uncapped)."""
+        holder = self.results_scroll.widget()
+        lay = holder.layout() if holder is not None else None
+        if lay is None:
+            return self.height()
+        width = self.results_scroll.viewport().width()
+        content = lay.totalHeightForWidth(width) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
+        chrome = self.height() - self.results_scroll.viewport().height()
+        return chrome + content + 2
+
+    def height_limit(self) -> int:
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        return max(200, min(self._height_cap, screen.availableGeometry().height() - 40))
+
+    def _fit_height(self) -> None:
+        self._fit_pending = False
+        if not self.store.settings.window_auto_height or not self.isVisible():
+            return
+        target = max(self.minimumSizeHint().height(), min(self.desired_height(), self.height_limit()))
+        if abs(target - self.height()) > 1:
+            self._resize_programmatically(self.width(), target)
+
+    def refresh_height(self) -> None:
+        """Apply a changed window_auto_height setting."""
+        if self.store.settings.window_auto_height:
+            self.schedule_fit()
+        else:
+            self._resize_programmatically(self.width(), self._height_cap)
+
+    def _resize_programmatically(self, width: int, height: int) -> None:
+        self._auto_resizing = True
+        try:
+            self.resize(width, height)
+            if self.isVisible():
+                self.move(self._clamp(self.pos()))  # keep the grown window on screen
+        finally:
+            self._auto_resizing = False
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        if self.isVisible() and not self._auto_resizing and not self._fit_pending:
+            self._height_cap = self.height()  # dragged by the user
+        super().resizeEvent(e)
+
     def hideEvent(self, e) -> None:  # noqa: N802
         s = self.store.settings
-        if (self.width(), self.height()) != (s.window_width, s.window_height):
-            s.window_width, s.window_height = self.width(), self.height()
+        height = self._height_cap if s.window_auto_height else self.height()
+        if (self.width(), height) != (s.window_width, s.window_height):
+            s.window_width, s.window_height = self.width(), height
+            self._height_cap = height
             self.store.save()
         self.speaker.stop()
         self.hidden.emit()

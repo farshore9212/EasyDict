@@ -85,7 +85,8 @@ class Settings:
     theme: str = "system"                    # system | light | dark
     font_size: int = 14
     window_width: int = 420
-    window_height: int = 560
+    window_height: int = 560                 # with auto height: the maximum height
+    window_auto_height: bool = True          # shrink/grow the window to fit the results
     # network
     proxy: str = ""                          # e.g. http://127.0.0.1:7890 ; empty = system proxy
     timeout: float = 20.0
