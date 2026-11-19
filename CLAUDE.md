@@ -119,3 +119,11 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
 - Query jobs run on `query.WorkerPool` (plain Python threads), not `QThreadPool`/`QRunnable`;
   emitting Qt signals from those threads is fine (queued to the GUI thread).
+- e2e input that starts a native modal loop (e.g. `QWindow.startSystemMove()` from the title bar) must be
+  sent from a helper thread (`drag_from_thread`): the loop runs inside `processEvents()` and waits for
+  the button release. Each e2e scenario has a 90 s faulthandler watchdog that dumps stacks on a hang.
+- Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
+  then run them): several "passing" checks here originally could not fail.
+- OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
+  recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
+
