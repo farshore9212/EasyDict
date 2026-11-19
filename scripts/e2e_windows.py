@@ -38,11 +38,25 @@ sys.path.insert(0, str(ROOT))
 CONFIG_DIR = tempfile.mkdtemp(prefix="easydict-e2e-")
 os.environ["EASYDICT_CONFIG_DIR"] = CONFIG_DIR
 
+import threading  # noqa: E402
+
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QFont, QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from easydict_win.platform import selection, win32  # noqa: E402
+
+# Audit: with PySide loaded, a module's first import on a worker thread can race the GC
+# on the GUI thread (access violation). Record every such import across all flows.
+WORKER_IMPORTS: list[tuple[str, str]] = []
+
+
+def _audit(event, args):
+    if event == "import" and threading.current_thread() is not threading.main_thread():
+        WORKER_IMPORTS.append((threading.current_thread().name, args[0]))
+
+
+sys.addaudithook(_audit)
 
 user32 = win32.user32
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -812,6 +826,13 @@ def _():
     a.window.hide()
     assert ok, info
     return info
+
+
+@scenario("no_first_imports_on_worker_threads")
+def _():
+    # hotkey and mouse-hook threads, selection capture, OCR and query workers all ran above
+    assert not WORKER_IMPORTS, WORKER_IMPORTS
+    return "none"
 
 
 @scenario("app_quit")
