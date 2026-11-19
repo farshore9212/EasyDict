@@ -609,6 +609,10 @@ def _():
 
 
 def click_widget(widget) -> None:
+    # A button that was just show()n is laid out on a later event pass; computing its
+    # position before that clicks wherever its stale (0, 0) geometry happens to be.
+    pump(0.3)
+    assert widget.isVisible(), f"{widget!r} is not visible"
     c = widget.mapToGlobal(widget.rect().center())
     mouse_move(c.x(), c.y())
     pump(0.05)
