@@ -12,6 +12,7 @@ Exit code 0 when every scenario passes.
 from __future__ import annotations
 
 import ctypes
+import faulthandler
 import json
 import os
 import subprocess
@@ -29,6 +30,8 @@ if sys.platform != "win32":
 for _stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
     if _stream is not None and hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
+
+faulthandler.enable()  # a native crash (access violation...) still prints the Python stack
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -57,8 +60,9 @@ user32.PostMessageW.restype = wt.BOOL
 
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_ABSOLUTE = 0x8000
-VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "a": 0x41, "d": 0x44, "e": 0x45, "end": 0x23, "esc": 0x1B,
-      "f7": 0x76, "f9": 0x78, "f10": 0x79, "home": 0x24}
+VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "end": 0x23, "esc": 0x1B, "home": 0x24,
+      "f7": 0x76, "f9": 0x78, "f10": 0x79}
+VK.update({chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)})  # letters: VK code = uppercase ASCII
 CF_DIB = 8
 
 qapp = QApplication.instance() or QApplication([])
@@ -149,8 +153,19 @@ def set_clipboard_dib() -> bytes:
     return data
 
 
+REPORT = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+
+
+def write_report() -> None:
+    """Written after every scenario so results survive a hard crash."""
+    if REPORT is not None:
+        out = {"ok": all(r["ok"] for r in results.values()), "results": results}
+        REPORT.write_text(json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+
+
 def scenario(name: str):
     def deco(fn):
+        print(f"[START] {name}", flush=True)
         start = time.perf_counter()
         try:
             detail = fn()
@@ -159,6 +174,9 @@ def scenario(name: str):
             results[name] = {"ok": False, "detail": repr(e), "trace": traceback.format_exc(limit=6)}
         results[name]["ms"] = round((time.perf_counter() - start) * 1000)
         print(f"[{'PASS' if results[name]['ok'] else 'FAIL'}] {name}: {results[name]['detail']}", flush=True)
+        if not results[name]["ok"]:
+            print(results[name]["trace"], flush=True)
+        write_report()
         return fn
     return deco
 
@@ -707,9 +725,7 @@ def _():
 
 
 notepad.kill()
-out = {"ok": all(r["ok"] for r in results.values()), "results": results}
-text = json.dumps(out, ensure_ascii=False, indent=2, default=str)
-if len(sys.argv) > 1:
-    Path(sys.argv[1]).write_text(text, encoding="utf-8")
-print(text)
-sys.exit(0 if out["ok"] else 1)
+write_report()
+ok = all(r["ok"] for r in results.values())
+print(f"{sum(r['ok'] for r in results.values())}/{len(results)} scenarios passed", flush=True)
+sys.exit(0 if ok else 1)
