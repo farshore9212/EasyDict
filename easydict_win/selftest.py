@@ -9,8 +9,9 @@ import sys
 import tempfile
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
@@ -152,6 +153,7 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
             return "skipped (not Windows)"
         selection.set_clipboard_text("easydict-selftest-1")
         backup = selection.backup_clipboard()
+        assert backup is not None, "clipboard backup failed"
         selection.set_clipboard_text("easydict-selftest-2")
         assert selection.get_clipboard_text() == "easydict-selftest-2"
         selection.restore_clipboard(backup)
@@ -172,7 +174,7 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
 
     def ocr_check():
         from .platform import ocr
-        info = {"windows": ocr.windows_ocr_available(), "rapidocr": ocr.rapidocr_available()}
+        info: dict[str, Any] = {"windows": ocr.windows_ocr_available(), "rapidocr": ocr.rapidocr_available()}
         if sys.platform == "win32" and info["windows"]:
             info["languages"] = ocr.windows_ocr_languages()
         if not (info["windows"] or info["rapidocr"]):

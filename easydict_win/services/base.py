@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
@@ -159,7 +160,7 @@ class BaseService:
     # service code used for auto detection, None if unsupported
     auto_code: ClassVar[str | None] = "auto"
 
-    def __init__(self, settings: "Settings") -> None:
+    def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
     # ---------------------------------------------------------------- options

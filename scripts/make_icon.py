@@ -24,8 +24,8 @@ try:  # multi-resolution .ico via Pillow when available
 
     Image.open(out / "easydict.png").save(out / "easydict.ico",
                                           sizes=[(s, s) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
-except ImportError:
+except ImportError as err:
     writer = QImageWriter(str(out / "easydict.ico"), b"ico")
     if not writer.write(icon.pixmap(256, 256).toImage()):
-        raise SystemExit(f"failed to write ico: {writer.errorString()}")
+        raise SystemExit(f"failed to write ico: {writer.errorString()}") from err
 print("written", out)

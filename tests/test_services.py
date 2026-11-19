@@ -6,7 +6,12 @@ import respx
 
 from easydict_win.config import Settings
 from easydict_win.services import (
-    SERVICE_CLASSES, NotConfigured, QueryContext, QueryRequest, ServiceError, UnsupportedLanguage,
+    SERVICE_CLASSES,
+    NotConfigured,
+    QueryContext,
+    QueryRequest,
+    ServiceError,
+    UnsupportedLanguage,
 )
 from easydict_win.services.baidu import baidu_sign
 from easydict_win.services.llm import build_prompt

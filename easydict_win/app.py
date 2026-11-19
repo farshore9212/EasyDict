@@ -7,9 +7,10 @@ import logging
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import fields
 from logging.handlers import RotatingFileHandler
-from typing import Any, Callable
+from typing import Any
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
@@ -48,9 +49,10 @@ def image_to_png(img: QImage) -> bytes:
     data = QByteArray()
     buf = QBuffer(data)
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG")
+    # PySide's stubs say ``bytes``, but at runtime only ``str`` is accepted here
+    img.save(buf, "PNG")  # type: ignore[call-overload]
     buf.close()
-    return bytes(data)
+    return bytes(data.data())
 
 
 class EasydictApp(QObject):
@@ -440,7 +442,8 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     _set_app_user_model_id()
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    qapp = QApplication.instance() or QApplication(sys.argv[:1])
+    existing = QApplication.instance()
+    qapp = existing if isinstance(existing, QApplication) else QApplication(sys.argv[:1])
     qapp.setApplicationName(APP_NAME)
     qapp.setApplicationVersion(__version__)
     qapp.setQuitOnLastWindowClosed(False)
@@ -479,10 +482,10 @@ def main(argv: list[str] | None = None) -> int:
         if sock is None:
             return
         chunks: list[bytes] = []
-        sock.readyRead.connect(lambda: chunks.append(bytes(sock.readAll())))
+        sock.readyRead.connect(lambda: chunks.append(bytes(sock.readAll().data())))
 
         def finished():
-            chunks.append(bytes(sock.readAll()))
+            chunks.append(bytes(sock.readAll().data()))
             data = b"".join(chunks).decode("utf-8", "replace")
             if data:
                 app.handle_message(data)

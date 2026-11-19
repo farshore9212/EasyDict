@@ -5,8 +5,17 @@ from __future__ import annotations
 from .azure import AzureService
 from .baidu import BaiduService
 from .base import (
-    BaseService, Cancelled, ConfigField, Definition, NotConfigured, Phonetic, QueryContext, QueryRequest,
-    QueryResult, ServiceError, UnsupportedLanguage,
+    BaseService,
+    Cancelled,
+    ConfigField,
+    Definition,
+    NotConfigured,
+    Phonetic,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    UnsupportedLanguage,
 )
 from .caiyun import CaiyunService
 from .deepl import DeepLService

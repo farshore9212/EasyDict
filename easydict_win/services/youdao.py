@@ -11,8 +11,15 @@ from urllib.parse import quote
 from ..langdetect import is_word_like
 from ..languages import is_chinese
 from .base import (
-    BaseService, ConfigField, Definition, Phonetic, QueryContext, QueryRequest, QueryResult,
-    ServiceError, raise_for_status,
+    BaseService,
+    ConfigField,
+    Definition,
+    Phonetic,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    raise_for_status,
 )
 
 _POS_RE = re.compile(r"^([a-z]+\.(?:\s*&\s*[a-z]+\.)?)\s*(.*)$", re.S)
@@ -92,9 +99,9 @@ class YoudaoDictService(BaseService):
                 result.phonetics.append(Phonetic("拼音", w["phone"], lang="zh-Hans", speak_text=word))
             for tr in w.get("trs", []):
                 for item in tr.get("tr", []):
-                    l = item.get("l", {})
-                    en = _text_of(l.get("i", "")).strip()
-                    tran = str(l.get("#tran", "")).strip()
+                    entry = item.get("l", {})
+                    en = _text_of(entry.get("i", "")).strip()
+                    tran = str(entry.get("#tran", "")).strip()
                     if en:
                         result.definitions.append(Definition(en, tran))
         if result.definitions or result.phonetics:

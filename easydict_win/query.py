@@ -43,7 +43,7 @@ def build_http_client(proxy: str, timeout: float) -> httpx.Client:
 
 
 class _Job(QRunnable):
-    def __init__(self, controller: "QueryController", qid: int, service: BaseService,
+    def __init__(self, controller: QueryController, qid: int, service: BaseService,
                  req: QueryRequest, cancel: threading.Event) -> None:
         super().__init__()
         self.controller, self.qid, self.service, self.req, self.cancel = controller, qid, service, req, cancel

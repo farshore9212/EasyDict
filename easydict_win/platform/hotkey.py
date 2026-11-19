@@ -141,15 +141,15 @@ class HotkeyManager(QObject):
             if user32.RegisterHotKey(None, i, mods | win32.MOD_NOREPEAT, vk):
                 ids[i] = action
             else:
-                err = ctypes.get_last_error()
+                err = win32.last_error()
                 self._errors[action] = f"{seq} 已被其他程序占用" if err == 1409 else f"注册失败 (错误码 {err})"
         ready.set()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == win32.WM_HOTKEY:
-                    action = ids.get(int(msg.wParam))
-                    if action:
-                        self.activated.emit(action)
+                    fired = ids.get(int(msg.wParam))
+                    if fired:
+                        self.activated.emit(fired)
         finally:
             for i in ids:
                 user32.UnregisterHotKey(None, i)

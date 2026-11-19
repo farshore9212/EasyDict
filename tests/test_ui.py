@@ -1,15 +1,14 @@
 import httpx
 import respx
 
-from easydict_win.query import QueryController
+from easydict_win.query import QueryController, build_http_client
 from easydict_win.services import QueryResult
 from easydict_win.services.base import Definition, Phonetic
-from easydict_win.ui.result_card import ResultCard, render_result_html
 from easydict_win.ui.query_window import QueryWindow
+from easydict_win.ui.result_card import ResultCard, render_result_html
 from easydict_win.ui.settings_dialog import SettingsDialog
 from easydict_win.ui.theme import DARK, LIGHT, icon, stylesheet
 from easydict_win.ui.tts import Speaker
-from easydict_win.query import build_http_client
 
 
 def make_window(store, qtbot):

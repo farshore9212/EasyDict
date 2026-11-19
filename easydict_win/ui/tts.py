@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from PySide6.QtCore import QLocale, QObject, QUrl
 
@@ -17,9 +18,10 @@ class Speaker(QObject):
     def __init__(self, settings: Settings, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
-        self._player = None
-        self._audio = None
-        self._tts = None
+        # created lazily; _player becomes False if QtMultimedia is unavailable
+        self._player: Any = None
+        self._audio: Any = None
+        self._tts: Any = None
         self._tts_failed = False
 
     # lazily create heavy multimedia objects
@@ -80,9 +82,9 @@ class Speaker(QObject):
         if info and info.tts_locale:
             wanted = QLocale(info.tts_locale)
             locales = tts.availableLocales()
-            match = next((l for l in locales if l.name() == wanted.name()), None)
+            match = next((loc for loc in locales if loc.name() == wanted.name()), None)
             if match is None:
-                match = next((l for l in locales if l.language() == wanted.language()), None)
+                match = next((loc for loc in locales if loc.language() == wanted.language()), None)
             if match is not None:
                 tts.setLocale(match)
         tts.say(text)

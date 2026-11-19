@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -129,6 +130,7 @@ class ResultCard(QFrame):
         bl.addLayout(tools)
         root.addWidget(self.body)
 
+        self._state: tuple[Any, ...] = ("loading",)
         self.set_loading()
         self._apply_collapsed()
 
@@ -146,8 +148,9 @@ class ResultCard(QFrame):
     def _clear_word_row(self) -> None:
         while self.word_layout.count():
             item = self.word_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
         self.word_row.hide()
 
     def set_palette(self, palette: Palette) -> None:
@@ -215,7 +218,7 @@ class ResultCard(QFrame):
                 lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 btn = _tool("speaker", f"朗读（{ph.label}）", p, 14)
                 speak_text = ph.speak_text or result.word
-                btn.clicked.connect(lambda _=False, t=speak_text, l=ph.lang, u=ph.audio_url: self.speak.emit(t, l, u))
+                btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
                 self.word_layout.addWidget(lbl)
                 self.word_layout.addWidget(btn)
             self.word_layout.addStretch(1)

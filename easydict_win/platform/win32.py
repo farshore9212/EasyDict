@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from ctypes import wintypes as wt  # wintypes is importable on every platform
+from typing import Any
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -94,10 +95,13 @@ class CURSORINFO(ctypes.Structure):
     _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hCursor", HANDLE), ("ptScreenPos", wt.POINT)]
 
 
-user32 = kernel32 = None
-LowLevelMouseProc = None
+# Win32 DLL handles; None on other platforms (callers check IS_WINDOWS first).
+user32: Any = None
+kernel32: Any = None
+LowLevelMouseProc: Any = None
 
-if IS_WINDOWS:  # pragma: no cover - exercised on Windows CI only
+# Spelled out (not IS_WINDOWS) so type checkers skip this block on other platforms.
+if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -151,6 +155,13 @@ if IS_WINDOWS:  # pragma: no cover - exercised on Windows CI only
     _sig(kernel32.GlobalLock, ctypes.c_void_p, HANDLE)
     _sig(kernel32.GlobalUnlock, wt.BOOL, HANDLE)
     _sig(kernel32.GlobalSize, ctypes.c_size_t, HANDLE)
+
+
+def last_error() -> int:
+    """GetLastError() of the last ctypes call made with use_last_error=True."""
+    if sys.platform == "win32":
+        return ctypes.get_last_error()
+    return 0
 
 
 def foreground_window_info() -> tuple[int, tuple[int, int, int, int], int]:

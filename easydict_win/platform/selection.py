@@ -23,7 +23,7 @@ _MODIFIER_KEYS = (win32.VK_LSHIFT, win32.VK_RSHIFT, win32.VK_LCONTROL, win32.VK_
 
 
 # ---------------------------------------------------------------- keyboard ----
-def _key_input(vk: int, up: bool) -> "win32.INPUT":
+def _key_input(vk: int, up: bool) -> win32.INPUT:
     inp = win32.INPUT()
     inp.type = win32.INPUT_KEYBOARD
     inp.ki.wVk = vk

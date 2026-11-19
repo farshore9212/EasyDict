@@ -7,14 +7,22 @@
 
 from __future__ import annotations
 
-from typing import Iterator
+from collections.abc import Iterator
+from typing import Any
 
 import httpx
 
 from ..langdetect import is_word_like
 from ..languages import AUTO, english_name
 from .base import (
-    BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, iter_sse, raise_for_status,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    iter_sse,
+    raise_for_status,
 )
 
 # LLMs may think before the first token; allow a long read timeout.
@@ -115,12 +123,13 @@ class OpenAICompatService(LLMService):
         key = self.option("api_key")
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        body = {
-            "model": self.option("model") or self.default_model,
+        model = str(self.option("model") or self.default_model)
+        body: dict[str, Any] = {
+            "model": model,
             "stream": True,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
-        if self.send_temperature and supports_temperature(body["model"]):
+        if self.send_temperature and supports_temperature(model):
             body["temperature"] = 0.2
         with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=LLM_TIMEOUT) as resp:
             raise_for_status(resp)
@@ -229,7 +238,7 @@ class ClaudeService(LLMService):
         client = ClaudeService._clients.get(key)
         if client is None:
             # anthropic>=1 is built on httpx2, so it gets its own HTTP client.
-            extra = {"transport": self.transport} if self.transport is not None else {}
+            extra: dict[str, Any] = {"transport": self.transport} if self.transport is not None else {}
             http_client = anthropic.DefaultHttpxClient(proxy=self.settings.proxy or None, **extra)
             client = anthropic.Anthropic(api_key=self.option("api_key"), base_url=base_url,
                                          http_client=http_client, max_retries=1)

@@ -9,7 +9,16 @@ from __future__ import annotations
 
 import html
 
-from .base import BaseService, ConfigField, Definition, Phonetic, QueryContext, QueryRequest, QueryResult, raise_for_status
+from .base import (
+    BaseService,
+    ConfigField,
+    Definition,
+    Phonetic,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    raise_for_status,
+)
 
 _MAP = {
     "zh-Hans": "zh-CN", "zh-Hant": "zh-TW", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
@@ -44,7 +53,7 @@ class GoogleService(BaseService):
         if self.option("api_key"):
             return self._query_official(req, ctx)
         host = self.option("host") or "translate.googleapis.com"
-        params = [
+        params: list[tuple[str, str | int | float | bool | None]] = [
             ("client", "gtx"), ("sl", self.lang(req.source)), ("tl", self.lang(req.target)),
             ("hl", "zh-CN"), ("dj", "1"), ("ie", "UTF-8"), ("oe", "UTF-8"),
             ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),

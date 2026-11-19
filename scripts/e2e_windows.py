@@ -190,10 +190,10 @@ def notepad_text_point(dx: int = 60) -> tuple[int, int]:
     for cls in ("Edit", "RichEditD2DPT"):
         child = user32.FindWindowExW(hwnd, None, cls, None)
         if child:
-            l, t, _, _ = window_rect(child)
-            return l + dx, t + 10
-    l, t, _, _ = window_rect(hwnd)
-    return l + dx, t + 70
+            left, top, _, _ = window_rect(child)
+            return left + dx, top + 10
+    left, top, _, _ = window_rect(hwnd)
+    return left + dx, top + 70
 
 
 @scenario("notepad_started")
@@ -315,10 +315,10 @@ def _():
     pump(0.7)
     single_ok = len(gestures) == 2
     # dragging the title bar moves the window -> not a selection
-    l, t, r, _ = window_rect(NOTEPAD["hwnd"])
-    drag(l + (r - l) // 2, t + 12, l + (r - l) // 2 + 120, t + 60)
+    left, top, right, _ = window_rect(NOTEPAD["hwnd"])
+    drag(left + (right - left) // 2, top + 12, left + (right - left) // 2 + 120, top + 60)
     pump(0.5)
-    moved = window_rect(NOTEPAD["hwnd"])[:2] != (l, t)
+    moved = window_rect(NOTEPAD["hwnd"])[:2] != (left, top)
     title_ok = len(gestures) == 2
     w.stop()
     assert not w.running
@@ -436,9 +436,9 @@ def _():
     a = app()
     assert a.window.isVisible()
     # click into Notepad, away from our window
-    l, t, r, b = window_rect(NOTEPAD["hwnd"])
+    left, top, right, bottom = window_rect(NOTEPAD["hwnd"])
     g = a.window.frameGeometry()
-    for px, py in ((l + 40, b - 40), (r - 40, b - 40), (l + 40, t + 90)):
+    for px, py in ((left + 40, bottom - 40), (right - 40, bottom - 40), (left + 40, top + 90)):
         if not g.contains(px, py):
             break
     mouse_move(px, py)
@@ -531,6 +531,7 @@ def _():
 def _():
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QPushButton
+
     from easydict_win.ui.settings_dialog import SettingsDialog
     a = app()
     state = {}

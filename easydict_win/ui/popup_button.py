@@ -24,8 +24,14 @@ class PopupButton(QWidget):
         self.setToolTip("Easydict 查询")
         self.palette_ = palette
         self.hover_mode = True
-        self._hide_timer = QTimer(self, singleShot=True, interval=4500, timeout=self.hide)
-        self._hover_timer = QTimer(self, singleShot=True, interval=150, timeout=self._fire)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(4500)
+        self._hide_timer.timeout.connect(self.hide)
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(150)
+        self._hover_timer.timeout.connect(self._fire)
         self._no_activate_applied = False
 
     def set_palette(self, palette: Palette) -> None:

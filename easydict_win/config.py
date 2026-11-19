@@ -115,7 +115,7 @@ class Settings:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Settings":
+    def from_dict(cls, data: dict[str, Any]) -> Settings:
         s = cls()
         known = {f.name for f in fields(cls)}
         for key, value in data.items():

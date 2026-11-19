@@ -8,9 +8,26 @@ import threading
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QToolButton,
-    QVBoxLayout, QWidget, QKeySequenceEdit,
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QKeySequenceEdit,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QStackedWidget,
+    QTabWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .. import __version__
@@ -106,31 +123,34 @@ class ServiceEditor(QWidget):
     def _make_field(self, f: ConfigField) -> QWidget:
         val = self._value(f)
         if f.kind == "bool":
-            w = QCheckBox(f.label)
-            w.setChecked(bool(val))
-            return w
+            check = QCheckBox(f.label)
+            check.setChecked(bool(val))
+            return check
         if f.kind == "choice":
-            w = QComboBox()
-            w.setEditable(True)
-            w.addItems(list(f.choices))
-            w.setCurrentText(str(val or ""))
-            return w
-        w = QLineEdit(str(val or ""))
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.addItems(list(f.choices))
+            combo.setCurrentText(str(val or ""))
+            return combo
+        line = QLineEdit(str(val or ""))
         if f.placeholder:
-            w.setPlaceholderText(f.placeholder)
+            line.setPlaceholderText(f.placeholder)
         if f.kind == "secret":
-            w.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
-        return w
+            line.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        return line
 
     def apply(self) -> None:
         for f in self.cls.config_fields:
             w = self.widgets[f.key]
+            value: bool | str
             if isinstance(w, QCheckBox):
                 value = w.isChecked()
             elif isinstance(w, QComboBox):
                 value = w.currentText().strip()
-            else:
+            elif isinstance(w, QLineEdit):
                 value = w.text().strip()
+            else:  # pragma: no cover - _make_field only creates the three kinds
+                continue
             self.settings.set_service_option(self.cls.id, f.key, value)
 
     def run_test(self) -> None:
@@ -221,6 +241,7 @@ class SettingsDialog(QDialog):
             ("window_follows_cursor", "划词 / 截图翻译时窗口显示在鼠标附近"),
             ("hide_on_deactivate", "窗口失去焦点时自动隐藏（固定时除外）"),
             ("clear_input_on_show", "输入翻译时清空上次的输入"),
+            ("skip_collapsed_services", "折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）"),
             ("auto_query_ocr", "截图识别后自动翻译"),
             ("auto_copy_ocr_text", "截图翻译时自动复制识别出的文字"),
             ("auto_copy_first_result", "自动复制第一个翻译结果"),

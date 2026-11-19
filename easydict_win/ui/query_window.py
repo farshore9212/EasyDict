@@ -8,7 +8,16 @@ import time
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QTextOption
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QSizeGrip, QToolButton, QVBoxLayout,
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QScrollArea,
+    QSizeGrip,
+    QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -286,9 +295,7 @@ class QueryWindow(QWidget):
         super().changeEvent(e)
 
     def _check_deactivated(self) -> None:
-        app = QGuiApplication.instance()
-        active = app.activeWindow() if hasattr(app, "activeWindow") else None
-        if not self.isActiveWindow() and active is None:
+        if not self.isActiveWindow() and QApplication.activeWindow() is None:
             self.maybe_auto_hide()
 
     def hideEvent(self, e) -> None:  # noqa: N802

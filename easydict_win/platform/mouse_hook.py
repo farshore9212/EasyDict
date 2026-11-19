@@ -97,9 +97,10 @@ class MouseSelectionWatcher(QObject):
         ready.wait(3)
 
     def stop(self) -> None:
-        if self.running and self._thread_id:
+        thread = self._thread
+        if thread is not None and thread.is_alive() and self._thread_id:
             win32.user32.PostThreadMessageW(self._thread_id, win32.WM_QUIT, 0, 0)
-            self._thread.join(2)
+            thread.join(2)
         self._thread = None
         self._thread_id = 0
 
@@ -147,7 +148,7 @@ class MouseSelectionWatcher(QObject):
         hook = user32.SetWindowsHookExW(win32.WH_MOUSE_LL, proc, win32.kernel32.GetModuleHandleW(None), 0)
         ready.set()
         if not hook:
-            log.error("SetWindowsHookEx failed: %s", ctypes.get_last_error())
+            log.error("SetWindowsHookEx failed: %s", win32.last_error())
             return
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
