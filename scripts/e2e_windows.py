@@ -567,6 +567,115 @@ def _():
     return info
 
 
+@scenario("app_in_app_shortcuts_real_keys")
+def _():
+    a = app()
+    a.input_translate()
+    wait_until(lambda: foreground() == int(a.window.winId()), 3)
+    a.window.query("hello")
+    pump(0.2)
+    keys("ctrl", "t")                                   # swap languages
+    swapped = wait_until(lambda: (a.window.source, a.window.target) == ("zh-Hans", "en"), 2)
+    keys("ctrl", "k")                                   # clear input
+    cleared = wait_until(lambda: a.window.input.toPlainText() == "", 2)
+    keys("ctrl", "p")                                   # pin
+    pinned = wait_until(lambda: a.window.pinned, 2)
+    keys("ctrl", "p")
+    a.window.source_combo.setCurrentIndex(0)
+    a.window.target_combo.setCurrentIndex(0)
+    keys("ctrl", "w")                                   # hide
+    hidden = wait_until(lambda: not a.window.isVisible(), 2)
+    info = {"swap": swapped, "clear": cleared, "pin": pinned, "hide": hidden}
+    assert all(info.values()), info
+    return info
+
+
+def click_widget(widget) -> None:
+    c = widget.mapToGlobal(widget.rect().center())
+    mouse_move(c.x(), c.y())
+    pump(0.05)
+    mouse_button(True)
+    mouse_button(False)
+    pump(0.1)
+
+
+@scenario("app_retry_single_service_and_expand_collapsed")
+def _():
+    a = app()
+    s = store.settings
+    s.enabled_services = ["deepl", "baidu"]             # unconfigured: fail fast, no network
+    s.collapsed_services = ["baidu"]
+    runs = []
+    real_run = a.controller.run_service
+    a.controller.run_service = lambda sid, force=False: runs.append((sid, force)) or real_run(sid, force)
+    try:
+        a.input_translate()
+        a.window.query("hello")
+        cards = a.window.cards
+        failed = wait_until(lambda: cards["deepl"].status.text() == "失败", 4)
+        pending = cards["baidu"].is_pending()
+        assert failed and pending and runs == [("deepl", False)], (runs, pending)
+        click_widget(cards["deepl"].retry_btn)          # real mouse click on 重试
+        retried = wait_until(lambda: ("deepl", True) in runs, 2)
+        click_widget(cards["baidu"].header)             # expand the collapsed card
+        expanded = wait_until(lambda: ("baidu", False) in runs and not cards["baidu"].is_pending(), 2)
+        info = {"runs": runs, "retried_only_deepl": retried and runs.count(("deepl", True)) == 1,
+                "collapsed_queried_on_expand": expanded}
+        assert retried and expanded, info
+        return info
+    finally:
+        a.controller.run_service = real_run
+        s.enabled_services, s.collapsed_services = [], []
+        a.window.hide()
+
+
+@scenario("app_auto_height_and_native_frame")
+def _():
+    from easydict_win.services import QueryResult as QR
+    a = app()
+    w = a.window
+    store.settings.enabled_services = []
+    a.input_translate()
+    pump(0.3)
+    empty_h = w.height()
+    req = a.controller.make_request("hello")
+    a.controller.current_id, a.controller.current_request = 999, req
+    w._on_started(999, req, ["google", "deepl", "baidu"], [])
+    for sid in ("google", "deepl", "baidu"):
+        w._on_finished(999, sid, QR(sid, translation="结果 " * 60))
+    pump(0.4)
+    full_h = w.height()
+    pref = win32.corner_preference(int(w.winId()))
+    info = {"empty_height": empty_h, "with_results": full_h, "cap": w.height_limit(),
+            "native_frame": w.native_frame, "dwm_corner_preference": pref}
+    w.hide()
+    assert full_h > empty_h and full_h <= w.height_limit(), info
+    if w.native_frame:
+        assert pref == win32.DWMWCP_ROUND, info
+    return info
+
+
+@scenario("ocr_chinese")
+def _():
+    from easydict_win.app import image_to_png
+    from easydict_win.platform import ocr
+    langs = ocr.windows_ocr_languages()
+    if not any(t.lower().startswith("zh") for t in langs):
+        return {"skipped": "no Chinese OCR language pack on this machine", "languages": langs}
+    lbl = QLabel("你好世界 Easydict")
+    f = QFont("Microsoft YaHei")
+    f.setPixelSize(44)
+    lbl.setFont(f)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    png = image_to_png(lbl.grab().toImage())
+    text = ocr.recognize(png, "windows", lang="zh-Hans")
+    info = {"languages": langs, "result": text}
+    assert "你好世界" in text.replace(" ", ""), info
+    assert "你好世界" in text, info                       # spaces between CJK chars removed
+    return info
+
+
 @scenario("app_quit")
 def _():
     a = app()

@@ -69,3 +69,20 @@ def test_query_settings_change_detection():
     old = {"first_language": "zh-Hans", "theme": "light"}
     assert not EasydictApp._query_settings_changed(old, {**old, "theme": "dark"})
     assert EasydictApp._query_settings_changed(old, {**old, "first_language": "ja"})
+
+
+def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
+    from PySide6.QtGui import QImage
+
+    from easydict_win import app as app_module
+    seen = []
+    monkeypatch.setattr(app_module.ocr, "recognize",
+                        lambda png, engine="auto", lang=None: seen.append((engine, lang)) or "文字")
+    monkeypatch.setattr(app_module.ScreenshotSession, "start", lambda self: None)  # no real overlay
+    app.store.settings.first_language = "ja"
+    app.snip_translate(silent=True)
+    img = QImage(200, 60, QImage.Format.Format_RGB32)
+    img.fill(0xFFFFFF)
+    app._snip.finished.emit(img)
+    qtbot.waitUntil(lambda: bool(seen), timeout=3000)
+    assert seen == [("auto", "ja")]
