@@ -698,6 +698,122 @@ def _():
     return info
 
 
+def click_outside_window(a) -> None:
+    """Click inside Notepad at a point not covered by our query window."""
+    left, top, right, bottom = window_rect(NOTEPAD["hwnd"])
+    g = a.window.frameGeometry()
+    for px, py in ((left + 40, bottom - 40), (right - 40, bottom - 40), (left + 40, top + 90)):
+        if not g.contains(px, py):
+            break
+    mouse_move(px, py)
+    mouse_button(True)
+    mouse_button(False)
+
+
+@scenario("app_pinned_window_survives_outside_click")
+def _():
+    a = app()
+    a.input_translate()
+    wait_until(lambda: a.window.isVisible(), 2)
+    a.window.set_pinned(True)
+    click_outside_window(a)
+    pump(0.6)
+    still_visible = a.window.isVisible()
+    a.window.set_pinned(False)
+    click_outside_window(a)
+    hidden = wait_until(lambda: not a.window.isVisible(), 2)
+    info = {"pinned_stays": still_visible, "unpinned_hides": hidden}
+    assert still_visible and hidden, info
+    return info
+
+
+@scenario("app_title_bar_drag_moves_window")
+def _():
+    a = app()
+    a.input_translate()
+    wait_until(lambda: a.window.isVisible(), 2)
+    pump(0.3)
+    before = a.window.pos()
+    title = a.window.title_bar
+    start = title.mapToGlobal(title.rect().center())
+    drag(start.x() - 60, start.y(), start.x() - 60 + 120, start.y() + 80, steps=12)
+    pump(0.4)
+    after = a.window.pos()
+    a.window.hide()
+    info = {"before": (before.x(), before.y()), "after": (after.x(), after.y())}
+    assert after.x() - before.x() > 60 and after.y() - before.y() > 40, info
+    return info
+
+
+@scenario("app_popup_click_mode")
+def _():
+    a = app()
+    store.settings.mouse_select_translate = True
+    store.settings.popup_query_on_hover = False
+    a.apply_settings()
+    try:
+        focus_notepad()
+        keys("ctrl", "home")
+        x, y = notepad_text_point()
+        drag(x - 50, y, x + 200, y)
+        shown = wait_until(lambda: a.popup.isVisible(), 2)
+        c = a.popup.geometry().center()
+        mouse_move(c.x(), c.y())
+        mouse_move(c.x() + 1, c.y())
+        pump(0.6)                                       # hover alone must not query
+        hover_triggered = a.window.isVisible()
+        mouse_button(True)
+        mouse_button(False)
+        clicked = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() != "", 5)
+        info = {"popup_shown": shown, "hover_triggered": hover_triggered, "click_queried": clicked}
+        assert shown and not hover_triggered and clicked, info
+        return info
+    finally:
+        store.settings.popup_query_on_hover = True
+        store.settings.mouse_select_translate = False
+        a.apply_settings()
+        a.window.hide()
+
+
+@scenario("app_settings_cancel_restores_hotkeys")
+def _():
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    a = app()
+    state = {}
+
+    def press_cancel():
+        dlg = next((w for w in qapp.topLevelWidgets() if isinstance(w, SettingsDialog) and w.isVisible()), None)
+        state["found"] = dlg is not None
+        state["hotkeys_suspended"] = a.hotkeys._thread is None   # released while the dialog records keys
+        if dlg is not None:
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "取消").click()
+
+    QTimer.singleShot(800, press_cancel)
+    a.open_settings()
+    selection.set_clipboard_text("after cancel")
+    keys("ctrl", "alt", "shift", "f7")                    # clipboard-translate hotkey from the earlier scenario
+    ok = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == "after cancel", 4)
+    a.window.hide()
+    info = {**state, "hotkey_works_after_cancel": ok}
+    assert state.get("found") and state.get("hotkeys_suspended") and ok, info
+    return info
+
+
+@scenario("app_clipboard_translate_empty_clipboard")
+def _():
+    a = app()
+    selection.restore_clipboard([])                       # empty clipboard
+    a.clipboard_translate()
+    ok = wait_until(lambda: a.window.isVisible() and a.window.input.hasFocus(), 3)
+    info = {"falls_back_to_input_translate": ok, "input": a.window.input.toPlainText()}
+    a.window.hide()
+    assert ok, info
+    return info
+
+
 @scenario("app_quit")
 def _():
     a = app()
