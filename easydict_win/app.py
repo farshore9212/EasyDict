@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
 import sys
 import threading
@@ -33,7 +34,18 @@ from .ui.tts import Speaker
 
 log = logging.getLogger("easydict")
 
-SERVER_NAME = "EasydictWin-SingleInstance"
+def _server_name() -> str:
+    """Named pipes are machine-wide on Windows: include the user so that two users
+    logged in at once (fast user switching, RDP) each talk to their own instance."""
+    try:
+        user = getpass.getuser()
+    except Exception:  # pragma: no cover - no user name available
+        user = "user"
+    safe = "".join(c if c.isalnum() else "_" for c in user)[:40]
+    return f"EasydictWin-SingleInstance-{safe}"
+
+
+SERVER_NAME = _server_name()
 PRELOAD_DELAY_MS = 1500
 
 
@@ -161,8 +173,14 @@ class EasydictApp(QObject):
             old.deleteLater()
 
     def _on_tray_activated(self, reason) -> None:
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+        # Windows sends Trigger for the first click and DoubleClick for the second: only the
+        # first toggles, and showing grants a grace period so the second click doesn't hide.
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            was_visible = self.window.isVisible()
             self.toggle_window()
+            if not was_visible and self.window.isVisible():
+                interval = QApplication.doubleClickInterval() / 1000
+                self.window.no_auto_hide_until = time.monotonic() + interval + 0.3
 
     def _toggle_mouse_select(self, on: bool) -> None:
         self.store.settings.mouse_select_translate = on
@@ -330,9 +348,10 @@ class EasydictApp(QObject):
             png = image_to_png(img)
             s = self.store.settings
             ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
-            # Prefer the user's first language (a Chinese recognizer also reads Latin text);
-            # falls back to the Windows profile language when that pack is not installed.
-            self.run_bg(lambda: ocr.recognize(png, s.ocr_engine, lang=s.first_language),
+            # The user's languages pick the recognizer (a CJK one wins: it also reads Latin);
+            # falls back to the Windows profile language when none of them is installed.
+            langs = [s.first_language, s.second_language]
+            self.run_bg(lambda: ocr.recognize(png, s.ocr_engine, langs=langs),
                         lambda r: self._ocr_done(r, silent))
 
         def cancelled() -> None:
@@ -383,7 +402,8 @@ class EasydictApp(QObject):
             self.popup.hide()
         w = self.window
         # Clicks on our own windows (combo-box lists, menus, dialogs) are not "outside".
-        ours = QApplication.widgetAt(pos) is not None or QApplication.activePopupWidget() is not None
+        ours = (QApplication.widgetAt(pos) is not None or QApplication.activePopupWidget() is not None
+                or self.tray.geometry().contains(pos))  # tray clicks are handled by _on_tray_activated
         if (w.isVisible() and not ours and not w.frameGeometry().contains(pos) and not self._settings_open
                 and self._snip is None and not self._capturing):
             w.maybe_auto_hide()
@@ -392,6 +412,7 @@ class EasydictApp(QObject):
 
     # ----------------------------------------------------------- lifecycle
     def handle_message(self, message: str) -> None:
+        log.info("message from another instance: %s", message.split(":", 1)[0])
         if message.startswith("query:"):
             text = message[6:]
             self.window.show_at(None)
@@ -506,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
 
     QLocalServer.removeServer(SERVER_NAME)
     server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)  # only this user may connect
     if not server.listen(SERVER_NAME):
         log.warning("single-instance server failed: %s", server.errorString())
 

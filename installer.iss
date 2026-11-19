@@ -18,6 +18,7 @@ UninstallDisplayIcon={app}\Easydict.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 
@@ -39,7 +40,8 @@ Name: "{userdesktop}\Easydict"; Filename: "{app}\Easydict.exe"; Tasks: desktopic
 Filename: "{app}\Easydict.exe"; Description: "启动 Easydict"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM Easydict.exe /F"; Flags: runhidden; RunOnceId: "KillEasydict"
+; stop only the installed copy (a running portable Easydict elsewhere is left alone)
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopEasydict"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Easydict"; Flags: uninsdeletevalue dontcreatekey

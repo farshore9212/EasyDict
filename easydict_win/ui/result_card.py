@@ -24,6 +24,13 @@ def _tool(name: str, tip: str, p: Palette, size: int = 16) -> QToolButton:
     return b
 
 
+def _open_web_link(url: str) -> None:
+    """Links in (Markdown) results: only http(s) is opened, never file:/custom schemes."""
+    qurl = QUrl(url)
+    if qurl.scheme() in ("http", "https"):
+        QDesktopServices.openUrl(qurl)
+
+
 class _Header(QFrame):
     clicked = Signal()
 
@@ -156,6 +163,7 @@ class ResultCard(QFrame):
         self.content.setTextFormat(Qt.TextFormat.RichText)
         self.content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                              | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.content.linkActivated.connect(_open_web_link)
         bl.addWidget(self.content)
 
         tools = QHBoxLayout()

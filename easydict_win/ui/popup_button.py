@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QWidget
 from .theme import Palette, icon
 
 SIZE = 30
+POPUP_TIMEOUT_MS = 4500
 
 
 class PopupButton(QWidget):
@@ -53,7 +54,7 @@ class PopupButton(QWidget):
             from ..platform.win32 import make_no_activate
             make_no_activate(int(self.winId()))
             self._no_activate_applied = True
-        self._hide_timer.start()
+        self._hide_timer.start(POPUP_TIMEOUT_MS)  # explicit: start(ms) elsewhere changes the interval
 
     def contains_global(self, pos: QPoint) -> bool:
         return self.isVisible() and self.frameGeometry().contains(pos)

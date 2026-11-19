@@ -87,6 +87,11 @@ class InputEdit(QPlainTextEdit):
             return
         super().keyPressEvent(e)
 
+    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()  # line height changed (stylesheet font, Ctrl+= / Ctrl+-)
+
     def _fit(self, *_):
         line = self.fontMetrics().lineSpacing()
         doc_lines = max(1, int(self.document().size().height()))
@@ -143,6 +148,7 @@ class QueryWindow(QWidget):
         self.pinned = False
         self.suppress_auto_hide = False
         self.deactivated_at = 0.0
+        self.no_auto_hide_until = 0.0  # e.g. the 2nd click of a tray double-click
         self._last_request: QueryRequest | None = None
         self._copied_for: int = 0
         self._played_for: int = 0
@@ -341,8 +347,10 @@ class QueryWindow(QWidget):
     def _clamp(self, pos: QPoint) -> QPoint:
         screen = QGuiApplication.screenAt(pos) or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         area: QRect = screen.availableGeometry()
-        x = min(max(pos.x(), area.left()), area.right() - self.width())
-        y = min(max(pos.y(), area.top()), area.bottom() - self.height())
+        # max() last: if the window is larger than the work area, keep its top-left (and
+        # so the title bar, the only drag handle) on screen
+        x = max(min(pos.x(), area.right() - self.width()), area.left())
+        y = max(min(pos.y(), area.bottom() - self.height()), area.top())
         return QPoint(x, y)
 
     def focus_input(self, select_all: bool = True) -> None:
@@ -357,7 +365,8 @@ class QueryWindow(QWidget):
 
     def maybe_auto_hide(self) -> None:
         s = self.store.settings
-        if self.isVisible() and not self.pinned and s.hide_on_deactivate and not self.suppress_auto_hide:
+        if (self.isVisible() and not self.pinned and s.hide_on_deactivate and not self.suppress_auto_hide
+                and time.monotonic() >= self.no_auto_hide_until):
             self.hide()
 
     def changeEvent(self, e: QEvent) -> None:  # noqa: N802
@@ -422,8 +431,11 @@ class QueryWindow(QWidget):
             self._auto_resizing = False
 
     def resizeEvent(self, e) -> None:  # noqa: N802
-        if self.isVisible() and not self._auto_resizing and not self._fit_pending:
-            self._height_cap = self.height()  # dragged by the user
+        # Only a user drag that changes the *height* sets the cap: widening a window that
+        # auto-height has shrunk must not turn the shrunk height into the new maximum.
+        if (self.isVisible() and not self._auto_resizing and not self._fit_pending
+                and e.oldSize().isValid() and e.size().height() != e.oldSize().height()):
+            self._height_cap = self.height()
         super().resizeEvent(e)
 
     def hideEvent(self, e) -> None:  # noqa: N802

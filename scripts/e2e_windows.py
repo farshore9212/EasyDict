@@ -463,7 +463,7 @@ def _():
     fg_ok = wait_until(lambda: foreground() == int(a.window.winId()), 2)
     clip = selection.get_clipboard_text()
     info = {"shown": shown, "input": a.window.input.toPlainText(), "window_foreground": fg_ok, "clipboard": clip}
-    assert shown and clip == "BEFORE", info
+    assert shown and fg_ok and clip == "BEFORE", info
     return info
 
 
@@ -766,15 +766,16 @@ def _():
     a = app()
     a.input_translate()
     wait_until(lambda: a.window.isVisible(), 2)
-    a.window.set_pinned(True)
+    click_widget(a.window.pin_btn)                     # pin with the real mouse
+    pinned = a.window.pinned
     click_outside_window(a)
     pump(0.6)
     still_visible = a.window.isVisible()
-    a.window.set_pinned(False)
+    click_widget(a.window.pin_btn)                     # unpin (clicking also activates the window)
     click_outside_window(a)
     hidden = wait_until(lambda: not a.window.isVisible(), 2)
-    info = {"pinned_stays": still_visible, "unpinned_hides": hidden}
-    assert still_visible and hidden, info
+    info = {"pinned": pinned, "pinned_stays": still_visible, "unpinned_hides": hidden}
+    assert pinned and still_visible and hidden, info
     return info
 
 
@@ -896,7 +897,8 @@ def _():
         time.sleep(1)
         assert first.poll() is None, "first instance died after message"
         log = (Path(env["EASYDICT_CONFIG_DIR"]) / "logs" / "easydict.log").read_text(encoding="utf-8")
-        assert "another instance is running" in log
+        assert "another instance is running" in log                    # the sender handed it over
+        assert "message from another instance: query" in log           # and the first instance got it
         return {"second_exit": second.returncode}
     finally:
         first.kill()

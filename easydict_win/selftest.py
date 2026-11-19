@@ -21,6 +21,10 @@ from . import __version__
 
 CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey",
             "clipboard"}
+# On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
+# would otherwise pass silently ("no engine" / empty engine list).
+if sys.platform == "win32":
+    CRITICAL |= {"ocr", "mouse_hook", "send_input", "tts"}
 
 
 def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
@@ -240,6 +244,8 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         info: dict[str, Any] = {"windows": ocr.windows_ocr_available(), "rapidocr": ocr.rapidocr_available()}
         if sys.platform == "win32" and info["windows"]:
             info["languages"] = ocr.windows_ocr_languages()
+        if sys.platform == "win32" and not info["windows"]:
+            raise AssertionError(f"Windows OCR unavailable (winrt missing?): {info}")
         if not (info["windows"] or info["rapidocr"]):
             return info | {"result": "no engine"}
         text = ocr.recognize(_render_text_png("Hello Easydict 2026"))
@@ -251,7 +257,10 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
 
     def tts():
         from PySide6.QtTextToSpeech import QTextToSpeech
-        return {"engines": QTextToSpeech.availableEngines()}
+        engines = QTextToSpeech.availableEngines()
+        if sys.platform == "win32":
+            assert {"sapi", "winrt"} & set(engines), f"no Windows speech engine plugin: {engines}"
+        return {"engines": engines}
 
     _check(results, "tts", tts)
 

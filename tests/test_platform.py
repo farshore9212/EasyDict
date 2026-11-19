@@ -73,3 +73,15 @@ def test_autostart_command_from_source_checkout(tmp_path):
     runner = cmd.split('" "')[1].split('"')[0]
     out = subprocess.run([sys.executable, runner, "--help"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "--background" in out.stdout
+
+
+def test_choose_ocr_language():
+    from easydict_win.platform.ocr import choose_ocr_language as choose
+    installed = ["en-US", "zh-Hans-CN", "ja"]
+    assert choose(["zh-Hans", "en"], installed) == "zh-Hans-CN"
+    # first language English, second Chinese: the Chinese recognizer also reads English
+    assert choose(["en", "zh-Hans"], installed) == "zh-Hans-CN"
+    assert choose(["en", "fr"], installed) == "en-US"
+    assert choose(["fr", "de"], installed) is None              # -> Windows profile language
+    assert choose(["zh-Hant", "en"], ["en-US", "zh-TW"]) == "zh-TW"
+    assert choose(["zh-Hans", "en"], ["en-US", "zh-TW"]) == "en-US"   # no simplified pack installed

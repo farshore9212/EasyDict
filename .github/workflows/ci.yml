@@ -121,6 +121,23 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$version" installer.iss
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Installer round trip (silent install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Easydict"
+          if (!(Test-Path "$app\Easydict.exe")) { throw "not installed to $app" }
+          Start-Process "$app\Easydict.exe" -ArgumentList '--background'
+          Start-Sleep -Seconds 6
+          if (!(Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" })) { throw "installed app is not running" }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          # the uninstaller re-launches itself from %TEMP%: wait for it to finish
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app\Easydict.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }) { throw "app still running after uninstall" }
+          if (Test-Path "$app\Easydict.exe") { throw "files left after uninstall" }
+          "installer round trip OK"
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

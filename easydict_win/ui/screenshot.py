@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 class _Overlay(QWidget):
     selected = Signal(QImage)
     cancelled = Signal()
+    closed = Signal()
 
     def __init__(self, screen: QScreen, shot: QPixmap, accent: str) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -88,6 +89,10 @@ class _Overlay(QWidget):
         if e.key() == Qt.Key.Key_Escape:
             self.cancelled.emit()
 
+    def closeEvent(self, e):  # noqa: N802
+        self.closed.emit()  # Alt+F4 or the system closing it: the session must still end
+        super().closeEvent(e)
+
 
 class ScreenshotSession(QObject):
     """Usage: ``session.finished.connect(...)``; ``session.start()``."""
@@ -107,6 +112,7 @@ class ScreenshotSession(QObject):
             ov = _Overlay(screen, shot, self.accent)
             ov.selected.connect(self._done)
             ov.cancelled.connect(self._cancel)
+            ov.closed.connect(self._cancel)
             self.overlays.append(ov)
             ov.show()
             if screen is cursor_screen:
@@ -118,15 +124,18 @@ class ScreenshotSession(QObject):
                 except Exception:
                     pass
 
-    def _close_all(self) -> None:
-        for ov in self.overlays:
+    def _close_all(self) -> bool:
+        """Close every overlay once; False if the session had already ended."""
+        overlays, self.overlays = self.overlays, []
+        for ov in overlays:
+            ov.closed.disconnect(self._cancel)
             ov.close()
-        self.overlays = []
+        return bool(overlays)
 
     def _done(self, img: QImage) -> None:
-        self._close_all()
-        self.finished.emit(img)
+        if self._close_all():
+            self.finished.emit(img)
 
     def _cancel(self) -> None:
-        self._close_all()
-        self.cancelled.emit()
+        if self._close_all():
+            self.cancelled.emit()

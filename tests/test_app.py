@@ -77,7 +77,7 @@ def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     from easydict_win import app as app_module
     seen = []
     monkeypatch.setattr(app_module.ocr, "recognize",
-                        lambda png, engine="auto", lang=None: seen.append((engine, lang)) or "文字")
+                        lambda png, engine="auto", lang=None, langs=None: seen.append((engine, langs)) or "文字")
     monkeypatch.setattr(app_module.ScreenshotSession, "start", lambda self: None)  # no real overlay
     app.store.settings.first_language = "ja"
     app.snip_translate(silent=True)
@@ -85,7 +85,7 @@ def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     img.fill(0xFFFFFF)
     app._snip.finished.emit(img)
     qtbot.waitUntil(lambda: bool(seen), timeout=3000)
-    assert seen == [("auto", "ja")]
+    assert seen == [("auto", ["ja", "en"])]
 
 
 def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatch):
@@ -111,3 +111,31 @@ def test_background_message_does_not_show_window(app):
     assert not app.window.isVisible()
     app.handle_message("show")
     assert app.window.isVisible()
+
+
+def test_snip_session_closed_externally_resets_app(app, qapp, monkeypatch):
+    app.snip_translate(False)
+    from PySide6.QtCore import QTimer  # noqa: F401
+    qapp.processEvents()
+    import time
+    end = time.monotonic() + 2
+    while app._snip is not None and not app._snip.overlays and time.monotonic() < end:
+        qapp.processEvents()
+    app._snip.overlays[0].close()                   # Alt+F4 instead of Esc
+    qapp.processEvents()
+    assert app._snip is None and not app.window.suppress_auto_hide
+
+
+def test_tray_double_click_leaves_window_open(app, qapp):
+    from PySide6.QtWidgets import QSystemTrayIcon
+    R = QSystemTrayIcon.ActivationReason
+    app._on_tray_activated(R.Trigger)              # 1st click: show
+    assert app.window.isVisible()
+    app.on_mouse_pressed(0, 0)                      # 2nd press lands outside the window
+    app.window.maybe_auto_hide()                    # ...and deactivates it
+    app._on_tray_activated(R.DoubleClick)           # 2nd click
+    assert app.window.isVisible()
+    app.window.no_auto_hide_until = 0
+    app.window.deactivated_at = __import__("time").monotonic()
+    app._on_tray_activated(R.Trigger)               # a later single click hides it again
+    assert not app.window.isVisible()

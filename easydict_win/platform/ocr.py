@@ -33,10 +33,6 @@ def normalize_ocr_text(lines: list[str]) -> str:
 
 
 # ------------------------------------------------------------------ Windows ---
-_WIN_TAGS = {
-    "zh-Hans": "zh-Hans-CN", "zh-Hant": "zh-Hant-TW", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR",
-    "fr": "fr-FR", "de": "de-DE", "es": "es-ES", "it": "it-IT", "pt": "pt-PT", "ru": "ru-RU",
-}
 
 
 def preload(engine: str = "auto") -> None:
@@ -44,6 +40,10 @@ def preload(engine: str = "auto") -> None:
     a worker thread: first imports on worker threads raced with the GC under PySide."""
     if engine in ("auto", "windows") and windows_ocr_available():
         try:
+            # foundation(.collections) are loaded lazily by the projection while awaiting
+            # results; the Windows e2e import audit caught them on the OCR worker thread
+            import winrt.windows.foundation  # noqa: F401
+            import winrt.windows.foundation.collections  # noqa: F401
             import winrt.windows.globalization  # noqa: F401
             import winrt.windows.graphics.imaging  # noqa: F401
             import winrt.windows.media.ocr  # noqa: F401
@@ -64,7 +64,30 @@ def windows_ocr_available() -> bool:
         return False
 
 
-async def _windows_recognize(png: bytes, lang: str | None) -> str:  # pragma: no cover - Windows only
+# Recognizers for these scripts also read Latin text; Latin recognizers cannot read them.
+_CJK_LANGS = ("zh-Hans", "zh-Hant", "ja", "ko")
+_TAG_PREFIXES: dict[str, tuple[str, ...]] = {
+    "zh-Hans": ("zh-hans", "zh-cn", "zh-sg"), "zh-Hant": ("zh-hant", "zh-tw", "zh-hk", "zh-mo"),
+}
+
+
+def choose_ocr_language(preferred: list[str], installed: list[str]) -> str | None:
+    """Pick an installed recognizer tag for the user's languages (internal codes, most
+    preferred first). A CJK recognizer wins because it also reads Latin text, so with
+    first language English and second Chinese, Chinese screenshots still work. None =
+    use the Windows profile language."""
+    def match(code: str) -> str | None:
+        prefixes = _TAG_PREFIXES.get(code, (code.lower(),))
+        return next((t for t in installed if t.lower().startswith(prefixes)), None)
+
+    for code in [c for c in preferred if c in _CJK_LANGS] + [c for c in preferred if c not in _CJK_LANGS]:
+        tag = match(code)
+        if tag:
+            return tag
+    return None
+
+
+async def _windows_recognize(png: bytes, langs: list[str]) -> str:  # pragma: no cover - Windows only
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapDecoder
     from winrt.windows.media.ocr import OcrEngine
@@ -80,11 +103,10 @@ async def _windows_recognize(png: bytes, lang: str | None) -> str:  # pragma: no
     bitmap = await decoder.get_software_bitmap_async()
 
     engine = None
-    tag = _WIN_TAGS.get(lang or "")
+    installed = [lang.language_tag for lang in OcrEngine.available_recognizer_languages]
+    tag = choose_ocr_language(langs, installed)
     if tag:
-        language = Language(tag)
-        if OcrEngine.is_language_supported(language):
-            engine = OcrEngine.try_create_from_language(language)
+        engine = OcrEngine.try_create_from_language(Language(tag))
     if engine is None:
         engine = OcrEngine.try_create_from_user_profile_languages()
     if engine is None:
@@ -93,8 +115,8 @@ async def _windows_recognize(png: bytes, lang: str | None) -> str:  # pragma: no
     return normalize_ocr_text([line.text for line in result.lines])
 
 
-def windows_ocr(png: bytes, lang: str | None = None) -> str:  # pragma: no cover - Windows only
-    return asyncio.run(_windows_recognize(png, lang))
+def windows_ocr(png: bytes, langs: list[str]) -> str:  # pragma: no cover - Windows only
+    return asyncio.run(_windows_recognize(png, langs))
 
 
 def windows_ocr_languages() -> list[str]:  # pragma: no cover - Windows only
@@ -141,11 +163,16 @@ def rapid_ocr(png: bytes) -> str:
 
 
 # --------------------------------------------------------------------- API ----
-def recognize(png: bytes, engine: str = "auto", lang: str | None = None) -> str:
-    """Recognise text in a PNG image. Blocking; run in a worker thread."""
+def recognize(png: bytes, engine: str = "auto", lang: str | None = None,
+              langs: list[str] | None = None) -> str:
+    """Recognise text in a PNG image. Blocking; run in a worker thread.
+
+    ``langs``: the user's languages, most preferred first (see choose_ocr_language);
+    ``lang`` is shorthand for a single one."""
+    preferred = list(langs or ([lang] if lang else []))
     if engine in ("auto", "windows") and windows_ocr_available():
         try:
-            return windows_ocr(png, lang)
+            return windows_ocr(png, preferred)
         except OCRError:
             if engine == "windows" or not rapidocr_available():
                 raise

@@ -340,3 +340,79 @@ def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: editor.test_btn.isEnabled(), timeout=3000)
     assert seen == ["127.0.0.1:7890"] and editor.test_result.text().startswith("✔")
     assert store.settings.proxy == ""                       # the real settings are untouched
+
+
+# ---- regressions from the UI review ------------------------------------------
+def test_width_only_resize_keeps_height_cap(store, qtbot, qapp):
+    store.settings.enabled_services = []
+    store.settings.window_height = 560
+    w, ctrl = make_window(store, qtbot)
+    w.show_at(None)
+    _settle(qtbot, qapp)
+    assert w.height() < 560                         # shrunk to the (empty) content
+    w.resize(w.width() + 80, w.height())            # user widens it with the size grip
+    _settle(qtbot, qapp)
+    assert w._height_cap == 560
+    w.hide()
+    assert store.settings.window_height == 560
+    ctrl.shutdown()
+
+
+def test_clamp_keeps_title_bar_on_screen(store, qtbot, qapp):
+    from PySide6.QtCore import QPoint
+    store.settings.window_auto_height = False
+    w, ctrl = make_window(store, qtbot)
+    area = (w.screen() or qapp.primaryScreen()).availableGeometry()
+    w.resize(w.width(), area.height() + 300)        # taller than the work area
+    p = w._clamp(QPoint(area.left() + 10, area.top() + 50))
+    assert p.y() == area.top()
+    ctrl.shutdown()
+
+
+def test_input_height_follows_font(store, qtbot, qapp):
+    from PySide6.QtGui import QFont
+    w, ctrl = make_window(store, qtbot)
+    before = w.input.height()
+    f = QFont(w.input.font())
+    f.setPixelSize(30)
+    w.input.setFont(f)                              # like Ctrl+= / a stylesheet font change
+    qapp.processEvents()
+    assert w.input.height() > before + 10
+    ctrl.shutdown()
+
+
+def test_markdown_links_open_only_web_urls(qtbot, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    from easydict_win.ui.result_card import ResultCard
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(card)
+    card.content.linkActivated.emit("https://example.com/a")
+    card.content.linkActivated.emit("file:///C:/Windows/system32/calc.exe")
+    assert opened == ["https://example.com/a"]
+
+
+def test_popup_timeout_not_shortened_by_leave(qtbot):
+    from easydict_win.ui.popup_button import POPUP_TIMEOUT_MS, PopupButton
+    p = PopupButton(LIGHT)
+    qtbot.addWidget(p)
+    p.popup()
+    p.leaveEvent(None)                              # mouse passed over without triggering
+    p.hide()
+    p.popup()
+    assert p._hide_timer.interval() == POPUP_TIMEOUT_MS
+
+
+def test_closing_a_screenshot_overlay_ends_the_session(qtbot, qapp):
+    from easydict_win.ui.screenshot import ScreenshotSession
+    session = ScreenshotSession()
+    ended = []
+    session.cancelled.connect(lambda: ended.append("cancelled"))
+    session.finished.connect(lambda img: ended.append("finished"))
+    session.start()
+    assert session.overlays
+    session.overlays[0].close()                     # e.g. Alt+F4
+    qapp.processEvents()
+    assert ended == ["cancelled"] and session.overlays == []
