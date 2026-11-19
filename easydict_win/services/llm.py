@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -27,6 +28,8 @@ from .base import (
 
 # LLMs may think before the first token; allow a long read timeout.
 LLM_TIMEOUT = httpx.Timeout(10.0, read=180.0)
+
+log = logging.getLogger(__name__)
 
 TRANSLATE_PROMPT = (
     "You are a professional translation engine. Translate the user's text from {src} into {tgt}. "
@@ -66,6 +69,21 @@ def supports_temperature(model: str) -> bool:
 _COMMON_FIELDS = [
     ConfigField("dict_mode", "单词使用词典模式（给出音标、释义和例句）", kind="bool", default=True),
 ]
+
+
+# A minimal Messages API event stream used by ClaudeService.preload().
+_PRELOAD_SSE = "".join(
+    f"event: {name}\ndata: {data}\n\n" for name, data in (
+        ("message_start", '{"type":"message_start","message":{"id":"msg_preload","type":"message","role":"assistant",'
+                          '"model":"preload","content":[],"stop_reason":null,"stop_sequence":null,'
+                          '"usage":{"input_tokens":1,"output_tokens":0}}}'),
+        ("content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'),
+        ("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}'),
+        ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+        ("message_delta", '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},'
+                          '"usage":{"output_tokens":1}}'),
+        ("message_stop", '{"type":"message_stop"}'),
+    ))
 
 
 class LLMService(BaseService):
@@ -229,6 +247,35 @@ class ClaudeService(LLMService):
     # Tests inject an ``httpx2.MockTransport`` here.
     transport = None
     _clients: dict = {}
+    _preloaded = False
+
+    @classmethod
+    def preload(cls) -> None:
+        if cls._preloaded:
+            return
+        cls._preloaded = True
+        try:
+            import anthropic  # ~2 s the first time
+            import httpx2
+
+            # The SDK imports more modules lazily while sending a request and parsing the
+            # stream (e.g. opentelemetry propagators), so run one complete streaming request
+            # against an in-memory transport: no network, same code path as a real query.
+            def fake(request: httpx2.Request) -> httpx2.Response:
+                return httpx2.Response(200, headers={"content-type": "text/event-stream"},
+                                       content=_PRELOAD_SSE.encode())
+
+            client = anthropic.Anthropic(api_key="preload", max_retries=0,
+                                         http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(fake)))
+            with client.beta.messages.stream(model="preload", max_tokens=1, messages=[{"role": "user", "content": "x"}],
+                                             output_config={"effort": "low"}, betas=["server-side-fallback-2026-07-01"],
+                                             fallbacks="default") as stream:
+                for _ in stream.text_stream:
+                    pass
+                stream.get_final_message()
+            client.close()
+        except Exception:  # pragma: no cover - a missing/broken SDK is reported when querying
+            log.debug("Claude preload failed", exc_info=True)
 
     def _client(self):
         import anthropic

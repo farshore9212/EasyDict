@@ -168,6 +168,15 @@ class QueryController(QObject):
         self._target_auto = True
         self._ran: set[str] = set()  # services started for the current query
         self.finished.connect(self._maybe_redetect)
+        self.warm_up()
+
+    def warm_up(self) -> None:
+        """Build the HTTP client on this (GUI) thread so its lazy imports (httpcore,
+        certifi, socksio...) never run first on a worker thread; see BaseService.preload."""
+        try:
+            self.http()
+        except Exception:  # bad proxy: each job reports the error itself
+            log.warning("could not create the HTTP client", exc_info=True)
 
     # ------------------------------------------------------------------ http
     def http(self) -> httpx.Client:
@@ -220,6 +229,9 @@ class QueryController(QObject):
             if cls is not None and cls(s).accepts(req):
                 shown.append(sid)
         deferred = [sid for sid in shown if sid in collapsed]
+        self.warm_up()  # settings (proxy) may have changed since the last query
+        for sid in shown:
+            SERVICE_CLASSES[sid].preload()
         self.started.emit(qid, req, shown, deferred)
         for sid in shown:
             if sid not in collapsed:
@@ -237,6 +249,7 @@ class QueryController(QObject):
         if service_id in self._ran and not force:
             return False
         self._ran.add(service_id)
+        cls.preload()
         self.pool.start(_Job(self, self.current_id, cls(self.store.settings), req, cancel))
         return True
 

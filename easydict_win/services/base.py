@@ -205,6 +205,13 @@ class BaseService:
         (e.g. a dictionary service receiving a long sentence)."""
         return True
 
+    @classmethod
+    def preload(cls) -> None:
+        """Import whatever ``query`` imports lazily. Called on the GUI thread before
+        the service runs on a worker: with PySide loaded, a module's *first* import
+        on a worker thread goes through shiboken's import hook and raced with the
+        garbage collector on the GUI thread (access violation on Windows)."""
+
     # ------------------------------------------------------------------ query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         raise NotImplementedError

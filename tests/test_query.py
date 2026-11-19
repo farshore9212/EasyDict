@@ -186,3 +186,22 @@ def test_many_queries_with_gc_pressure(store, qtbot):
         qtbot.wait(5)
     assert ctrl.pool.wait_for_done(5000)
     ctrl.shutdown()
+
+
+def test_no_first_imports_on_worker_threads():
+    """Fresh interpreter: every service kind must import its modules on the GUI thread."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run([sys.executable, str(root / "tests" / "scripts" / "worker_imports.py")],
+                          cwd=root, capture_output=True, text=True, timeout=120,
+                          env={**__import__("os").environ, "PYTHONPATH": str(root)})
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    # deepl is unconfigured (fails before HTTP); the others complete through mocks
+    assert report["done"] == ["claude:ok", "deepl:failed", "google:ok", "youdao_dict:ok"]
+    assert report["worker_imports"] == [], report["worker_imports"]
+    # the HTTP transport (httpcore/certifi: the import that crashed) loads while constructing the controller
+    assert report["httpcore_before"] is False and report["httpcore_after_controller"] is True

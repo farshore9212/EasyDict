@@ -315,6 +315,7 @@ class EasydictApp(QObject):
             self.window.suppress_auto_hide = False
             png = image_to_png(img)
             s = self.store.settings
+            ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
             # Prefer the user's first language (a Chinese recognizer also reads Latin text);
             # falls back to the Windows profile language when that pack is not installed.
             self.run_bg(lambda: ocr.recognize(png, s.ocr_engine, lang=s.first_language),

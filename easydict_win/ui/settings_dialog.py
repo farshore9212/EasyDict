@@ -162,12 +162,17 @@ class ServiceEditor(QWidget):
         text = "hello" if service.kind == "dict" else "Hello, world! This is a test."
         req = QueryRequest(text, "en", "zh-Hans", "en")
 
+        # Imports (HTTP client, SDKs) happen here on the GUI thread, never first on the
+        # worker thread (see BaseService.preload).
+        self.cls.preload()
+        try:
+            http = self.http_factory()
+        except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
+            self.test_btn.setEnabled(True)
+            self.test_result.setText(f"✘ 代理设置无效：{e}")
+            return
+
         def work():
-            try:
-                http = self.http_factory()
-            except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
-                self._bridge.done.emit(f"✘ 代理设置无效：{e}", False)
-                return
             try:
                 res = service.run(req, QueryContext(http))
                 msg = res.copy_text()[:120] or "（成功，但结果为空）"

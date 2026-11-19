@@ -39,6 +39,21 @@ _WIN_TAGS = {
 }
 
 
+def preload(engine: str = "auto") -> None:
+    """Import the OCR engine modules on the calling (GUI) thread before recognising on
+    a worker thread: first imports on worker threads raced with the GC under PySide."""
+    if engine in ("auto", "windows") and windows_ocr_available():
+        try:
+            import winrt.windows.globalization  # noqa: F401
+            import winrt.windows.graphics.imaging  # noqa: F401
+            import winrt.windows.media.ocr  # noqa: F401
+            import winrt.windows.storage.streams  # noqa: F401
+        except Exception:  # pragma: no cover
+            log.debug("winrt preload failed", exc_info=True)
+    if engine in ("auto", "rapidocr") and rapidocr_available():
+        pass  # rapidocr_available() already imported the package
+
+
 def windows_ocr_available() -> bool:
     if sys.platform != "win32":
         return False

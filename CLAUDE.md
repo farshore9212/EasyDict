@@ -107,6 +107,12 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
   that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
 - In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
-- Don't use `QThreadPool` with Python `QRunnable` subclasses: the C++/Python split lifetime crashed
-  in Python's cyclic GC on Windows while jobs ran (never reproduced on Linux). `query.WorkerPool` uses
-  plain Python threads; emitting Qt signals from them is fine (queued to the GUI thread).
+- **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
+  go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
+  inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
+  violation on Windows (never on Linux). Hence `QueryController.warm_up()` (builds the HTTP client on
+  the GUI thread), `BaseService.preload()` (Claude runs one mocked streaming request to load the SDK's
+  lazy modules), `ocr.preload()`, and the settings test button doing imports before its thread starts.
+  `tests/test_query.py::test_no_first_imports_on_worker_threads` audits this in a fresh interpreter.
+- Query jobs run on `query.WorkerPool` (plain Python threads), not `QThreadPool`/`QRunnable`;
+  emitting Qt signals from those threads is fine (queued to the GUI thread).
