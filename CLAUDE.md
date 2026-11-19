@@ -1,0 +1,91 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Easydict for Windows: a Python + PySide6 (Qt 6) translator/dictionary app, an independent Windows
+implementation of the macOS app [tisfeng/Easydict](https://github.com/tisfeng/Easydict) (GPL-3.0).
+Features: input / selection (hotkey + mouse popup) / screenshot-OCR translation, many services queried
+concurrently. UI strings and README are Chinese; code and comments are English.
+
+## Commands
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m easydict_win                      # run (flags: --background, --text "...", --ocr, --selftest [report.json])
+
+# tests — on Linux/headless always set the offscreen platform
+QT_QPA_PLATFORM=offscreen python -m pytest -q
+QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_services.py::test_google_free   # single test
+QT_QPA_PLATFORM=offscreen python -m pytest -q -k langdetect
+
+ruff check --select F easydict_win tests scripts                          # lint used so far
+QT_QPA_PLATFORM=offscreen python -m easydict_win --selftest report.json   # platform checks, writes JSON
+
+pyinstaller --noconfirm easydict.spec      # -> dist/Easydict/Easydict.exe (entry: scripts/run_easydict.py)
+iscc installer.iss                         # Windows installer (Inno Setup 6)
+python scripts/make_icon.py                # regenerate easydict_win/resources/easydict.{png,ico}
+```
+
+## Verifying Windows-only code
+
+Everything under `easydict_win/platform/` (ctypes Win32: hotkeys, mouse hook, SendInput, clipboard,
+Windows OCR, registry autostart) is a no-op on Linux; unit tests only cover its pure logic. Real
+verification happens in CI (`.github/workflows/windows.yml`, runs on push to `claude/**` and `main`):
+
+1. pytest, 2. `--selftest` from source, 3. `scripts/e2e_windows.py` — drives real keyboard/mouse
+input (SendInput) against Notepad and the full `EasydictApp` (hotkey capture, clipboard restore incl.
+images, mouse gestures, popup focus, screenshot OCR, settings save, single instance), 4. PyInstaller
+build + `--selftest` of the packaged exe, 5. zip + installer artifacts (release on `v*` tags).
+
+After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
+lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
+
+## Architecture
+
+- **`app.py` (`EasydictApp`)** wires everything: tray, `HotkeyManager`, `MouseSelectionWatcher`,
+  `PopupButton`, `QueryWindow`, `ScreenshotSession`, OCR. Blocking work (selection capture, OCR) runs
+  via `run_bg()` on Python threads and returns through the `_Bridge.call` signal. `main()` enforces a
+  single instance with a `QLockFile` + `QLocalServer` (messages: `show`, `ocr`, `query:<text>`).
+- **Query pipeline (`query.py`)**: `QueryController.query()` builds a `QueryRequest` (offline
+  `langdetect.detect` + `languages.pick_target` first↔second language rule), instantiates enabled
+  services in `Settings.service_order`, filters with `service.accepts()`, and runs each as a
+  `QRunnable` in a `QThreadPool`. Results come back via `started/partial/finished/failed` signals
+  tagged with a query id; the UI drops results whose id is not `current_id`. Cancellation is a
+  `threading.Event` checked by streaming services. If a trusted service (Google, DeepL, …) detects a
+  different source language that changes the auto target, the query is re-dispatched once.
+- **Services (`services/`)**: subclass `BaseService` (`base.py`), set `id`, `name`, `kind`
+  (`translate|dict|ai`), `config_fields` (rendered automatically by the settings dialog),
+  `language_map` (internal code → service code; empty = pass-through), implement `query(req, ctx)`.
+  `run()` wraps it and maps httpx errors to `ServiceError` (user-facing Chinese message). Use
+  `ctx.http` (shared httpx client with the configured proxy) and `ctx.partial(text)` for streaming.
+  Register new services in `services/__init__.py:SERVICE_CLASSES` **and** `config.py:DEFAULT_SERVICE_ORDER`.
+  `llm.py` holds the OpenAI-compatible family (OpenAI, DeepSeek, Ollama, custom), Gemini, and Claude.
+- **Settings (`config.py`)**: one `Settings` dataclass persisted as JSON in `%APPDATA%\Easydict`
+  (override with `EASYDICT_CONFIG_DIR`, which tests use). Unknown keys/bad types are ignored on load.
+  Components keep a reference to the same `Settings` object, so the settings dialog edits a deepcopy and
+  `open_settings()` copies fields back in place — never replace `store.settings`.
+- **Internal language codes** are BCP-47-ish (`zh-Hans`, `zh-Hant`, `en`, …; `"auto"` = detect), defined
+  in `languages.py`.
+
+## Gotchas learned the hard way
+
+- Don't name Qt dynamic properties after built-in ones: `setProperty("iconSize", …)` on a button
+  collided with `QAbstractButton.iconSize` and crashed startup. Custom ones use the `ed` prefix.
+- `anthropic` ≥1 is built on **`httpx2`**: it cannot share the app's `httpx` client, and `respx` does not
+  see its traffic. `ClaudeService` builds its own `anthropic.DefaultHttpxClient`; tests inject
+  `httpx2.MockTransport` via `ClaudeService.transport`.
+- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
+  which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
+- The `WH_MOUSE_LL` callback must stay fast and must not send cross-process messages; it always calls
+  `CallNextHookEx`. Gestures are judged against the window under the cursor (`root_window_at`), not the
+  foreground window, and presses outside the client area (title bar/borders) are ignored.
+- Selection capture = back up clipboard → simulate Ctrl+C → wait for the clipboard sequence number →
+  read → restore. If the backup fails or is too large, `backup_clipboard()` returns `None` and the
+  clipboard must not be restored (restoring would wipe user data).
+- Default hotkeys are `Ctrl+Alt+…`, not macOS-style `Alt+letter` (which steals Alt+D/Alt+F/WeChat Alt+A).
+- Offline language detection ignores stop words for texts shorter than 3 words, so single English words
+  aren't classified as other languages (that would disable the English-only Youdao dictionary).
+- Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
+  stream (see `setup_logging`, `selftest`, `e2e_windows.py`).
