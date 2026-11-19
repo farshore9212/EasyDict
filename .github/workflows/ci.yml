@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+# a newer push to the same branch cancels the outdated run (tags always run to completion)
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   lint-test:
     name: Lint, types and unit tests (Linux)

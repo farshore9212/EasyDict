@@ -20,7 +20,9 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q
 QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_services.py::test_google_free   # single test
 QT_QPA_PLATFORM=offscreen python -m pytest -q -k langdetect
 
-ruff check --select F easydict_win tests scripts                          # lint used so far
+ruff check easydict_win tests scripts      # config in pyproject; must stay clean (CI)
+mypy easydict_win                          # must stay at 0 errors (CI)
+QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win --cov-report=term
 QT_QPA_PLATFORM=offscreen python -m easydict_win --selftest report.json   # platform checks, writes JSON
 
 pyinstaller --noconfirm easydict.spec      # -> dist/Easydict/Easydict.exe (entry: scripts/run_easydict.py)
@@ -31,13 +33,17 @@ python scripts/make_icon.py                # regenerate easydict_win/resources/e
 ## Verifying Windows-only code
 
 Everything under `easydict_win/platform/` (ctypes Win32: hotkeys, mouse hook, SendInput, clipboard,
-Windows OCR, registry autostart) is a no-op on Linux; unit tests only cover its pure logic. Real
-verification happens in CI (`.github/workflows/windows.yml`, runs on push to `claude/**` and `main`):
+Windows OCR, registry autostart, DWM frame) is a no-op on Linux; unit tests only cover its pure logic.
+Real verification happens in CI (`.github/workflows/ci.yml`, on push to `claude/**` and `main`; a newer
+push cancels the older run). Job `lint-test` (ubuntu, ~1 min: ruff, mypy, pytest + coverage summary)
+gates job `windows`:
 
-1. pytest, 2. `--selftest` from source, 3. `scripts/e2e_windows.py` — drives real keyboard/mouse
-input (SendInput) against Notepad and the full `EasydictApp` (hotkey capture, clipboard restore incl.
-images, mouse gestures, popup focus, screenshot OCR, settings save, single instance), 4. PyInstaller
-build + `--selftest` of the packaged exe, 5. zip + installer artifacts (release on `v*` tags).
+1. best-effort install of the Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
+4. `scripts/e2e_windows.py` — drives real keyboard/mouse input (SendInput) against Notepad and the full
+`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures, popup focus,
+in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners, screenshot/Chinese OCR,
+settings save, single instance), 5. PyInstaller build + `--selftest` of the packaged exe, 6. zip +
+installer artifacts (release on `v*` tags).
 
 After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
 lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
@@ -89,3 +95,15 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   aren't classified as other languages (that would disable the English-only Youdao dictionary).
 - Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
   stream (see `setup_logging`, `selftest`, `e2e_windows.py`).
+- PySide6 stubs are wrong in places: `QImage.save(device, "PNG")` needs a `str` format at runtime although
+  the stub says `bytes` (kept with a commented `type: ignore`). Verify such "fixes" by running them.
+- AI results render as Markdown (`ResultCard(markdown=True)`); `markdown_with_line_breaks` adds hard
+  breaks so line-oriented answers survive, but never inside lists: Qt turns a hard break in a list item
+  into a separately numbered block. Inline `<br>` is worse (Qt drops text after it).
+- `WA_TranslucentBackground` can't be toggled after the native window exists, so `QueryWindow` decides
+  painted vs. native (Win11 DWM) frame in `__init__` via `win32.supports_native_corners()`.
+- Auto window height is driven by `LayoutRequest` events (event filter on the result list and root);
+  only user drags (not `_resize_programmatically`) change `_height_cap`, which is what gets saved.
+- `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
+  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
+- In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).

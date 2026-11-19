@@ -29,7 +29,8 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
 - 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网），可选 RapidOCR
 - 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
-- 📌 窗口可固定；结果卡片可折叠（折叠状态会记住）；服务可拖动排序
+- 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
+- 🧾 AI 结果按 Markdown 渲染；单个服务失败可单独重试；窗口高度随结果自动伸缩；Windows 11 原生圆角与阴影
 - 🔒 划词通过模拟 `Ctrl+C` 取词，取词后自动**恢复剪贴板原有内容**（包括图片、文件等格式）
 - 开机自启、单实例、托盘菜单、命令行调用
 
@@ -79,6 +80,20 @@ python -m easydict_win
 
 Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中文识别效果更好，但体积较大）。
 
+## 窗口内快捷键
+
+查询窗口激活时可用（对齐 macOS 版，Cmd 换成 Ctrl）：
+
+| 快捷键 | 作用 | 快捷键 | 作用 |
+| --- | --- | --- | --- |
+| `Enter` / `Shift+Enter` | 查询 / 换行 | `Ctrl+R` | 重新查询 |
+| `Ctrl+K` | 清空输入 | `Ctrl+Shift+K` | 清空输入和结果 |
+| `Ctrl+Shift+C` | 复制查询文字 | `Ctrl+Shift+J` | 复制第一个结果 |
+| `Ctrl+I` | 聚焦输入框 | `Ctrl+S` | 朗读查询文字 |
+| `Ctrl+T` | 交换语言 | `Ctrl+P` | 固定 / 取消固定 |
+| `Ctrl+W` / `Esc` | 隐藏窗口 | `Ctrl+=` / `Ctrl+-` | 增大 / 减小字号 |
+| `Ctrl+Enter` | 用 Google 搜索输入内容 | | |
+
 ## 使用提示
 
 - **Windows OCR 语言**：Windows OCR 使用系统已安装的 OCR 语言包。若识别中文失败，请在
@@ -105,12 +120,15 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
 ```powershell
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q                       # 单元测试（Linux 上设置 QT_QPA_PLATFORM=offscreen）
+ruff check easydict_win tests scripts      # lint
+mypy easydict_win                          # 类型检查
 pyinstaller --noconfirm easydict.spec     # 打包 -> dist\Easydict\Easydict.exe
 iscc installer.iss                        # 安装包（需要 Inno Setup 6）
 python scripts/make_icon.py               # 重新生成图标
 ```
 
-GitHub Actions（`.github/workflows/windows.yml`）会在 `windows-latest` 上运行单元测试、源码与打包后 exe 的自检，
+GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型检查和单元测试（约 1 分钟），
+通过后在 `windows-latest` 上运行自检、模拟真实键鼠操作的端到端测试（`scripts/e2e_windows.py`）、打包与打包后 exe 自检，
 并产出便携版 zip 与安装包；推送 `v*` 标签时自动发布 Release。
 
 ### 项目结构
