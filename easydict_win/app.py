@@ -398,6 +398,8 @@ class EasydictApp(QObject):
             self.window.query(text)
         elif message == "ocr":
             self.snip_translate(False)
+        elif message == "noop":
+            pass
         else:
             self.input_translate()
 
@@ -481,7 +483,12 @@ def main(argv: list[str] | None = None) -> int:
         from .selftest import run_selftest
         return run_selftest(qapp, args.selftest)
 
-    message = f"query:{args.text}" if args.text else ("ocr" if args.ocr else "show")
+    if args.text:
+        message = f"query:{args.text}"
+    elif args.ocr:
+        message = "ocr"
+    else:  # --background (e.g. the autostart entry) must not pop up a running instance
+        message = "noop" if args.background else "show"
     # A lock file decides which process is the primary instance, so two launches at
     # the same moment (autostart + manual start) cannot both become servers.
     lock_dir = config_dir()

@@ -111,8 +111,11 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
   violation on Windows (never on Linux). Hence `QueryController.warm_up()` (builds the HTTP client on
-  the GUI thread), `BaseService.preload()` (Claude runs one mocked streaming request to load the SDK's
-  lazy modules), `ocr.preload()`, and the settings test button doing imports before its thread starts.
-  `tests/test_query.py::test_no_first_imports_on_worker_threads` audits this in a fresh interpreter.
+  the GUI thread, falling back to a plain client when the proxy is invalid), `BaseService.preload()`
+  (class-level, e.g. Claude runs a mocked streaming request *and* builds a real SDK HTTP client) and
+  `BaseService.prepare()` (per instance, e.g. the configured Claude client) — both called on the GUI
+  thread by `run_service` — plus `ocr.preload()` and the settings test button. Audited by
+  `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh interpreter, real transports
+  against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
 - Query jobs run on `query.WorkerPool` (plain Python threads), not `QThreadPool`/`QRunnable`;
   emitting Qt signals from those threads is fine (queued to the GUI thread).

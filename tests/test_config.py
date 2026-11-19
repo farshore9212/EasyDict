@@ -36,3 +36,10 @@ def test_corrupt_file_is_backed_up(tmp_path):
 def test_ordered_enabled():
     s = Settings(service_order=["a", "b", "c"], enabled_services=["c", "a"])
     assert s.ordered_enabled_services() == ["a", "c"]
+
+
+def test_config_with_utf8_bom_is_read(tmp_path):
+    (tmp_path / "config.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"first_language": "ja"}).encode())
+    s = ConfigStore(tmp_path).settings
+    assert s.first_language == "ja"
+    assert not (tmp_path / "config.json.bak").exists()

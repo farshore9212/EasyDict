@@ -323,3 +323,20 @@ def test_painted_frame_fallback(store, qtbot, monkeypatch):
     assert not w.native_frame and w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert w.apply_native_frame() is False
     ctrl.shutdown()
+
+
+def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
+    from easydict_win.services.llm import ClaudeService
+    seen = []
+    monkeypatch.setattr(ClaudeService, "preload", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClaudeService, "prepare", lambda self: seen.append(self.settings.proxy))
+    monkeypatch.setattr(ClaudeService, "run", lambda self, req, ctx: QueryResult("claude", translation="ok"))
+    dlg = SettingsDialog(store.settings, None)
+    qtbot.addWidget(dlg)
+    dlg.proxy.setText("127.0.0.1:7890")                    # typed, not saved yet
+    editor = dlg.editors["claude"]
+    editor.widgets["api_key"].setText("k")
+    editor.run_test()
+    qtbot.waitUntil(lambda: editor.test_btn.isEnabled(), timeout=3000)
+    assert seen == ["127.0.0.1:7890"] and editor.test_result.text().startswith("✔")
+    assert store.settings.proxy == ""                       # the real settings are untouched

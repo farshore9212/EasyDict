@@ -104,3 +104,10 @@ def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatc
     assert calls == ["claude"]                                     # disabled services are not loaded
     a.hotkeys.stop()
     a.tray.hide()
+
+
+def test_background_message_does_not_show_window(app):
+    app.handle_message("noop")
+    assert not app.window.isVisible()
+    app.handle_message("show")
+    assert app.window.isVisible()

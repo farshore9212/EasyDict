@@ -285,3 +285,39 @@ def test_azure_region_can_be_empty():
     assert "Ocp-Apim-Subscription-Region" not in route.calls[0].request.headers
     make("azure", api_key="k", region="eastasia").run(SENT, ctx())
     assert route.calls[1].request.headers["Ocp-Apim-Subscription-Region"] == "eastasia"
+
+
+def test_relay_error_strings_are_shown():
+    from easydict_win.services.llm import _error_text
+    assert _error_text({"message": "quota exceeded"}) == "quota exceeded"
+    assert _error_text("quota exceeded") == "quota exceeded"
+
+
+@respx.mock
+def test_openai_stream_with_string_error():
+    respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text='data: {"error": "quota exceeded"}\n\n'))
+    with pytest.raises(ServiceError, match="quota exceeded"):
+        make("openai", api_key="k").run(SENT, ctx())
+
+
+def test_no_temperature_for_claude_models_via_relay():
+    from easydict_win.services.llm import supports_temperature
+    for m in ("claude-sonnet-5-5", "anthropic/claude-haiku-5-5"):
+        assert not supports_temperature(m)
+
+
+def test_claude_client_uses_normalized_proxy_and_timeouts(monkeypatch):
+    import anthropic
+
+    from easydict_win.services.llm import ClaudeService
+    seen = {}
+    real = anthropic.DefaultHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultHttpxClient", lambda **kw: seen.update(kw) or real(**kw))
+    monkeypatch.setattr(ClaudeService, "_clients", {})
+    svc = make("claude", api_key="k")
+    svc.settings.proxy = "127.0.0.1:7890"
+    svc.settings.timeout = 7.0
+    client = svc._client()
+    assert seen["proxy"] == "http://127.0.0.1:7890"           # same rule as the other services
+    assert client.timeout.connect == 7.0 and client.timeout.read == 180.0

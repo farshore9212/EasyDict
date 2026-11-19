@@ -156,7 +156,8 @@ class ConfigStore:
 
     def load(self) -> Settings:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 return Settings.from_dict(data)
         except FileNotFoundError:

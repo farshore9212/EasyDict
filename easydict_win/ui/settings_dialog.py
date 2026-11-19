@@ -167,6 +167,7 @@ class ServiceEditor(QWidget):
         self.cls.preload()
         try:
             http = self.http_factory()
+            service.prepare()  # e.g. builds the Claude SDK client with the typed proxy
         except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
             self.test_btn.setEnabled(True)
             self.test_result.setText(f"✘ 代理设置无效：{e}")
@@ -382,9 +383,13 @@ class SettingsDialog(QDialog):
             self.service_stack.setCurrentWidget(page)
 
     def _test_http_client(self):
-        """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog."""
+        """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog.
+        Also copies them into the dialog's working settings, which services with their
+        own HTTP stack (Claude SDK) read."""
         from ..query import build_http_client
-        return build_http_client(self.proxy.text().strip(), float(self.timeout.value()))
+        self.s.proxy = self.proxy.text().strip()
+        self.s.timeout = float(self.timeout.value())
+        return build_http_client(self.s.proxy, self.s.timeout)
 
     # -------------------------------------------------------------- about
     def _about_tab(self) -> QWidget:

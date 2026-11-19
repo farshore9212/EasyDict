@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -15,6 +16,7 @@ import httpx
 
 from ..langdetect import is_word_like
 from ..languages import AUTO, english_name
+from ..net import normalize_proxy
 from .base import (
     BaseService,
     ConfigField,
@@ -27,7 +29,8 @@ from .base import (
 )
 
 # LLMs may think before the first token; allow a long read timeout.
-LLM_TIMEOUT = httpx.Timeout(10.0, read=180.0)
+LLM_READ_TIMEOUT = 180.0
+LLM_TIMEOUT = httpx.Timeout(10.0, read=LLM_READ_TIMEOUT)
 
 log = logging.getLogger(__name__)
 
@@ -61,9 +64,18 @@ def build_prompt(req: QueryRequest, dict_mode: bool) -> tuple[str, str]:
 
 
 def supports_temperature(model: str) -> bool:
-    """OpenAI reasoning models (o1/o3/o4, gpt-5*) reject a non-default temperature."""
+    """Models that reject a non-default temperature: OpenAI reasoning models (o1/o3/o4,
+    gpt-5*), DeepSeek reasoner, and current Claude models (when reached through an
+    OpenAI-compatible relay)."""
     m = model.lower().rsplit("/", 1)[-1]
-    return not (m.startswith(("o1", "o3", "o4", "gpt-5")) or "reasoner" in m)
+    return not (m.startswith(("o1", "o3", "o4", "gpt-5", "claude")) or "reasoner" in m)
+
+
+def _error_text(error: Any) -> str:
+    """``{"error": {"message": ...}}`` or a relay's plain ``{"error": "..."}``."""
+    if isinstance(error, dict):
+        return str(error.get("message") or error)
+    return str(error)
 
 
 _COMMON_FIELDS = [
@@ -153,7 +165,7 @@ class OpenAICompatService(LLMService):
             raise_for_status(resp)
             for chunk in iter_sse(resp, ctx):
                 if "error" in chunk:
-                    raise ServiceError(str(chunk["error"].get("message", chunk["error"])))
+                    raise ServiceError(_error_text(chunk["error"]))
                 for choice in chunk.get("choices", []):
                     delta = choice.get("delta") or {}
                     content = delta.get("content")
@@ -222,7 +234,7 @@ class GeminiService(LLMService):
             raise_for_status(resp)
             for chunk in iter_sse(resp, ctx):
                 if "error" in chunk:
-                    raise ServiceError(str(chunk["error"].get("message", chunk["error"])))
+                    raise ServiceError(_error_text(chunk["error"]))
                 for cand in chunk.get("candidates", []):
                     for part in (cand.get("content") or {}).get("parts", []):
                         if part.get("text") and not part.get("thought"):
@@ -274,22 +286,38 @@ class ClaudeService(LLMService):
                     pass
                 stream.get_final_message()
             client.close()
+            # The mock skips the real transport (httpcore2, truststore, h2...), which the
+            # first real request would otherwise import on a worker thread.
+            anthropic.DefaultHttpxClient().close()
         except Exception:  # pragma: no cover - a missing/broken SDK is reported when querying
             log.debug("Claude preload failed", exc_info=True)
+
+    def prepare(self) -> None:
+        self._client()  # build (and cache) the configured client on the GUI thread
 
     def _client(self):
         import anthropic
 
         base_url = self.option("base_url") or None
-        key = (self.option("api_key"), base_url, self.settings.proxy, id(self.transport))
+        proxy = normalize_proxy(self.settings.proxy)  # same rules as the other services
+        timeout = float(self.settings.timeout)
+        key = (self.option("api_key"), base_url, proxy, timeout, id(self.transport))
         client = ClaudeService._clients.get(key)
         if client is None:
             # anthropic>=1 is built on httpx2, so it gets its own HTTP client.
             extra: dict[str, Any] = {"transport": self.transport} if self.transport is not None else {}
-            http_client = anthropic.DefaultHttpxClient(proxy=self.settings.proxy or None, **extra)
-            client = anthropic.Anthropic(api_key=self.option("api_key"), base_url=base_url,
-                                         http_client=http_client, max_retries=1)
+            http_client = anthropic.DefaultHttpxClient(proxy=proxy, **extra)
+            client = anthropic.Anthropic(
+                api_key=self.option("api_key"), base_url=base_url, http_client=http_client, max_retries=1,
+                # connect like the other services; the model may think before the first token
+                timeout=anthropic.Timeout(LLM_READ_TIMEOUT, connect=min(timeout, 10.0)),
+            )
+            old = list(ClaudeService._clients.values())
             ClaudeService._clients = {key: client}  # keep only the latest configuration
+            for stale in old:  # an in-flight stream may still use it: close later
+                t = threading.Timer(300, stale.close)
+                t.daemon = True
+                t.start()
         return client
 
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:

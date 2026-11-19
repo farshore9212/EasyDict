@@ -200,8 +200,20 @@ def test_no_first_imports_on_worker_threads():
                           env={**__import__("os").environ, "PYTHONPATH": str(root)})
     assert proc.returncode == 0, proc.stderr[-2000:]
     report = json.loads(proc.stdout.strip().splitlines()[-1])
-    # deepl is unconfigured (fails before HTTP); the others complete through mocks
-    assert report["done"] == ["claude:ok", "deepl:failed", "google:ok", "youdao_dict:ok"]
+    # real transports against a local server; deepl is unconfigured (fails before any HTTP)
+    assert report["done"] == {"claude": "ok:ok", "custom_openai": "ok:你好", "deepl": "failed"}
     assert report["worker_imports"] == [], report["worker_imports"]
     # the HTTP transport (httpcore/certifi: the import that crashed) loads while constructing the controller
     assert report["httpcore_before"] is False and report["httpcore_after_controller"] is True
+
+
+def test_invalid_proxy_url_reports_proxy_error(store, qtbot):
+    store.settings.enabled_services = ["google"]
+    store.settings.proxy = "http://127.0.0.1:abc"     # httpx.InvalidURL, not a ValueError
+    ctrl = QueryController(store)                      # warm_up falls back to a plain client
+    failed = []
+    ctrl.failed.connect(lambda qid, sid, msg: failed.append(msg))
+    ctrl.query("hello")
+    qtbot.waitUntil(lambda: bool(failed), timeout=5000)
+    assert failed[0].startswith("代理设置无效")
+    ctrl.shutdown()

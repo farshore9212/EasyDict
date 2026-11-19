@@ -16,6 +16,7 @@ from . import __version__
 from .config import ConfigStore
 from .langdetect import detect
 from .languages import AUTO, pick_target
+from .net import normalize_proxy
 from .services import SERVICE_CLASSES, BaseService, Cancelled, QueryContext, QueryRequest, QueryResult, ServiceError
 
 log = logging.getLogger(__name__)
@@ -23,16 +24,6 @@ log = logging.getLogger(__name__)
 # services whose language detection is trusted more than the offline heuristic
 _TRUSTED_DETECTORS = ("google", "deepl", "baidu", "azure", "tencent")
 _PARTIAL_INTERVAL = 0.06
-
-
-def normalize_proxy(proxy: str) -> str | None:
-    """``127.0.0.1:7890`` -> ``http://127.0.0.1:7890``; empty -> None (system proxy)."""
-    proxy = (proxy or "").strip()
-    if not proxy:
-        return None
-    if "://" not in proxy:
-        proxy = "http://" + proxy
-    return proxy
 
 
 def build_http_client(proxy: str, timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
@@ -129,7 +120,13 @@ class _Job:
         if self.cancel.is_set():  # superseded while waiting in the pool queue
             return
         try:
-            ctx = QueryContext(self.controller.http(), self.cancel, self._on_partial)
+            http = self.controller.http()
+        except Exception as e:  # invalid proxy URL (ValueError, httpx.InvalidURL), missing SOCKS support...
+            if not self.cancel.is_set():
+                self.controller.failed.emit(self.qid, sid, f"代理设置无效：{e}")
+            return
+        try:
+            ctx = QueryContext(http, self.cancel, self._on_partial)
             result = self.service.run(self.req, ctx)
         except Cancelled:
             return
@@ -140,9 +137,7 @@ class _Job:
         except Exception as e:  # never let a worker crash silently (e.g. a bad proxy URL)
             log.exception("service %s crashed", sid)
             if not self.cancel.is_set():
-                msg = f"代理设置无效：{e}" if isinstance(e, (ValueError, ImportError)) and "proxy" in str(e).lower() \
-                    else f"内部错误：{e!r}"
-                self.controller.failed.emit(self.qid, sid, msg)
+                self.controller.failed.emit(self.qid, sid, f"内部错误：{e!r}")
             return
         if not self.cancel.is_set():
             self.controller.finished.emit(self.qid, sid, result)
@@ -161,7 +156,9 @@ class QueryController(QObject):
     def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
-        self.pool = WorkerPool(8)
+        # Superseded jobs blocked in connect/read keep their thread until they time out,
+        # so leave plenty of headroom for the newest query's services.
+        self.pool = WorkerPool(32)
         self._ids = itertools.count(1)
         self._cancel: threading.Event | None = None
         self._http: httpx.Client | None = None
@@ -182,6 +179,8 @@ class QueryController(QObject):
             self.http()
         except Exception:  # bad proxy: each job reports the error itself
             log.warning("could not create the HTTP client", exc_info=True)
+            # still load the transport modules here, or a later job would import them on a worker
+            build_http_client("", 5, self.transport).close()
 
     # ------------------------------------------------------------------ http
     def http(self) -> httpx.Client:
@@ -254,8 +253,14 @@ class QueryController(QObject):
         if service_id in self._ran and not force:
             return False
         self._ran.add(service_id)
+        self.warm_up()  # retry/expand may come after a settings change
         cls.preload()
-        self.pool.start(_Job(self, self.current_id, cls(self.store.settings), req, cancel))
+        service = cls(self.store.settings)
+        try:
+            service.prepare()
+        except Exception:  # reported by the job when it runs the service
+            log.debug("prepare failed for %s", service_id, exc_info=True)
+        self.pool.start(_Job(self, self.current_id, service, req, cancel))
         return True
 
     def has_run(self, service_id: str) -> bool:

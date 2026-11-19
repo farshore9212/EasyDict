@@ -212,6 +212,11 @@ class BaseService:
         on a worker thread goes through shiboken's import hook and raced with the
         garbage collector on the GUI thread (access violation on Windows)."""
 
+    def prepare(self) -> None:
+        """Per-instance setup run on the GUI thread just before the job is queued
+        (e.g. building an SDK client, which imports modules). Errors are ignored
+        here and surface when the job runs."""
+
     # ------------------------------------------------------------------ query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         raise NotImplementedError
