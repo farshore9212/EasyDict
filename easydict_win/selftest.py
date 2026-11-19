@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__
 
-CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "hotkey", "clipboard"}
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey",
+            "clipboard"}
 
 
 def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
@@ -121,6 +122,68 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
             a.tray.hide()
 
     _check(results, "full_app", full_app)
+
+    def query_pipeline():
+        """Run real service code for each kind (dictionary, translate, streaming AI) through
+        the controller with in-memory transports: catches modules missing from a frozen build."""
+        import httpx
+        import httpx2
+
+        from .query import QueryController
+        from .services.llm import _PRELOAD_SSE, ClaudeService
+
+        def fake(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "dict.youdao.com":
+                return httpx.Response(200, json={"ec": {"word": [{"usphone": "həˈloʊ", "trs": [
+                    {"tr": [{"l": {"i": ["int. 你好"]}}]}]}]}})
+            return httpx.Response(200, json={"sentences": [{"trans": "你好"}], "src": "en"})
+
+        store = store_holder["store"]
+        s = store.settings
+        saved = (list(s.enabled_services), dict(s.service_options))
+        s.enabled_services = ["youdao_dict", "google", "claude"]
+        s.set_service_option("claude", "api_key", "sk-selftest")
+        QueryController.transport = httpx.MockTransport(fake)
+        ClaudeService.transport = httpx2.MockTransport(lambda r: httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_PRELOAD_SSE.encode()))
+        done: dict[str, str] = {}
+        try:
+            ctrl = QueryController(store)
+            ctrl.finished.connect(lambda qid, sid, r: done.__setitem__(sid, r.copy_text()))
+            ctrl.failed.connect(lambda qid, sid, msg: done.__setitem__(sid, "FAILED: " + msg))
+            ctrl.query("hello")
+            deadline = time.monotonic() + 20
+            while len(done) < 3 and time.monotonic() < deadline:
+                qapp.processEvents()
+                time.sleep(0.01)
+            ctrl.shutdown()
+        finally:
+            QueryController.transport = None
+            ClaudeService.transport = None
+            s.enabled_services, s.service_options = saved
+        assert done.get("youdao_dict") == "int. 你好" and done.get("google") == "你好" \
+            and done.get("claude") == "ok", done
+        return done
+
+    _check(results, "query_pipeline", query_pipeline)
+
+    def live_https():
+        """Real HTTPS requests (non-critical: needs network). Verifies TLS certificates work
+        in a frozen build for both HTTP stacks (httpx: services, httpx2: Claude SDK)."""
+        import anthropic
+
+        from .query import build_http_client
+        out = {}
+        with build_http_client("", 15) as http:
+            resp = http.get("https://dict.youdao.com/jsonapi", params={"q": "hello", "le": "eng"})
+            out["youdao_status"] = resp.status_code
+            out["youdao_has_entry"] = "ec" in resp.json()
+        with anthropic.DefaultHttpxClient() as http2:
+            out["anthropic_status"] = http2.get("https://api.anthropic.com/v1/models").status_code  # 401 = TLS ok
+        assert out["youdao_status"] == 200 and out["youdao_has_entry"] and out["anthropic_status"] in (401, 403), out
+        return out
+
+    _check(results, "live_https", live_https)
 
     def hotkey():
         from .platform.hotkey import HotkeyManager

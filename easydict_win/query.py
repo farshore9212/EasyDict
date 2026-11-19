@@ -35,7 +35,9 @@ def normalize_proxy(proxy: str) -> str | None:
     return proxy
 
 
-def build_http_client(proxy: str, timeout: float) -> httpx.Client:
+def build_http_client(proxy: str, timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    if transport is not None:  # selftest / tests: in-memory transport, no proxy
+        return httpx.Client(transport=transport, follow_redirects=True)
     return httpx.Client(
         proxy=normalize_proxy(proxy),
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
@@ -153,6 +155,9 @@ class QueryController(QObject):
     finished = Signal(int, str, object)
     failed = Signal(int, str, str)
 
+    #: selftest/tests inject an ``httpx.MockTransport`` here (see ClaudeService.transport)
+    transport: httpx.BaseTransport | None = None
+
     def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
@@ -185,7 +190,7 @@ class QueryController(QObject):
         with self._http_lock:
             if self._http is None or key != self._http_key:
                 old = self._http
-                self._http = build_http_client(s.proxy, s.timeout)  # may raise on a bad proxy
+                self._http = build_http_client(s.proxy, s.timeout, self.transport)  # may raise on a bad proxy
                 self._http_key = key
                 if old is not None:
                     # close later; in-flight requests (LLM streams up to 180 s) may still use it

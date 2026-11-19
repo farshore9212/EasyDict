@@ -245,7 +245,7 @@ class ClaudeService(LLMService):
     ]
 
     # Tests inject an ``httpx2.MockTransport`` here.
-    transport = None
+    transport: Any = None  # httpx2 transport
     _clients: dict = {}
     _preloaded = False
 
