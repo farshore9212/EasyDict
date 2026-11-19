@@ -38,7 +38,7 @@ Real verification happens in CI (`.github/workflows/ci.yml`, on push to `claude/
 push cancels the older run). Job `lint-test` (ubuntu, ~1 min: ruff, mypy, pytest + coverage summary)
 gates job `windows`:
 
-1. best-effort install of the Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
+1. (manual dispatch with `install_zh_ocr` only) Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
 4. `scripts/e2e_windows.py` — drives real keyboard/mouse input (SendInput) against Notepad and the full
 `EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures, popup focus,
 in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners, screenshot/Chinese OCR,

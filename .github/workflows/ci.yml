@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      install_zh_ocr:
+        description: "Install the Chinese OCR language pack first (Windows Update download, 10+ min) to run the Chinese OCR e2e scenario"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -66,9 +71,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Install Chinese OCR language pack (best effort)
+      # Opt-in: the Windows Update download usually takes longer than 10 minutes, so it only
+      # runs on a manual dispatch; the Chinese OCR e2e scenario skips itself without the pack.
+      - name: Install Chinese OCR language pack (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && inputs.install_zh_ocr
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $cap = Get-WindowsCapability -Online | Where-Object { $_.Name -like "Language.OCR*zh-CN*" }
