@@ -86,3 +86,21 @@ def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     app._snip.finished.emit(img)
     qtbot.waitUntil(lambda: bool(seen), timeout=3000)
     assert seen == [("auto", "ja")]
+
+
+def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatch):
+    from easydict_win import app as app_module
+    from easydict_win.services.llm import ClaudeService
+    calls = []
+    monkeypatch.setattr(ClaudeService, "preload", classmethod(lambda cls: calls.append("claude")))
+    monkeypatch.setattr(app_module, "PRELOAD_DELAY_MS", 10)
+    store.settings.enabled_services = ["google", "claude"]
+    store.settings.show_window_on_startup = False
+    a = EasydictApp(qapp, store, background=True)
+    qtbot.waitUntil(lambda: calls == ["claude"], timeout=3000)   # at startup, without any query
+    store.settings.enabled_services = ["google"]
+    a.apply_settings()
+    qtbot.wait(50)
+    assert calls == ["claude"]                                     # disabled services are not loaded
+    a.hotkeys.stop()
+    a.tray.hide()

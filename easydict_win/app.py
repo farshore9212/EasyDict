@@ -23,6 +23,7 @@ from .platform import autostart, ocr, selection
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
 from .query import QueryController
+from .services import SERVICE_CLASSES
 from .ui.popup_button import PopupButton
 from .ui.query_window import QueryWindow
 from .ui.screenshot import ScreenshotSession
@@ -33,6 +34,7 @@ from .ui.tts import Speaker
 log = logging.getLogger("easydict")
 
 SERVER_NAME = "EasydictWin-SingleInstance"
+PRELOAD_DELAY_MS = 1500
 
 
 class _Bridge(QObject):
@@ -97,6 +99,17 @@ class EasydictApp(QObject):
         self.apply_settings(initial=True)
         if not background and store.settings.show_window_on_startup:
             QTimer.singleShot(0, self.input_translate)
+        # Imports must happen on this thread (see BaseService.preload); doing them while
+        # the app is idle after launch keeps the first query from freezing the window.
+        QTimer.singleShot(PRELOAD_DELAY_MS, self.preload_services)
+
+    def preload_services(self) -> None:
+        s = self.store.settings
+        for sid in s.ordered_enabled_services():
+            cls = SERVICE_CLASSES.get(sid)
+            if cls is not None:
+                cls.preload()
+        ocr.preload(s.ocr_engine)
 
     # -------------------------------------------------------------- helpers
     def run_bg(self, fn: Callable[[], Any], done: Callable[[Any], None]) -> None:
@@ -181,6 +194,7 @@ class EasydictApp(QObject):
             self.mouse_action.blockSignals(False)
         if not initial:
             self._build_tray_menu()
+            QTimer.singleShot(0, self.preload_services)  # newly enabled services
         if sys.platform == "win32" and autostart.is_enabled() != s.launch_at_login:
             autostart.set_enabled(s.launch_at_login)
 
