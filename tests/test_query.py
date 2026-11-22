@@ -276,3 +276,26 @@ def test_bad_proxy_warns_once(store, qtbot, caplog):
             ctrl.warm_up()
     assert sum("could not create the HTTP client" in r.message for r in caplog.records) == 1
     ctrl.shutdown()
+
+
+@respx.mock
+def test_custom_instances_are_queried_side_by_side(store, qtbot):
+    s = store.settings
+    s.service_order = ["custom_openai", "custom_openai:2", *s.service_order]
+    s.enabled_services = ["custom_openai:2", "custom_openai"]
+    s.service_options = {
+        "custom_openai": {"base_url": "https://one.host/v1", "model": "m1"},
+        "custom_openai:2": {"name": "Groq", "base_url": "https://two.host/v1", "model": "m2"},
+    }
+    for host, text in (("one", "first"), ("two", "second")):
+        respx.post(f"https://{host}.host/v1/chat/completions").mock(return_value=httpx.Response(
+            200, text='data: {"choices": [{"delta": {"content": "' + text + '"}}]}\n\ndata: [DONE]\n\n'))
+    ctrl = QueryController(store)
+    started, finished = [], {}
+    ctrl.started.connect(lambda qid, req, sids, deferred: started.append(sids))
+    ctrl.finished.connect(lambda qid, sid, r: finished.__setitem__(sid, r.translation))
+    ctrl.query("How are you today?")
+    qtbot.waitUntil(lambda: len(finished) == 2, timeout=5000)
+    assert started == [["custom_openai", "custom_openai:2"]]
+    assert finished == {"custom_openai": "first", "custom_openai:2": "second"}
+    ctrl.shutdown()

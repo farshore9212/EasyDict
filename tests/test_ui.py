@@ -505,3 +505,57 @@ def test_settings_ocr_language_choices(qtbot, store, monkeypatch):
     dlg.checks["ocr_merge_lines"].setChecked(False)
     s = dlg.collect()
     assert s.ocr_language == "zh-Hans-CN" and s.ocr_merge_lines is False
+
+
+def test_settings_add_and_remove_custom_services(qtbot, store):
+    from PySide6.QtCore import Qt
+    store.settings.collapsed_services = ["custom_openai:2"]
+    store.settings.service_order.append("custom_openai:2")
+    store.settings.service_options["custom_openai:2"] = {"name": "Old one", "base_url": "https://old.host/v1"}
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    assert "custom_openai:2" in dlg.editors
+    sid = dlg.add_custom_service("Groq", "https://api.groq.com/openai/v1")
+    assert sid == "custom_openai:3"
+    item = dlg.service_list.currentItem()
+    assert item.text() == "Groq" and item.checkState() == Qt.CheckState.Checked
+    assert dlg.remove_custom_btn.isEnabled()
+    editor = dlg.editors[sid]
+    assert editor.widgets["base_url"].text() == "https://api.groq.com/openai/v1"
+    editor.widgets["name"].setText("My Groq")                   # the list follows the typed name
+    assert item.text() == "My Groq"
+    editor.widgets["model"].setCurrentText("some-model")
+    editor.widgets["api_key"].setText("gsk")
+    # remove the older instance; built-in services cannot be removed
+    dlg.service_list.setCurrentItem(next(dlg.service_list.item(i) for i in range(dlg.service_list.count())
+                                         if dlg.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "custom_openai:2"))
+    dlg.remove_current_service()
+    dlg.service_list.setCurrentRow(0)
+    assert not dlg.remove_custom_btn.isEnabled()
+    count = dlg.service_list.count()
+    dlg.remove_current_service()
+    assert dlg.service_list.count() == count
+    s = dlg.collect()
+    assert "custom_openai:2" not in s.service_order and "custom_openai:2" not in s.service_options
+    assert s.collapsed_services == []
+    assert sid in s.service_order and sid in s.enabled_services
+    assert s.service_options[sid] | {"dict_mode": True} == {
+        "name": "My Groq", "api_key": "gsk", "base_url": "https://api.groq.com/openai/v1", "model": "some-model",
+        "reasoning_effort": "", "dict_mode": True}
+    # a new one does not reuse the id that was removed in this session
+    assert dlg.add_custom_service("", "") == "custom_openai:4"
+
+
+def test_cards_use_the_custom_service_name(qtbot, store):
+    ctrl = QueryController(store)
+    win = QueryWindow(store, ctrl, Speaker(store.settings), LIGHT)
+    qtbot.addWidget(win)
+    store.settings.service_options["custom_openai:2"] = {"name": "Groq"}
+    req = ctrl.make_request("hello")
+    win._on_started(1, req, ["custom_openai:2", "google"], [])
+    assert win.cards["custom_openai:2"].name_label.text() == "Groq"
+    assert win.cards["custom_openai:2"].markdown and not win.cards["google"].markdown
+    store.settings.service_options["custom_openai:2"]["name"] = "Groq 2"     # renamed in the settings
+    win._on_started(2, req, ["custom_openai:2", "google"], [])
+    assert win.cards["custom_openai:2"].name_label.text() == "Groq 2"
+    ctrl.shutdown()

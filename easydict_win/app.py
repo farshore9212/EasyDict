@@ -24,7 +24,7 @@ from .platform import autostart, ocr, selection
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
 from .query import QueryController
-from .services import SERVICE_CLASSES
+from .services import service_class, service_name
 from .ui.popup_button import PopupButton
 from .ui.query_window import QueryWindow
 from .ui.screenshot import ScreenshotSession
@@ -116,8 +116,7 @@ class EasydictApp(QObject):
 
         self.apply_settings(initial=True)
         if store.undecryptable:
-            names = "、".join(dict.fromkeys(getattr(SERVICE_CLASSES.get(sid), "name", sid)
-                                           for sid, _ in store.undecryptable))
+            names = "、".join(dict.fromkeys(service_name(sid, store.settings) for sid, _ in store.undecryptable))
             QTimer.singleShot(1500, lambda: self.notify(
                 f"无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}"))
         if not background and store.settings.show_window_on_startup:
@@ -129,7 +128,7 @@ class EasydictApp(QObject):
     def preload_services(self) -> None:
         s = self.store.settings
         for sid in s.ordered_enabled_services():
-            cls = SERVICE_CLASSES.get(sid)
+            cls = service_class(sid)
             if cls is not None:
                 cls.preload()
         ocr.preload(s.ocr_engine)

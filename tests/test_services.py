@@ -388,3 +388,43 @@ def test_local_model_think_block_is_hidden():
     r = make("ollama").run(SENT, ctx(partials))
     assert r.translation == "你今天好吗？"
     assert partials == ["你今天", "你今天好吗？"]                         # nothing shown while thinking
+
+
+# ---- several custom OpenAI-compatible services ------------------------------
+@respx.mock
+def test_custom_instances_have_their_own_options_and_names():
+    from easydict_win.services import (
+        CUSTOM_PRESETS,
+        is_custom_instance,
+        new_custom_id,
+        secret_keys,
+        service_class,
+        service_name,
+    )
+    s = Settings()
+    s.service_options = {
+        "custom_openai": {"base_url": "https://one.host/v1", "model": "m1", "api_key": "k1"},
+        "custom_openai:2": {"name": "Groq", "base_url": "https://two.host/openai/v1", "model": "m2", "api_key": "k2"},
+    }
+    first, second = service_class("custom_openai"), service_class("custom_openai:2")
+    assert second is not first and second is service_class("custom_openai:2") and second.id == "custom_openai:2"
+    assert issubclass(second, first) and [f.key for f in second.config_fields][0] == "name"
+    assert service_name("custom_openai", s) == "自定义 OpenAI 兼容" and service_name("custom_openai:2", s) == "Groq"
+    assert service_name("google", s) == "Google 翻译" and service_name("nope", s) == "nope"
+    assert service_class("custom_openai:") is None and service_class("unknown:2") is None
+    assert is_custom_instance("custom_openai:2") and not is_custom_instance("openai")
+    assert secret_keys("custom_openai:2") == {"api_key"}
+    assert new_custom_id(["custom_openai", "custom_openai:2", "custom_openai:3"]) == "custom_openai:4"
+    assert all(url.startswith("http") and name for name, url in CUSTOM_PRESETS)
+
+    one = respx.post("https://one.host/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "一"}}]}])))
+    two = respx.post("https://two.host/openai/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "二"}}]}])))
+    r1, r2 = first(s).run(SENT, ctx()), second(s).run(SENT, ctx())
+    assert (r1.translation, r1.service_id) == ("一", "custom_openai")
+    assert (r2.translation, r2.service_id) == ("二", "custom_openai:2")
+    assert json.loads(one.calls[0].request.content)["model"] == "m1"
+    assert json.loads(two.calls[0].request.content)["model"] == "m2"
+    assert two.calls[0].request.headers["Authorization"] == "Bearer k2"
+    assert not service_class("custom_openai:9")(s).is_configured()       # a new, empty instance

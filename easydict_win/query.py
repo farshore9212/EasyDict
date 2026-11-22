@@ -18,7 +18,15 @@ from .config import ConfigStore
 from .langdetect import detect
 from .languages import AUTO, pick_target
 from .net import normalize_proxy
-from .services import SERVICE_CLASSES, BaseService, Cancelled, QueryContext, QueryRequest, QueryResult, ServiceError
+from .services import (
+    BaseService,
+    Cancelled,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    service_class,
+)
 
 log = logging.getLogger(__name__)
 
@@ -249,15 +257,16 @@ class QueryController(QObject):
         self._ran = set()
         s = self.store.settings
         collapsed = set(s.collapsed_services) if s.skip_collapsed_services else set()
-        shown: list[str] = []
+        classes: dict[str, type[BaseService]] = {}
         for sid in s.ordered_enabled_services():
-            cls = SERVICE_CLASSES.get(sid)
+            cls = service_class(sid)
             if cls is not None and cls(s).accepts(req):
-                shown.append(sid)
+                classes[sid] = cls
+        shown = list(classes)
         deferred = [sid for sid in shown if sid in collapsed]
         self.warm_up()  # settings (proxy) may have changed since the last query
-        for sid in shown:
-            SERVICE_CLASSES[sid].preload()
+        for cls in classes.values():
+            cls.preload()
         self.started.emit(qid, req, shown, deferred)
         for sid in shown:
             if sid not in collapsed:
@@ -269,7 +278,7 @@ class QueryController(QObject):
         expanded). Results carry the current query id, so they are filtered like
         any other. ``force`` re-runs a service that already ran (retry)."""
         req, cancel = self.current_request, self._cancel
-        cls = SERVICE_CLASSES.get(service_id)
+        cls = service_class(service_id)
         if req is None or cancel is None or cls is None:
             return False
         if service_id in self._ran and not force:

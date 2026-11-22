@@ -35,9 +35,57 @@ SERVICE_CLASSES: dict[str, type[BaseService]] = {
 }
 
 
+# Extra instances of the custom OpenAI-compatible service: "custom_openai:2", ...
+CUSTOM_ID = CustomOpenAIService.id
+CUSTOM_PREFIX = CUSTOM_ID + ":"
+_instance_classes: dict[str, type[BaseService]] = {}
+
+# (name, base URL) for "add custom service". No model names: they change too often.
+CUSTOM_PRESETS: list[tuple[str, str]] = [
+    ("Groq", "https://api.groq.com/openai/v1"),
+    ("OpenRouter", "https://openrouter.ai/api/v1"),
+    ("硅基流动 SiliconFlow", "https://api.siliconflow.cn/v1"),
+    ("智谱 AI", "https://open.bigmodel.cn/api/paas/v4"),
+    ("Moonshot (Kimi)", "https://api.moonshot.cn/v1"),
+    ("阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    ("火山方舟（豆包）", "https://ark.cn-beijing.volces.com/api/v3"),
+    ("LM Studio（本地）", "http://localhost:1234/v1"),
+]
+
+
+def is_custom_instance(service_id: str) -> bool:
+    return service_id == CUSTOM_ID or service_id.startswith(CUSTOM_PREFIX)
+
 
 def service_class(service_id: str) -> type[BaseService] | None:
-    return SERVICE_CLASSES.get(service_id)
+    """The class for a service id; custom instances get their own subclass (services
+    read their options by class id)."""
+    cls = SERVICE_CLASSES.get(service_id)
+    if cls is None and service_id.startswith(CUSTOM_PREFIX) and len(service_id) > len(CUSTOM_PREFIX):
+        cls = _instance_classes.get(service_id)
+        if cls is None:
+            cls = type("CustomOpenAIInstance", (CustomOpenAIService,), {"id": service_id})
+            _instance_classes[service_id] = cls
+    return cls
+
+
+def service_name(service_id: str, settings=None) -> str:
+    """Display name: custom instances are named by the user."""
+    cls = service_class(service_id)
+    if cls is None:
+        return service_id
+    if settings is not None and is_custom_instance(service_id):
+        custom = str(settings.service_option(service_id, "name") or "").strip()
+        if custom:
+            return custom
+    return cls.name
+
+
+def new_custom_id(existing: list[str]) -> str:
+    n = 2
+    while f"{CUSTOM_PREFIX}{n}" in existing:
+        n += 1
+    return f"{CUSTOM_PREFIX}{n}"
 
 
 def secret_keys(service_id: str) -> set[str]:
@@ -48,5 +96,7 @@ def secret_keys(service_id: str) -> set[str]:
 
 __all__ = [
     "SERVICE_CLASSES", "BaseService", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
-    "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage", "secret_keys", "service_class",
+    "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
+    "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "is_custom_instance", "new_custom_id", "secret_keys",
+    "service_class", "service_name",
 ]

@@ -816,7 +816,7 @@ def _():
     f.setPixelSize(28)
     lbl.setFont(f)
     lbl.setWordWrap(True)
-    lbl.setFixedWidth(760)
+    lbl.setFixedWidth(600)
     lbl.setStyleSheet("background: white; color: black; padding: 20px;")
     lbl.adjustSize()
     png = image_to_png(lbl.grab().toImage())
@@ -824,7 +824,7 @@ def _():
     plain = ocr.recognize(png, "windows", lang="en", merge=False)
     info = {"merged": merged, "plain_lines": plain.count("\n") + 1}
     lines = merged.split("\n")
-    assert plain.count("\n") >= 5, info                    # the paragraph really was wrapped
+    assert info["plain_lines"] >= 5, info                   # the paragraph really was wrapped
     assert len(lines) == 4, info
     assert lines[0].startswith("Release") and lines[1].startswith("Easydict") and lines[1].endswith("request."), info
     assert len(lines[1].split()) == len(body.split()), info

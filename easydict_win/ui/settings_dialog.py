@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -34,7 +35,17 @@ from .. import __version__
 from ..config import Hotkeys, Settings
 from ..languages import LANGUAGE_CODES, display_name
 from ..platform.hotkey import HotkeyParseError, parse_hotkey
-from ..services import SERVICE_CLASSES, BaseService, ConfigField, QueryContext, ServiceError
+from ..services import (
+    CUSTOM_PREFIX,
+    CUSTOM_PRESETS,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    ServiceError,
+    new_custom_id,
+    service_class,
+    service_name,
+)
 
 HOTKEY_LABELS = {
     "input_translate": "输入翻译",
@@ -91,8 +102,8 @@ class ServiceEditor(QWidget):
         self.widgets: dict[str, QWidget] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
-        title = QLabel(f"<b>{cls.name}</b>")
-        lay.addWidget(title)
+        self.title = QLabel(f"<b>{service_name(cls.id, settings)}</b>")
+        lay.addWidget(self.title)
         if cls.description:
             desc = QLabel(cls.description)
             desc.setObjectName("Secondary")
@@ -144,6 +155,9 @@ class ServiceEditor(QWidget):
             combo.setEditable(True)
             combo.addItems(list(f.choices))
             combo.setCurrentText(str(val or ""))
+            line_edit = combo.lineEdit()
+            if f.placeholder and line_edit is not None:
+                line_edit.setPlaceholderText(f.placeholder)
             return combo
         line = QLineEdit(str(val or ""))
         if f.placeholder:
@@ -372,31 +386,90 @@ class SettingsDialog(QDialog):
         self.service_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.service_list.setFixedWidth(210)
         left.addWidget(self.service_list, 1)
+        # several OpenAI-compatible services (Groq, SiliconFlow, a local server...) side by side
+        self.add_custom_btn = QToolButton()
+        self.add_custom_btn.setText("添加自定义服务")
+        self.add_custom_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.add_custom_btn)
+        menu.addAction("空白（手动填写）").triggered.connect(lambda _=False: self.add_custom_service("", ""))
+        menu.addSeparator()
+        for name, url in CUSTOM_PRESETS:
+            menu.addAction(name).triggered.connect(lambda _=False, n=name, u=url: self.add_custom_service(n, u))
+        self.add_custom_btn.setMenu(menu)
+        self.remove_custom_btn = QPushButton("删除")
+        self.remove_custom_btn.setToolTip("删除选中的自定义服务（内置服务不能删除，取消勾选即可停用）")
+        self.remove_custom_btn.clicked.connect(self.remove_current_service)
+        row = QHBoxLayout()
+        row.addWidget(self.add_custom_btn, 1)
+        row.addWidget(self.remove_custom_btn)
+        left.addLayout(row)
         lay.addLayout(left)
         self.service_stack = QStackedWidget()
         lay.addWidget(self.service_stack, 1)
         self.editors: dict[str, ServiceEditor] = {}
         self.editor_pages: dict[str, QScrollArea] = {}
+        self.removed_services: set[str] = set()
         enabled = set(self.s.enabled_services)
         for sid in self.s.service_order:
-            cls = SERVICE_CLASSES.get(sid)
-            if cls is None:
-                continue
-            item = QListWidgetItem(cls.name)
-            item.setData(Qt.ItemDataRole.UserRole, sid)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
-            item.setCheckState(Qt.CheckState.Checked if sid in enabled else Qt.CheckState.Unchecked)
-            self.service_list.addItem(item)
-            editor = ServiceEditor(cls, self.s, self._test_http_client)
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setWidget(editor)
-            self.service_stack.addWidget(scroll)
-            self.editors[sid] = editor
-            self.editor_pages[sid] = scroll
+            self._add_service_row(sid, sid in enabled)
         self.service_list.currentItemChanged.connect(self._on_service_selected)
         self.service_list.setCurrentRow(0)
         return page
+
+    def _service_ids(self) -> list[str]:
+        return [self.service_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.service_list.count())]
+
+    def _add_service_row(self, sid: str, checked: bool) -> QListWidgetItem | None:
+        cls = service_class(sid)
+        if cls is None:
+            return None
+        item = QListWidgetItem(service_name(sid, self.s))
+        item.setData(Qt.ItemDataRole.UserRole, sid)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        self.service_list.addItem(item)
+        editor = ServiceEditor(cls, self.s, self._test_http_client)
+        name_edit = editor.widgets.get("name")
+        if isinstance(name_edit, QLineEdit):  # custom services: the list follows the typed name
+
+            def renamed(text: str, item=item, editor=editor, fallback=cls.name) -> None:
+                item.setText(text.strip() or fallback)
+                editor.title.setText(f"<b>{text.strip() or fallback}</b>")
+
+            name_edit.textChanged.connect(renamed)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(editor)
+        self.service_stack.addWidget(scroll)
+        self.editors[sid] = editor
+        self.editor_pages[sid] = scroll
+        return item
+
+    def add_custom_service(self, name: str, base_url: str) -> str:
+        """Add another OpenAI-compatible service (optionally from a preset); returns its id."""
+        sid = new_custom_id(self._service_ids() + list(self.s.service_order) + list(self.removed_services))
+        if name:
+            self.s.set_service_option(sid, "name", name)
+        if base_url:
+            self.s.set_service_option(sid, "base_url", base_url)
+        item = self._add_service_row(sid, True)
+        if item is not None:
+            self.service_list.setCurrentItem(item)
+            self.service_list.scrollToItem(item)
+        return sid
+
+    def remove_current_service(self) -> None:
+        item = self.service_list.currentItem()
+        sid = item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+        if not sid.startswith(CUSTOM_PREFIX):
+            return
+        self.service_list.takeItem(self.service_list.row(item))
+        page = self.editor_pages.pop(sid)
+        self.service_stack.removeWidget(page)
+        page.deleteLater()
+        self.editors.pop(sid)
+        self.removed_services.add(sid)
+        self.s.service_options.pop(sid, None)
 
     def _on_service_selected(self, item: QListWidgetItem | None, _prev=None) -> None:
         if item is None:
@@ -405,6 +478,7 @@ class SettingsDialog(QDialog):
         page = self.editor_pages.get(sid)
         if page is not None:
             self.service_stack.setCurrentWidget(page)
+        self.remove_custom_btn.setEnabled(sid.startswith(CUSTOM_PREFIX))
 
     def _test_http_client(self):
         """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog.
@@ -479,8 +553,12 @@ class SettingsDialog(QDialog):
             order.append(sid)
             if item.checkState() == Qt.CheckState.Checked:
                 enabled.append(sid)
-        s.service_order = order + [x for x in s.service_order if x not in order]
+        gone = self.removed_services
+        s.service_order = order + [x for x in s.service_order if x not in order and x not in gone]
         s.enabled_services = enabled
+        s.collapsed_services = [x for x in s.collapsed_services if x not in gone]
+        for sid in gone:
+            s.service_options.pop(sid, None)
         for editor in self.editors.values():
             editor.apply()
         return s

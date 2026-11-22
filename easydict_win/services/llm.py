@@ -253,11 +253,20 @@ class OllamaService(OpenAICompatService):
 class CustomOpenAIService(OpenAICompatService):
     id = "custom_openai"
     name = "自定义 OpenAI 兼容"
-    description = "任何兼容 OpenAI Chat Completions 的服务：Groq、智谱、硅基流动、LM Studio、OneAPI 等。"
+    description = ("任何兼容 OpenAI Chat Completions 的服务：Groq、智谱、硅基流动、LM Studio、OneAPI 等。"
+                   "可以添加多个（服务列表下方的“添加”）。")
     default_base = "https://api.example.com/v1"
     default_model = ""
     model_choices = ()
     key_required = False
+
+    @classmethod
+    def make_fields(cls) -> list[ConfigField]:
+        fields = super().make_fields()
+        for f in fields:
+            if f.key == "model":
+                f.placeholder = "模型名称，见服务商文档"
+        return [ConfigField("name", "显示名称", placeholder=cls.name), *fields]
     extra_fields = (
         ConfigField("reasoning_effort", "推理强度（可选）", kind="choice", default="",
                     choices=("", "none", "low", "medium", "high"),

@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 from ..config import ConfigStore
 from ..languages import AUTO, LANGUAGE_CODES, display_name
 from ..query import QueryController
-from ..services import SERVICE_CLASSES, QueryRequest, QueryResult
+from ..services import QueryRequest, QueryResult, service_class, service_name
 from .result_card import ResultCard
 from .theme import Palette, icon
 from .tts import Speaker
@@ -519,14 +519,16 @@ class QueryWindow(QWidget):
         collapsed = set(self.store.settings.collapsed_services)
         for index, sid in enumerate(service_ids):
             card = self.cards.get(sid)
+            name = service_name(sid, self.store.settings)
             if card is None:
-                cls = SERVICE_CLASSES[sid]
-                card = ResultCard(sid, cls.name, self.palette_, collapsed=sid in collapsed,
-                                  markdown=cls.kind == "ai")
+                cls = service_class(sid)
+                card = ResultCard(sid, name, self.palette_, collapsed=sid in collapsed,
+                                  markdown=cls is not None and cls.kind == "ai")
                 card.speak.connect(self.speaker.speak)
                 card.toggled.connect(self._on_card_toggled)
                 card.retry.connect(self.retry_service)
                 self.cards[sid] = card
+            card.name_label.setText(name)  # a custom service may have been renamed in the settings
             self.results_layout.removeWidget(card)
             self.results_layout.insertWidget(index, card)
             if deferred and sid in deferred:

@@ -46,7 +46,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 | Gemini | AI | API Key（默认 `gemini-3.5-flash-lite`） |
 | DeepSeek | AI | API Key（默认 `deepseek-flash`，可开启深度思考） |
 | Ollama | AI（本地） | 无需 Key，需本地运行 Ollama |
-| 自定义 OpenAI 兼容 | AI | API 地址 + 模型（Groq、智谱、硅基流动、LM Studio、OneAPI 等） |
+| 自定义 OpenAI 兼容 | AI | API 地址 + 模型（Groq、智谱、硅基流动、LM Studio、OneAPI 等）；可添加多个，内置常见服务商的地址预设 |
 | 微软翻译 (Azure) | 翻译 | 资源密钥 + 区域 |
 | 百度翻译 | 翻译 | APP ID + 密钥 |
 | 腾讯翻译君 | 翻译 | SecretId + SecretKey |

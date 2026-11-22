@@ -67,6 +67,9 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   `run()` wraps it and maps httpx errors to `ServiceError` (user-facing Chinese message). Use
   `ctx.http` (shared httpx client with the configured proxy) and `ctx.partial(text)` for streaming.
   Register new services in `services/__init__.py:SERVICE_CLASSES` **and** `config.py:DEFAULT_SERVICE_ORDER`.
+  Look classes up with `services.service_class(id)` and names with `service_name(id, settings)`, not
+  `SERVICE_CLASSES[id]`: users can add more custom OpenAI-compatible services (`custom_openai:2`, ...),
+  each a dynamic subclass with its own options and display name.
   `llm.py` holds the OpenAI-compatible family (OpenAI, DeepSeek, Ollama, custom), Gemini, and Claude.
 - **Settings (`config.py`)**: one `Settings` dataclass persisted as JSON in `%APPDATA%\Easydict`
   (override with `EASYDICT_CONFIG_DIR`, which tests use). Unknown keys/bad types are ignored on load.
