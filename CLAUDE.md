@@ -135,4 +135,10 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped; a
   trusted service's detected language that does not change the target is applied in place
   (`redetected` signal) instead of re-querying.
+- `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
+  `winreg.CreateKeyEx`, not `OpenKey`.
+- The packaged app must not contain dev tools: PyInstaller follows optional imports from the build
+  environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
+- An *active* query window is hidden only by losing activation; the mouse-hook "outside click" path is for
+  a window shown without activation. Otherwise clicking an IME candidate list hides the window mid-typing.
 

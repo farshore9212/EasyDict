@@ -67,7 +67,9 @@ def set_enabled(enabled: bool) -> bool:
         return False
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        # CreateKeyEx: a fresh user profile may not have the Run key yet (OpenKey then fails
+        # and launch-at-login silently did nothing; caught by the Windows e2e run)
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
                 winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, launch_command())
             else:

@@ -875,7 +875,7 @@ def _():
     try:
         autostart.sync(True)
         fresh = autostart.current_command()
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, autostart.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, autostart.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, autostart.VALUE_NAME, 0, winreg.REG_SZ, '"C:\\moved\\Easydict.exe" --background')
         autostart.sync(True)                               # stale path (moved portable folder) is rewritten
         repaired = autostart.current_command()
