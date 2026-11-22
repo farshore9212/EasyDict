@@ -227,7 +227,7 @@ class SettingsDialog(QDialog):
         self.setObjectName("SettingsDialog")
         self.setWindowTitle(tr("Easydict 设置"))
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.resize(720, 560)
+        self.resize(780, 580)
         self.original = settings
         self.s = copy.deepcopy(settings)
         self.hotkey_errors = hotkey_errors or {}
@@ -263,6 +263,7 @@ class SettingsDialog(QDialog):
         form.addRow(tr("第一语言"), self.first_lang)
         form.addRow(tr("第二语言"), self.second_lang)
         hint = QLabel(tr("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。"))
+        hint.setWordWrap(True)
         hint.setObjectName("Secondary")
         form.addRow("", hint)
 
@@ -297,6 +298,7 @@ class SettingsDialog(QDialog):
             s.ui_language)
         form.addRow(tr("界面语言"), self.ui_language)
         language_hint = QLabel(tr("更改界面语言后需要重新启动 Easydict。"))
+        language_hint.setWordWrap(True)
         language_hint.setObjectName("Secondary")
         form.addRow("", language_hint)
         self.theme = _choice_combo([("system", tr("跟随系统")), ("light", tr("浅色")), ("dark", tr("深色"))], s.theme)
@@ -319,6 +321,7 @@ class SettingsDialog(QDialog):
         self.ocr_language = _choice_combo(ocr_language_choices(s.ocr_language), s.ocr_language)
         form.addRow(tr("OCR 语言"), self.ocr_language)
         ocr_hint = QLabel(tr("仅 Windows OCR：列出系统已安装的识别语言；“自动”按第一、第二语言选择。"))
+        ocr_hint.setWordWrap(True)
         ocr_hint.setObjectName("Secondary")
         form.addRow("", ocr_hint)
         self.history_limit = QSpinBox()
@@ -371,6 +374,7 @@ class SettingsDialog(QDialog):
             self.hotkey_edits[key] = edit
         note = QLabel(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
                       "划词翻译通过模拟 Ctrl+C 获取选中文本。"))
+        note.setWordWrap(True)
         note.setObjectName("Secondary")
         form.addRow("", note)
         self.hotkey_status = QLabel("")
@@ -384,6 +388,7 @@ class SettingsDialog(QDialog):
                         "<table><tr><td style='padding-right:16px'><b>Enter / Shift+Enter</b></td>"
                         f"<td>{tr('查询 / 换行')}</td></tr>{rows}</table>")
         in_app.setTextFormat(Qt.TextFormat.RichText)
+        in_app.setWordWrap(True)
         form.addRow("", in_app)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -401,12 +406,11 @@ class SettingsDialog(QDialog):
         left.addWidget(tip)
         self.service_list = QListWidget()
         self.service_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.service_list.setFixedWidth(210)
+        self.service_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.service_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left.addWidget(self.service_list, 1)
         # several OpenAI-compatible services (Groq, SiliconFlow, a local server...) side by side
-        self.add_custom_btn = QToolButton()
-        self.add_custom_btn.setText(tr("添加自定义服务"))
-        self.add_custom_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.add_custom_btn = QPushButton(tr("添加自定义服务"))
         menu = QMenu(self.add_custom_btn)
         menu.addAction(tr("空白（手动填写）")).triggered.connect(lambda _=False: self.add_custom_service("", ""))
         menu.addSeparator()
@@ -430,6 +434,8 @@ class SettingsDialog(QDialog):
         enabled = set(self.s.enabled_services)
         for sid in self.s.service_order:
             self._add_service_row(sid, sid in enabled)
+        # wide enough for the longest name (English names are longer), within reason
+        self.service_list.setFixedWidth(min(270, max(210, self.service_list.sizeHintForColumn(0) + 28)))
         self.service_list.currentItemChanged.connect(self._on_service_selected)
         self.service_list.setCurrentRow(0)
         return page
@@ -442,6 +448,7 @@ class SettingsDialog(QDialog):
         if cls is None:
             return None
         item = QListWidgetItem(service_name(sid, self.s))
+        item.setToolTip(item.text())
         item.setData(Qt.ItemDataRole.UserRole, sid)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
         item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
@@ -454,6 +461,7 @@ class SettingsDialog(QDialog):
 
             def renamed(text: str, item=item, editor=editor, fallback=fallback) -> None:
                 item.setText(text.strip() or fallback)
+                item.setToolTip(item.text())
                 editor.title.setText(f"<b>{text.strip() or fallback}</b>")
 
             name_edit.textChanged.connect(renamed)

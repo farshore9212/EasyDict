@@ -270,3 +270,36 @@ def test_settings_store_the_interface_language(qtbot, store):
     assert [dlg.ui_language.itemData(i) for i in range(dlg.ui_language.count())] == ["system", "zh", "en"]
     dlg.ui_language.setCurrentIndex(dlg.ui_language.findData("en"))
     assert dlg.collect().ui_language == "en"
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lang):
+    """Check boxes and labels that are too long (English is longer) would be cut off at
+    the right edge behind a horizontal scroll bar."""
+    from PySide6.QtWidgets import QScrollArea, QTabWidget
+
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    from easydict_win.ui.theme import LIGHT, stylesheet
+    i18n.set_language(lang)
+    qapp.setStyleSheet(stylesheet(LIGHT, 14))
+    try:
+        dlg = SettingsDialog(store.settings)
+        qtbot.addWidget(dlg)
+        dlg.show()
+        qtbot.waitExposed(dlg)
+        tabs = dlg.findChildren(QTabWidget)[0]
+        overflow = {}
+        for index in range(tabs.count()):
+            tabs.setCurrentIndex(index)
+            rows = range(dlg.service_list.count()) if tabs.widget(index) is dlg.service_list.window() else [0]
+            for row in (range(dlg.service_list.count()) if index == 2 else rows):
+                if index == 2:
+                    dlg.service_list.setCurrentRow(row)
+                qapp.processEvents()
+                for area in tabs.currentWidget().findChildren(QScrollArea) + [tabs.currentWidget()]:
+                    if isinstance(area, QScrollArea) and area.isVisible() and area.horizontalScrollBar().maximum() > 0:
+                        overflow[(tabs.tabText(index), row)] = area.horizontalScrollBar().maximum()
+        assert not overflow, f"too wide by (px): {overflow}"
+        assert dlg.service_list.horizontalScrollBar().maximum() == 0
+    finally:
+        qapp.setStyleSheet("")

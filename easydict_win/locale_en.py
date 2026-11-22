@@ -115,9 +115,9 @@ EN: dict[str, str] = {
     "Anthropic Claude（console.anthropic.com 获取 API Key）。":
         "Anthropic Claude (get an API key at console.anthropic.com).",
     "单词使用词典模式（给出音标、释义和例句）":
-        "Dictionary mode for single words (pronunciation, meanings and examples)",
+        "Dictionary mode for single words",
     "推理强度": "Reasoning effort",
-    "深度思考（更慢，适合难句和长文）": "Deep thinking (slower; for difficult sentences and long texts)",
+    "深度思考（更慢，适合难句和长文）": "Deep thinking (slower, for difficult text)",
     "推理强度（可选）": "Reasoning effort (optional)",
     "模型": "Model",
     "API 地址": "API address",
@@ -220,7 +220,7 @@ EN: dict[str, str] = {
     "拖动鼠标选择要识别的区域，Esc 或右键取消": "Drag to select the area to recognize; Esc or right-click cancels",
     # ---- settings dialog
     "划词翻译（翻译选中文本）": "Translate selection",
-    "静默截图 OCR（结果复制到剪贴板）": "Silent screenshot OCR (result copied to the clipboard)",
+    "静默截图 OCR（结果复制到剪贴板）": "Silent OCR (copies the text)",
     "显示 / 隐藏窗口": "Show / hide the window",
     "翻译剪贴板内容": "Translate the clipboard",
     "自动": "Automatic",
@@ -262,24 +262,24 @@ EN: dict[str, str] = {
         "Delete the selected custom service (built-in services cannot be deleted; uncheck them instead)",
     "该服务无需配置。": "This service needs no configuration.",
     "鼠标划词后显示查询图标": "Show the query icon after selecting text with the mouse",
-    "鼠标悬停在图标上即查询（否则需点击）": "Query when the mouse hovers over the icon (otherwise on click)",
+    "鼠标悬停在图标上即查询（否则需点击）": "Query on hovering over the icon (otherwise on click)",
     "仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）":
-        "Only after selecting under the text cursor (I-beam), so dragging files etc. does not trigger it",
-    "划词 / 截图翻译时窗口显示在鼠标附近": "Show the window near the mouse for selection / screenshot translation",
+        "Only when selecting with the text cursor (I-beam)",
+    "划词 / 截图翻译时窗口显示在鼠标附近": "Show the window near the mouse (selection / screenshot)",
     "窗口高度随查询结果自动调整（最高不超过手动拖拽的高度）":
-        "Fit the window height to the results (up to the height you dragged it to)",
+        "Fit the window height to the results",
     "窗口失去焦点时自动隐藏（固定时除外）": "Hide the window when it loses focus (unless pinned)",
     "输入翻译时清空上次的输入": "Clear the previous input for input translate",
     "折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）":
-        "Collapsed services are queried only when expanded (saves the cost of paid AI services)",
+        "Query collapsed services only when expanded (saves AI costs)",
     "截图识别后自动翻译": "Translate automatically after screenshot recognition",
     "截图翻译时自动复制识别出的文字": "Copy the recognized text for screenshot translation",
-    "文字识别时把自动换行的文字合并成段落": "Join lines wrapped by the layout into paragraphs when recognizing text",
+    "文字识别时把自动换行的文字合并成段落": "Merge wrapped lines into paragraphs when recognizing text",
     "自动复制第一个翻译结果": "Copy the first result automatically",
     "查询单词时自动播放发音": "Play the pronunciation automatically for single words",
     "划词取词后恢复剪贴板原有内容": "Restore the clipboard after reading the selection",
     "记录查询历史（只保存在本机，可在“查询历史”窗口中搜索、收藏和清空）":
-        "Record the query history (stored on this computer only; search, star and clear it in the History window)",
+        "Record the query history (kept on this computer only)",
     "启动时显示窗口": "Show the window at startup",
     "开机自动启动": "Start with Windows",
     "清除": "Clear",
