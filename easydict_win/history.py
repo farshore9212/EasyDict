@@ -118,6 +118,12 @@ class HistoryStore:
         with self._db:
             self._db.executemany("DELETE FROM history WHERE id = ?", [(i,) for i in entry_ids])
 
+    def discard_unused(self, entry_id: int) -> bool:
+        """Delete an entry unless it is starred or has a result (an abandoned attempt)."""
+        with self._db:
+            cur = self._db.execute("DELETE FROM history WHERE id = ? AND favorite = 0 AND result = ''", (entry_id,))
+        return cur.rowcount > 0
+
     def clear(self, keep_favorites: bool = True) -> int:
         with self._db:
             cur = self._db.execute("DELETE FROM history" + (" WHERE favorite = 0" if keep_favorites else ""))
@@ -199,8 +205,9 @@ class HistoryRecorder(QObject):
         try:
             if previous is not None:
                 # The same text was dispatched again before any result arrived: the language
-                # was re-detected (or changed by the user). Don't keep the abandoned attempt.
-                self.history.delete([previous])
+                # was re-detected (or changed by the user). Don't keep the abandoned attempt
+                # -- unless the user starred it in the meantime.
+                self.history.discard_unused(previous)
             self._entry_id = self.history.add(req.text, req.from_lang, req.target)
             if self._entry_id is not None:
                 entry = self.history.get(self._entry_id)
@@ -224,16 +231,27 @@ class HistoryRecorder(QObject):
         self.changed.emit()
 
     def is_favorite(self, req: QueryRequest) -> bool:
-        entry = self.history.find(req.text, req.target)
+        try:
+            entry = self.history.find(req.text, req.target)
+        except sqlite3.Error:  # a damaged database must not break the query window
+            log.exception("could not read the history")
+            return False
         return entry is not None and entry.favorite
 
     def toggle_favorite(self, req: QueryRequest) -> bool:
         """Star / unstar a query (adds it even when recording is off). Returns the new state."""
-        entry = self.history.find(req.text, req.target)
-        entry_id = entry.id if entry is not None else self.history.add(req.text, req.from_lang, req.target)
-        if entry_id is None:
+        try:
+            entry = self.history.find(req.text, req.target)
+            entry_id = entry.id if entry is not None else self.history.add(req.text, req.from_lang, req.target)
+            if entry_id is None:
+                return False
+            favorite = not (entry is not None and entry.favorite)
+            if not favorite and not self.store.settings.history_enabled:
+                self.history.delete([entry_id])      # recording is off: it was only kept for the star
+            else:
+                self.history.set_favorite(entry_id, favorite)
+        except sqlite3.Error:
+            log.exception("could not update the history")
             return False
-        favorite = not (entry is not None and entry.favorite)
-        self.history.set_favorite(entry_id, favorite)
         self.changed.emit()
         return favorite

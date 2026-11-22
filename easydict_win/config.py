@@ -171,33 +171,49 @@ class ConfigStore:
         # file is kept as config.json.undecryptable.bak.
         self.undecryptable: list[tuple[str, str]] = []
         self._plain_secrets = False
+        self._backup_failed = False
         self.settings = self.load()
-        if dpapi.available() and (self._plain_secrets or self.undecryptable):
+        if dpapi.available() and (self._plain_secrets or (self.undecryptable and not self._backup_failed)):
             # encrypt plain-text keys from an older version / a hand edit right away, and
-            # report undecryptable ones only once
+            # report undecryptable ones only once (their ciphertext is in the backup)
             self.save()
 
     def load(self) -> Settings:
+        settings = Settings()
         try:
             # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
             data = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 settings = Settings.from_dict(data)
-                self._decrypt(settings)
-                return settings
         except FileNotFoundError:
-            pass
+            return settings
         except Exception:  # corrupt file: keep a backup and start fresh
             log.exception("failed to read %s", self.path)
             try:
                 self.path.replace(self.path.with_suffix(".json.bak"))
             except OSError:
                 pass
-        return Settings()
+            return Settings()
+        try:  # a problem here must not be mistaken for a corrupt file (which would reset everything)
+            self._decrypt(settings)
+            self._normalize(settings)
+        except Exception:
+            log.exception("could not post-process the settings")
+        return settings
+
+    @staticmethod
+    def _normalize(settings: Settings) -> None:
+        from .services import normalize_options
+        for sid in list(settings.service_options):
+            options = settings.service_options[sid]
+            if isinstance(options, dict):
+                normalize_options(sid, options)
+                if not options:
+                    del settings.service_options[sid]
 
     def _decrypt(self, settings: Settings) -> None:
         from .services import secret_keys  # not at import time: services import this module
-        self.undecryptable, self._plain_secrets = [], False
+        self.undecryptable, self._plain_secrets, self._backup_failed = [], False, False
         for sid, options in settings.service_options.items():
             if not isinstance(options, dict):
                 continue
@@ -213,9 +229,20 @@ class ConfigStore:
                     self._plain_secrets = True
         if self.undecryptable:
             try:
-                shutil.copy2(self.path, self.path.with_suffix(".json.undecryptable.bak"))
+                shutil.copy2(self.path, self._free_backup_path())
             except OSError:
+                # without a backup the file keeps the only copy of the ciphertext: do not
+                # rewrite it on our own (see __init__)
+                self._backup_failed = True
                 log.exception("could not back up %s", self.path)
+
+    def _free_backup_path(self) -> Path:
+        """config.json.undecryptable.bak, or .2.bak ... when an earlier backup exists."""
+        candidate, n = self.path.with_suffix(".json.undecryptable.bak"), 1
+        while candidate.exists():
+            n += 1
+            candidate = self.path.with_suffix(f".json.undecryptable.{n}.bak")
+        return candidate
 
     @staticmethod
     def _encrypted(data: dict[str, Any]) -> dict[str, Any]:

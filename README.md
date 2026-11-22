@@ -132,7 +132,7 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
 ## 开发
 
 ```powershell
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt   # 加 -c constraints.txt 可安装与发布版完全相同的依赖版本
 python -m pytest -q                       # 单元测试（Linux 上设置 QT_QPA_PLATFORM=offscreen）
 ruff check easydict_win tests scripts      # lint
 mypy easydict_win                          # 类型检查

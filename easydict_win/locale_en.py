@@ -124,8 +124,9 @@ EN: dict[str, str] = {
     "推理强度 (effort)": "Reasoning effort",
     "API 地址（可选）": "API address (optional)",
     "模型没有返回内容": "The model returned no content",
-    "仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可":
-        "Only for reasoning models (GPT-5 and later, o-series); lower is faster, low is enough for translation",
+    "仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可。default = 不发送该参数":
+        "Only for reasoning models (GPT-5 and later, o-series); lower is faster, low is enough for translation. "
+        "default = do not send the parameter",
     "模型名称，见服务商文档": "Model name, see the provider's documentation",
     "显示名称": "Display name",
     "留空则不发送 reasoning_effort 参数": "Leave empty to send no reasoning_effort parameter",

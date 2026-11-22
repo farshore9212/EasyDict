@@ -65,7 +65,7 @@ def build_prompt(req: QueryRequest, dict_mode: bool) -> tuple[str, str]:
     return template.format(src=src, tgt=tgt), req.text
 
 
-_GPT_RE = re.compile(r"gpt-(\d+)")
+_GPT_RE = re.compile(r"gpt-(\d+)(?!\d)")
 
 
 def is_reasoning_model(model: str) -> bool:
@@ -74,7 +74,7 @@ def is_reasoning_model(model: str) -> bool:
     if m.startswith(("o1", "o3", "o4")):
         return True
     gpt = _GPT_RE.match(m)
-    return gpt is not None and int(gpt.group(1)) >= 5
+    return gpt is not None and 5 <= int(gpt.group(1)) < 30    # Azure names GPT-3.5 "gpt-35-turbo"
 
 
 def supports_temperature(model: str) -> bool:
@@ -161,8 +161,8 @@ class OpenAICompatService(LLMService):
     # Reasoning models think at "medium" by default, which is slow for a translation.
     extra_fields: tuple[ConfigField, ...] = (
         ConfigField("reasoning_effort", N_("推理强度"), kind="choice", default="low",
-                    choices=("none", "low", "medium", "high"),
-                    help=N_("仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可")),
+                    choices=("none", "low", "medium", "high", "default"),
+                    help=N_("仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可。default = 不发送该参数")),
     )
 
     @classmethod
@@ -179,7 +179,9 @@ class OpenAICompatService(LLMService):
     def extra_body(self, model: str) -> dict[str, Any]:
         """Provider-specific request parameters."""
         effort = self.option("reasoning_effort")
-        return {"reasoning_effort": effort} if effort and is_reasoning_model(model) else {}
+        if not effort or effort == "default" or not is_reasoning_model(model):
+            return {}
+        return {"reasoning_effort": effort}
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

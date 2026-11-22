@@ -79,7 +79,7 @@ def image_to_png(img: QImage) -> bytes:
     if img.height() < 80 or img.width() < 120:
         img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
                          Qt.TransformationMode.SmoothTransformation)
-    elif max(img.width(), img.height()) > OCR_MAX_DIMENSION:   # e.g. a huge image from the clipboard
+    if max(img.width(), img.height()) > OCR_MAX_DIMENSION:   # a huge clipboard image, a very wide strip
         img = img.scaled(OCR_MAX_DIMENSION, OCR_MAX_DIMENSION, Qt.AspectRatioMode.KeepAspectRatio,
                          Qt.TransformationMode.SmoothTransformation)
     data = QByteArray()
@@ -579,6 +579,13 @@ def _set_app_user_model_id() -> None:
             pass
 
 
+def system_ui_language() -> str:
+    """The Windows display language. ``QLocale.system().name()`` is the regional *format*,
+    which differs for e.g. a Chinese Windows set to English (United States) formats."""
+    languages = QLocale.system().uiLanguages()
+    return languages[0] if languages else QLocale.system().name()
+
+
 def install_qt_translation(qapp: QApplication) -> bool:
     """Qt's own strings (standard dialog buttons such as Yes/No, context menus of text
     boxes) in Chinese when the interface is Chinese; Qt's source strings are English."""
@@ -635,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("single-instance server failed: %s", server.errorString())
 
     store = ConfigStore()
-    i18n.set_language(i18n.resolve(store.settings.ui_language, QLocale.system().name()))
+    i18n.set_language(i18n.resolve(store.settings.ui_language, system_ui_language()))
     install_qt_translation(qapp)
     app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
 

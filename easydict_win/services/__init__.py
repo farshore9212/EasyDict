@@ -89,6 +89,33 @@ def new_custom_id(existing: list[str]) -> str:
     return f"{CUSTOM_PREFIX}{n}"
 
 
+# Values that an earlier version stored as its defaults (0.1.0 wrote every field on Save) and
+# that have been retired by the provider since: dropped on load so the current default applies.
+RETIRED_DEFAULTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("openai", "model"): ("gpt-4.1-mini",),
+    ("gemini", "model"): ("gemini-2.5-flash",),
+    ("deepseek", "model"): ("deepseek-chat", "deepseek-reasoner"),
+    ("deepseek", "base_url"): ("https://api.deepseek.com/v1",),
+}
+
+
+def normalize_options(service_id: str, options: dict) -> bool:
+    """Drop stored options that only repeat a default (current or retired), so that defaults
+    updated in a later version reach existing users. Returns True if anything changed."""
+    cls = service_class(service_id)
+    if cls is None:
+        return False
+    changed = False
+    if service_id == "deepseek" and options.get("model") == "deepseek-reasoner":
+        options["thinking"] = True          # the reasoner model is now a request parameter
+    for f in cls.config_fields:
+        if f.key in options and (options[f.key] == f.default
+                                 or options[f.key] in RETIRED_DEFAULTS.get((service_id, f.key), ())):
+            del options[f.key]
+            changed = True
+    return changed
+
+
 def secret_keys(service_id: str) -> set[str]:
     """Option keys of a service that hold secrets (stored encrypted, see config.ConfigStore)."""
     cls = service_class(service_id)
@@ -98,6 +125,7 @@ def secret_keys(service_id: str) -> set[str]:
 __all__ = [
     "SERVICE_CLASSES", "BaseService", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
     "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
-    "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "is_custom_instance", "new_custom_id", "secret_keys",
+    "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "RETIRED_DEFAULTS", "is_custom_instance", "new_custom_id",
+    "normalize_options", "secret_keys",
     "service_class", "service_name",
 ]

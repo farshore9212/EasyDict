@@ -232,3 +232,18 @@ def test_mouse_watcher_reinstalls_through_the_watchdog(qapp, monkeypatch):
     assert installs[-2:] == ["remove", "install"]
     w.stop()
     assert not w._timer.isActive()
+
+
+def test_merge_lines_stays_fast_on_long_text_without_spaces():
+    """Regression: the hyphen check rescanned the whole text for every joined line (cubic:
+    80 lines of Chinese took 3 s, a tall clipboard image tens of seconds)."""
+    import time
+
+    from easydict_win.platform.ocr import merge_lines
+    line = "这是一段很长的没有空格的中文文本用来测试合并换行的性能表现是否正常" + "测" * 12
+    lines = _layout([line] * 120)      # the old code needed ~10 s for this; now a few milliseconds
+    start = time.perf_counter()
+    merged = merge_lines(lines)
+    elapsed = time.perf_counter() - start
+    assert merged == line * 120
+    assert elapsed < 1.0, f"{elapsed:.2f}s"

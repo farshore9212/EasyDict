@@ -178,3 +178,53 @@ def test_history_window_lists_searches_and_edits(qtbot, monkeypatch):
     win.clear()
     assert sorted(texts()) == ["banana", "cherry"]                     # favourites are kept
     h.close()
+
+
+def test_starred_or_answered_entries_survive_a_repeated_dispatch(store):
+    """Regression: a query that got no result, was starred and then queried again lost its star
+    (the 'abandoned attempt' cleanup deleted the row)."""
+    ctrl, history, rec = _recorder(store)
+    req = QueryRequest("serendipity", "auto", "zh-Hans", "en")
+    ctrl.started.emit(1, req, [], [])                        # offline: no result arrives
+    assert rec.toggle_favorite(req) is True
+    ctrl.started.emit(2, req, [], [])                        # Enter again / Ctrl+R / settings saved
+    entry = history.find("serendipity", "zh-Hans")
+    assert entry is not None and entry.favorite and entry.count == 2
+    ctrl.started.emit(3, QueryRequest("serendipity", "auto", "en", "zh-Hans"), [], [])   # re-detected
+    assert history.find("serendipity", "zh-Hans").favorite   # the starred attempt is kept as well
+    assert history.discard_unused(entry.id) is False
+    ctrl.shutdown()
+
+
+def test_unstarring_while_recording_is_off_removes_the_entry(store):
+    ctrl, history, rec = _recorder(store)
+    store.settings.history_enabled = False
+    req = QueryRequest("private", "auto", "zh-Hans", "en")
+    assert rec.toggle_favorite(req) is True and history.count() == 1
+    assert rec.toggle_favorite(req) is False and history.count() == 0     # it was only kept for the star
+    store.settings.history_enabled = True
+    ctrl.started.emit(1, req, [], [])
+    rec.toggle_favorite(req)
+    assert rec.toggle_favorite(req) is False and history.count() == 1     # recorded history stays
+    ctrl.shutdown()
+
+
+def test_a_broken_database_does_not_break_the_query_window(qtbot, store):
+    """Regression: is_favorite() raised inside QueryWindow._on_started, before the cards were built."""
+    from easydict_win.ui.query_window import QueryWindow
+    from easydict_win.ui.theme import LIGHT
+    from easydict_win.ui.tts import Speaker
+    ctrl, history, rec = _recorder(store)
+    win = QueryWindow(store, ctrl, Speaker(store.settings), LIGHT)
+    qtbot.addWidget(win)
+    win.recorder = rec
+    history.close()                                          # every statement raises sqlite3.Error now
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    win.set_text("hello")
+    ctrl.started.emit(1, req, ["google"], [])
+    assert list(win.cards) == ["google"]
+    assert rec.is_favorite(req) is False and rec.toggle_favorite(req) is False
+    win.toggle_favorite()
+    assert not win.favorite
+    ctrl.shutdown()

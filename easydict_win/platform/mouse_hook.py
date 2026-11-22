@@ -165,8 +165,9 @@ class MouseSelectionWatcher(QObject):
         Called by a timer on the GUI thread while started; returns True after a reinstall."""
         if not self._timer.isActive():
             return False
+        events = self._events[0]      # before the position: an event in between must not look like silence
         pos = QCursor.pos()
-        if not self._watchdog.should_reinstall((pos.x(), pos.y()), self._events[0], time.monotonic(), self.running):
+        if not self._watchdog.should_reinstall((pos.x(), pos.y()), events, time.monotonic(), self.running):
             return False
         log.warning("mouse hook stopped receiving events; reinstalling it")
         self._remove()

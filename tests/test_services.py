@@ -428,3 +428,41 @@ def test_custom_instances_have_their_own_options_and_names():
     assert json.loads(two.calls[0].request.content)["model"] == "m2"
     assert two.calls[0].request.headers["Authorization"] == "Bearer k2"
     assert not service_class("custom_openai:9")(s).is_configured()       # a new, empty instance
+
+
+def test_reasoning_model_detection_edge_cases():
+    from easydict_win.services.llm import is_reasoning_model
+    for name in ("gpt-5", "gpt-5.4-mini", "gpt-6-luna", "openai/gpt-6.2-sol", "o3-mini", "GPT-5-mini"):
+        assert is_reasoning_model(name), name
+    # Azure deployment names: "gpt-35-turbo" is GPT-3.5, not GPT-35
+    for name in ("gpt-35-turbo", "gpt-4.1-mini", "gpt-4o", "gpt-4-32k", "qwen3", "deepseek-flash", ""):
+        assert not is_reasoning_model(name), name
+
+
+@respx.mock
+def test_reasoning_effort_can_be_left_to_the_model():
+    route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("openai", api_key="k", reasoning_effort="default").run(SENT, ctx())
+    body = json.loads(route.calls[0].request.content)
+    assert "reasoning_effort" not in body and "temperature" not in body
+
+
+def test_editor_stores_only_what_differs_from_the_defaults(qtbot):
+    from easydict_win.services import service_class
+    from easydict_win.ui.settings_dialog import ServiceEditor
+    s = Settings()
+    editor = ServiceEditor(service_class("openai"), s, lambda: None)
+    qtbot.addWidget(editor)
+    editor.apply()
+    assert "openai" not in s.service_options                 # nothing typed: nothing pinned
+    editor.widgets["api_key"].setText("sk-1")
+    editor.widgets["model"].setCurrentText("gpt-6.2-sol")
+    editor.widgets["dict_mode"].setChecked(False)
+    editor.apply()
+    assert s.service_options["openai"] == {"api_key": "sk-1", "model": "gpt-6.2-sol", "dict_mode": False}
+    editor.widgets["model"].setCurrentText("gpt-6-luna")     # back to the default: no longer stored
+    editor.widgets["dict_mode"].setChecked(True)
+    editor.apply()
+    assert s.service_options["openai"] == {"api_key": "sk-1"}
+    assert service_class("openai")(s).option("model") == "gpt-6-luna"

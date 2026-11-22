@@ -12,7 +12,7 @@ concurrently. UI source strings and README are Chinese (English UI via `i18n.py`
 ## Commands
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt   # CI adds: -c constraints.txt (exact versions)
 python -m easydict_win                      # run (flags: --background, --text "...", --ocr, --selftest [report.json])
 
 # tests — on Linux/headless always set the offscreen platform
@@ -187,6 +187,14 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - Windows silently removes a slow `WH_MOUSE_LL` hook. `mouse_hook.HookWatchdog` (cursor moved but the hook
   counted no events) reinstalls it, rate limited because the cursor also moves without hook events
   (elevated windows, `SetCursorPos`).
+- `ServiceEditor.apply()` stores only options that differ from the field default, and
+  `services.normalize_options()` drops stored values equal to a current or retired default on load
+  (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add the old
+  name there -- otherwise everyone who ever pressed Save keeps the dead model.
+- History rows are deleted automatically only through `HistoryStore.discard_unused()` (never a starred
+  or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+- Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
+  did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).

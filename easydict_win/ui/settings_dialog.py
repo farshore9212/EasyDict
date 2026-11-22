@@ -174,6 +174,9 @@ class ServiceEditor(QWidget):
         return line
 
     def apply(self) -> None:
+        """Store what differs from the defaults. Defaults are not written, so a later
+        version can change them (model names are retired every few months)."""
+        options = self.settings.service_options.setdefault(self.cls.id, {})
         for f in self.cls.config_fields:
             w = self.widgets[f.key]
             value: bool | str
@@ -185,7 +188,12 @@ class ServiceEditor(QWidget):
                 value = w.text().strip()
             else:  # pragma: no cover - _make_field only creates the three kinds
                 continue
-            self.settings.set_service_option(self.cls.id, f.key, value)
+            if value == f.default:
+                options.pop(f.key, None)
+            else:
+                options[f.key] = value
+        if not options:
+            del self.settings.service_options[self.cls.id]
 
     def run_test(self) -> None:
         self.apply()

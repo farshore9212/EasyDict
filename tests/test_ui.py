@@ -539,9 +539,10 @@ def test_settings_add_and_remove_custom_services(qtbot, store):
     assert "custom_openai:2" not in s.service_order and "custom_openai:2" not in s.service_options
     assert s.collapsed_services == []
     assert sid in s.service_order and sid in s.enabled_services
-    assert s.service_options[sid] | {"dict_mode": True} == {
-        "name": "My Groq", "api_key": "gsk", "base_url": "https://api.groq.com/openai/v1", "model": "some-model",
-        "reasoning_effort": "", "dict_mode": True}
+    # only what differs from the defaults is stored (so later versions can change the defaults)
+    assert s.service_options[sid] == {
+        "name": "My Groq", "api_key": "gsk", "base_url": "https://api.groq.com/openai/v1", "model": "some-model"}
+    assert "openai" not in s.service_options and "google" not in s.service_options
     # a new one does not reuse the id that was removed in this session
     assert dlg.add_custom_service("", "") == "custom_openai:4"
 

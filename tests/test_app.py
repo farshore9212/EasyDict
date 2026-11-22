@@ -344,3 +344,39 @@ def test_history_is_recorded_and_reopened_from_the_app(app, qtbot):
     app.controller.started.emit(8, QueryRequest("world", "auto", "zh-Hans", "en"), ["google"], [])
     assert win.tree.topLevelItemCount() == 2
     win.close()
+
+
+def test_wide_strips_stay_within_the_ocr_size_limit():
+    """Regression: the 2x upscale for small captures skipped the size cap (a 5120x60 strip
+    became 10240 px wide, over what Windows OCR accepts)."""
+    from PySide6.QtGui import QImage
+
+    from easydict_win import app as app_module
+    png = image_to_png(_white_image(5120, 60))
+    img = QImage.fromData(png)
+    assert img.width() == app_module.OCR_MAX_DIMENSION and img.height() >= 60
+
+
+def test_system_ui_language_prefers_the_display_language(monkeypatch):
+    from PySide6.QtCore import QLocale
+
+    from easydict_win import app as app_module
+    from easydict_win import i18n
+
+    class Chinese:  # Chinese Windows with English (United States) regional formats
+        def uiLanguages(self):  # noqa: N802
+            return ["zh-Hans-CN", "zh-CN"]
+
+        def name(self):
+            return "en_US"
+
+    monkeypatch.setattr(QLocale, "system", staticmethod(lambda: Chinese()))
+    assert app_module.system_ui_language() == "zh-Hans-CN"
+    assert i18n.resolve("system", app_module.system_ui_language()) == "zh"
+
+    class NoList(Chinese):
+        def uiLanguages(self):  # noqa: N802
+            return []
+
+    monkeypatch.setattr(QLocale, "system", staticmethod(lambda: NoList()))
+    assert i18n.resolve("system", app_module.system_ui_language()) == "en"

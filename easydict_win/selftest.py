@@ -24,7 +24,7 @@ CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", 
 # On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
 # would otherwise pass silently ("no engine" / empty engine list).
 if sys.platform == "win32":
-    CRITICAL |= {"ocr", "mouse_hook", "send_input", "tts", "secrets"}
+    CRITICAL |= {"ocr", "mouse_hook", "send_input", "tts", "secrets", "media", "qt_translation"}
 
 
 def _check(results: dict, name: str, fn: Callable[[], object]) -> None:

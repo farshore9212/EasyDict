@@ -123,7 +123,7 @@ def test_secrets_from_another_user_are_dropped_with_a_backup(tmp_path, fake_dpap
     fake_dpapi["user"] = "bob"                       # the file was copied to another account
     other = ConfigStore(tmp_path)
     assert sorted(other.undecryptable) == [("deepl", "api_key"), ("openai", "api_key")]
-    assert other.settings.service_option("openai", "api_key") == ""
+    assert not other.settings.service_option("openai", "api_key")
     assert other.settings.first_language == "ja"     # everything else is kept
     backup = tmp_path / "config.json.undecryptable.bak"
     assert backup.exists() and "dpapi:" in backup.read_text(encoding="utf-8")
@@ -152,3 +152,76 @@ def test_real_dpapi_round_trip():
     tampered = blob[:-8] + ("AAAAAAA=" if not blob.endswith("AAAAAAA=") else "BBBBBBB=")
     assert dpapi.unprotect(tampered) is None
     assert dpapi.unprotect(dpapi.PREFIX + "not base64!") is None
+
+
+def test_a_second_undecryptable_backup_does_not_overwrite_the_first(tmp_path, fake_dpapi):
+    store = ConfigStore(tmp_path)
+    store.settings.set_service_option("openai", "api_key", "sk-alice")
+    store.save()
+    fake_dpapi["user"] = "bob"
+    bob = ConfigStore(tmp_path)                        # alice's ciphertext -> config.json.undecryptable.bak
+    bob.settings.set_service_option("openai", "api_key", "sk-bob")
+    bob.save()
+    fake_dpapi["user"] = "carol"
+    ConfigStore(tmp_path)                              # bob's ciphertext -> a second backup
+    first = json.loads((tmp_path / "config.json.undecryptable.bak").read_text(encoding="utf-8"))
+    second = json.loads((tmp_path / "config.json.undecryptable.2.bak").read_text(encoding="utf-8"))
+    fake_dpapi["user"] = "alice"
+    assert dpapi.unprotect(first["service_options"]["openai"]["api_key"]) == "sk-alice"
+    fake_dpapi["user"] = "bob"
+    assert dpapi.unprotect(second["service_options"]["openai"]["api_key"]) == "sk-bob"
+
+
+def test_undecryptable_secrets_are_not_rewritten_when_the_backup_fails(tmp_path, fake_dpapi, monkeypatch):
+    import shutil
+    store = ConfigStore(tmp_path)
+    store.settings.set_service_option("openai", "api_key", "sk-alice")
+    store.save()
+    before = (tmp_path / "config.json").read_text(encoding="utf-8")
+    fake_dpapi["user"] = "bob"
+
+    def no_space(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", no_space)
+    other = ConfigStore(tmp_path)
+    assert other.undecryptable == [("openai", "api_key")]
+    assert (tmp_path / "config.json").read_text(encoding="utf-8") == before      # the only copy survives
+
+
+def test_problems_after_parsing_do_not_reset_the_settings(tmp_path, fake_dpapi, monkeypatch):
+    store = ConfigStore(tmp_path)
+    store.settings.first_language = "ja"
+    store.settings.set_service_option("openai", "api_key", "sk")
+    store.save()
+
+    def broken(value):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(dpapi, "unprotect", broken)
+    again = ConfigStore(tmp_path)
+    assert again.settings.first_language == "ja"                # not treated as a corrupt file
+    assert (tmp_path / "config.json").exists() and not (tmp_path / "config.json.bak").exists()
+
+
+def test_stored_defaults_of_older_versions_are_dropped_on_load(tmp_path):
+    """0.1.0 wrote every field on Save, pinning model names that have been retired since."""
+    (tmp_path / "config.json").write_text(json.dumps({"service_options": {
+        "openai": {"api_key": "sk", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini", "dict_mode": True},
+        "deepseek": {"api_key": "ds", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-reasoner"},
+        "gemini": {"api_key": "", "model": "gemini-2.5-flash", "base_url": "https://generativelanguage.googleapis.com"},
+        "ollama": {"model": "llama3.2", "base_url": "http://localhost:11434/v1"},
+        "claude": {"model": "claude-sonnet-5-5", "effort": "low"},
+    }}), encoding="utf-8")
+    s = ConfigStore(tmp_path).settings
+    assert s.service_options == {
+        "openai": {"api_key": "sk"},                               # the old default model is gone
+        "deepseek": {"api_key": "ds", "thinking": True},           # the reasoner became a parameter
+        "ollama": {"model": "llama3.2"},                           # a real choice is kept
+        "claude": {"model": "claude-sonnet-5-5"},
+    }
+    from easydict_win.services import service_class
+    assert service_class("openai")(s).option("model") == "gpt-6-luna"
+    assert service_class("deepseek")(s).option("model") == "deepseek-flash"
+    assert service_class("deepseek")(s).endpoint() == "https://api.deepseek.com/chat/completions"
+    assert service_class("gemini")(s).option("model") == "gemini-3.5-flash-lite"

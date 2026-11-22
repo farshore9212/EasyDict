@@ -38,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 
       - name: Ruff
         run: ruff check easydict_win tests scripts
@@ -69,7 +69,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 
       # Opt-in: the Windows Update download usually takes longer than 10 minutes, so it only
       # runs on a manual dispatch; the Chinese OCR e2e scenario skips itself without the pack.

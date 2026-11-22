@@ -93,7 +93,8 @@ def _first_token_units(text: str) -> int:
 
 
 def _join_wrapped(a: str, b: str) -> str:
-    hyphenated = re.search(r"(\S*[A-Za-z])-$", a)
+    # only the tail: this runs once per joined line, on the whole text so far
+    hyphenated = re.search(r"(\S*[A-Za-z])-$", a[-64:]) if a.endswith("-") else None
     if hyphenated and re.match(r"[a-z]", b):
         # "transla-" + "tion"; a compound that was broken at its own hyphen keeps it
         return (a if "-" in hyphenated.group(1) else a[:-1]) + b
