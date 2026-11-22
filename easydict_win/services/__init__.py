@@ -34,7 +34,19 @@ SERVICE_CLASSES: dict[str, type[BaseService]] = {
     )
 }
 
+
+
+def service_class(service_id: str) -> type[BaseService] | None:
+    return SERVICE_CLASSES.get(service_id)
+
+
+def secret_keys(service_id: str) -> set[str]:
+    """Option keys of a service that hold secrets (stored encrypted, see config.ConfigStore)."""
+    cls = service_class(service_id)
+    return {f.key for f in cls.config_fields if f.kind == "secret"} if cls is not None else set()
+
+
 __all__ = [
     "SERVICE_CLASSES", "BaseService", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
-    "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
+    "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage", "secret_keys", "service_class",
 ]

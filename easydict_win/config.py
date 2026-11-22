@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
+
+from .platform import dpapi
 
 log = logging.getLogger(__name__)
 
@@ -148,20 +151,36 @@ class Settings:
 
 
 class ConfigStore:
-    """Load/save :class:`Settings` atomically."""
+    """Load/save :class:`Settings` atomically.
+
+    Secret service options (API keys) are plain text in memory and encrypted with DPAPI in
+    the file (Windows; see platform/dpapi.py). Plain-text secrets from older versions or
+    hand edits are accepted and encrypted on the next save.
+    """
 
     def __init__(self, directory: Path | None = None) -> None:
         self.directory = directory or config_dir()
         self.path = self.directory / "config.json"
         self._lock = threading.Lock()
+        # (service id, option key) of secrets that could not be decrypted: the file was
+        # copied from another Windows user or computer. They are empty now; the original
+        # file is kept as config.json.undecryptable.bak.
+        self.undecryptable: list[tuple[str, str]] = []
+        self._plain_secrets = False
         self.settings = self.load()
+        if dpapi.available() and (self._plain_secrets or self.undecryptable):
+            # encrypt plain-text keys from an older version / a hand edit right away, and
+            # report undecryptable ones only once
+            self.save()
 
     def load(self) -> Settings:
         try:
             # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
             data = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
-                return Settings.from_dict(data)
+                settings = Settings.from_dict(data)
+                self._decrypt(settings)
+                return settings
         except FileNotFoundError:
             pass
         except Exception:  # corrupt file: keep a backup and start fresh
@@ -172,15 +191,52 @@ class ConfigStore:
                 pass
         return Settings()
 
+    def _decrypt(self, settings: Settings) -> None:
+        from .services import secret_keys  # not at import time: services import this module
+        self.undecryptable, self._plain_secrets = [], False
+        for sid, options in settings.service_options.items():
+            if not isinstance(options, dict):
+                continue
+            secrets = secret_keys(sid)
+            for key, value in options.items():
+                if dpapi.is_protected(value):
+                    plain = dpapi.unprotect(value)
+                    if plain is None:
+                        log.warning("cannot decrypt %s.%s (config from another user or computer?)", sid, key)
+                        self.undecryptable.append((sid, key))
+                    options[key] = plain or ""
+                elif key in secrets and isinstance(value, str) and value:
+                    self._plain_secrets = True
+        if self.undecryptable:
+            try:
+                shutil.copy2(self.path, self.path.with_suffix(".json.undecryptable.bak"))
+            except OSError:
+                log.exception("could not back up %s", self.path)
+
+    @staticmethod
+    def _encrypted(data: dict[str, Any]) -> dict[str, Any]:
+        """``Settings.to_dict()`` with the secret options encrypted (in place)."""
+        from .services import secret_keys
+        for sid, options in data.get("service_options", {}).items():
+            if not isinstance(options, dict):
+                continue
+            for key in secret_keys(sid):
+                value = options.get(key)
+                if isinstance(value, str) and value:
+                    options[key] = dpapi.protect(value)
+        return data
+
     def save(self) -> bool:
         """Write the settings; never raises (called from Qt event handlers such as hideEvent)."""
         with self._lock:
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps(self.settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+                data = self._encrypted(self.settings.to_dict())
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp, self.path)
+                self._plain_secrets = False
                 return True
-            except OSError:
+            except Exception:  # OSError, or anything unexpected while encrypting
                 log.exception("could not save %s", self.path)
                 return False

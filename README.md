@@ -118,7 +118,8 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
   Easydict.exe --selftest report.json # 自检：快捷键、鼠标钩子、剪贴板、OCR、语音等
   ```
 - 配置文件：`%APPDATA%\Easydict\config.json`；日志：`%APPDATA%\Easydict\logs\easydict.log`。
-  API Key 以明文保存在配置文件中，请注意保护该文件。
+  API Key 等密钥用 Windows 数据保护接口（DPAPI）加密后保存，只有当前 Windows 用户能解密；
+  把配置文件复制到其他电脑或其他用户下时，密钥需要重新填写（其余设置照常可用）。
 
 ## 开发
 

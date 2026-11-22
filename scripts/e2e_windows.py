@@ -970,6 +970,24 @@ def _():
     return info
 
 
+@scenario("secrets_encrypted_on_disk")
+def _():
+    # API keys are stored with DPAPI: unreadable in the file, transparent to the app
+    secret = "sk-e2e-secret-值-0123456789"
+    store.settings.set_service_option("openai", "api_key", secret)
+    saved = store.save()
+    text = store.path.read_text(encoding="utf-8")
+    reloaded = ConfigStore(Path(CONFIG_DIR))
+    info = {"saved": saved, "plain_in_file": secret in text, "marker_in_file": "dpapi:" in text,
+            "reloaded_ok": reloaded.settings.service_option("openai", "api_key") == secret,
+            "undecryptable": reloaded.undecryptable}
+    store.settings.set_service_option("openai", "api_key", "")
+    store.save()
+    assert saved and not info["plain_in_file"] and info["marker_in_file"] and info["reloaded_ok"], info
+    assert not reloaded.undecryptable, info
+    return info
+
+
 @scenario("no_first_imports_on_worker_threads")
 def _():
     # hotkey and mouse-hook threads, selection capture, OCR and query workers all ran above

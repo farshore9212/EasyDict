@@ -24,7 +24,7 @@ CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", 
 # On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
 # would otherwise pass silently ("no engine" / empty engine list).
 if sys.platform == "win32":
-    CRITICAL |= {"ocr", "mouse_hook", "send_input", "tts"}
+    CRITICAL |= {"ocr", "mouse_hook", "send_input", "tts", "secrets"}
 
 
 def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
@@ -268,6 +268,19 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         return shots
 
     _check(results, "screenshot", screenshot)
+
+    def secrets():
+        from .platform import dpapi
+        if not dpapi.available():
+            return "skipped (not Windows)"
+        secret = "sk-自检-" + "x" * 40
+        blob = dpapi.protect(secret)
+        assert dpapi.is_protected(blob) and secret not in blob, "secret was not encrypted"
+        assert dpapi.unprotect(blob) == secret, "DPAPI round trip failed"
+        assert dpapi.unprotect(dpapi.PREFIX + "AAAA") is None
+        return {"encrypted_length": len(blob)}
+
+    _check(results, "secrets", secrets)
 
     def autostart_check():
         from .platform import autostart

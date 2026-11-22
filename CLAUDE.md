@@ -70,6 +70,9 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   `llm.py` holds the OpenAI-compatible family (OpenAI, DeepSeek, Ollama, custom), Gemini, and Claude.
 - **Settings (`config.py`)**: one `Settings` dataclass persisted as JSON in `%APPDATA%\Easydict`
   (override with `EASYDICT_CONFIG_DIR`, which tests use). Unknown keys/bad types are ignored on load.
+  Service options whose `ConfigField.kind` is `secret` are plain text in memory and DPAPI-encrypted in the
+  file (`platform/dpapi.py`, values `dpapi:<base64>`; plaintext on other platforms); `ConfigStore` does the
+  conversion in `load()`/`save()`, so nothing else needs to know.
   Components keep a reference to the same `Settings` object, so the settings dialog edits a deepcopy and
   `open_settings()` copies fields back in place — never replace `store.settings`.
 - **Internal language codes** are BCP-47-ish (`zh-Hans`, `zh-Hant`, `en`, …; `"auto"` = detect), defined
