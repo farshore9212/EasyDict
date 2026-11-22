@@ -13,7 +13,19 @@ from dataclasses import fields
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLocale, QLockFile, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QLibraryInfo,
+    QLocale,
+    QLockFile,
+    QObject,
+    Qt,
+    QTimer,
+    QTranslator,
+    Signal,
+)
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
@@ -567,6 +579,18 @@ def _set_app_user_model_id() -> None:
             pass
 
 
+def install_qt_translation(qapp: QApplication) -> bool:
+    """Qt's own strings (standard dialog buttons such as Yes/No, context menus of text
+    boxes) in Chinese when the interface is Chinese; Qt's source strings are English."""
+    if i18n.language() != "zh":
+        return False
+    translator = QTranslator(qapp)
+    if not translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        log.warning("Qt translation qtbase_zh_CN not found")
+        return False
+    return qapp.installTranslator(translator)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     setup_logging(args.verbose)
@@ -612,6 +636,7 @@ def main(argv: list[str] | None = None) -> int:
 
     store = ConfigStore()
     i18n.set_language(i18n.resolve(store.settings.ui_language, QLocale.system().name()))
+    install_qt_translation(qapp)
     app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
 
     def on_connection():

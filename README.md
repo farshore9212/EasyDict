@@ -71,7 +71,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - `Easydict-x.y.z-setup.exe`：安装版（安装到当前用户，无需管理员权限）
 - `Easydict-x.y.z-win-x64-portable.zip`：便携版，解压后运行 `Easydict.exe`
 
-系统要求：Windows 10 1809+ / Windows 11（x64）。
+系统要求：Windows 10 1809+ / Windows 11（x64）。各版本的变化见 [更新日志](CHANGELOG.md)。
 
 ### 从源码运行
 

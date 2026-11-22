@@ -104,7 +104,36 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build with PyInstaller
-        run: pyinstaller --noconfirm easydict.spec
+        shell: pwsh
+        run: |
+          pip freeze | Out-File -Encoding utf8 requirements-frozen.txt   # exact versions inside this build
+          Get-Content requirements-frozen.txt
+          pyinstaller --noconfirm easydict.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = python -c "import easydict_win; print(easydict_win.__version__)"
+          $info = (Get-Item dist\Easydict\Easydict.exe).VersionInfo
+          "exe version resource: product=$($info.ProductVersion) file=$($info.FileVersion) name=$($info.ProductName)"
+          if ($info.ProductVersion -ne $version) { throw "exe version resource is '$($info.ProductVersion)', expected $version" }
+
+      - name: Bundle size report
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path dist\Easydict).Path
+          $files = Get-ChildItem $root -Recurse -File
+          $total = ($files | Measure-Object Length -Sum).Sum
+          $lines = @("Total: {0:N1} MB in {1} files" -f ($total / 1MB), $files.Count, "", "Largest files:")
+          $lines += $files | Sort-Object Length -Descending | Select-Object -First 45 |
+            ForEach-Object { "{0,7:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring($root.Length + 1) }
+          $lines += @("", "By folder:")
+          $lines += $files | Group-Object { ($_.DirectoryName.Substring($root.Length).TrimStart('\') -split '\\' | Select-Object -First 3) -join '\' } |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; Size = ($_.Group | Measure-Object Length -Sum).Sum; Count = $_.Count } } |
+            Sort-Object Size -Descending | Select-Object -First 25 |
+            ForEach-Object { "{0,7:N1} MB  {1,4} files  {2}" -f ($_.Size / 1MB), $_.Count, $_.Name }
+          $lines
+          "## Bundle size" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
       - name: Selftest (packaged exe)
         shell: pwsh
@@ -154,6 +183,7 @@ jobs:
             dist/*.zip
             dist/*-setup.exe
             selftest-*.json
+            requirements-frozen.txt
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')

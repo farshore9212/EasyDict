@@ -269,6 +269,54 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
 
     _check(results, "screenshot", screenshot)
 
+    def qt_translation():
+        from PySide6.QtCore import QLibraryInfo, QTranslator
+        path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        loaded = QTranslator().load("qtbase_zh_CN", path)
+        assert loaded, f"qtbase_zh_CN.qm not found in {path}"
+        return {"path": path}
+
+    _check(results, "qt_translation", qt_translation)
+
+    def media():
+        # The online pronunciation is played with QMediaPlayer: check that the multimedia
+        # backend shipped with the app can open and decode a sound file.
+        import math
+        import struct
+        import wave
+
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tone.wav")
+            with wave.open(path, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 6))) for i in range(8000)))
+            player, output = QMediaPlayer(), QAudioOutput()
+            player.setAudioOutput(output)
+            player.setSource(QUrl.fromLocalFile(path))
+            loaded = (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia,
+                      QMediaPlayer.MediaStatus.EndOfMedia)
+            deadline = time.monotonic() + 5
+            while (time.monotonic() < deadline and player.mediaStatus() not in loaded
+                   and player.error() == QMediaPlayer.Error.NoError):
+                qapp.processEvents()
+                time.sleep(0.02)
+            info: dict[str, Any] = {"status": player.mediaStatus().name, "error": player.error().name,
+                    "error_text": player.errorString(), "duration_ms": player.duration(),
+                    "audio_outputs": len(QMediaDevices.audioOutputs()),
+                    "backend": os.environ.get("QT_MEDIA_BACKEND", "default")}
+            player.setSource(QUrl())      # release the file before the directory is removed
+            player.deleteLater()
+            output.deleteLater()
+            qapp.processEvents()
+        assert info["status"] in [s.name for s in loaded] and info["duration_ms"] > 0, info
+        return info
+
+    _check(results, "media", media)
+
     def english_ui():
         from PySide6.QtWidgets import QTabWidget
 

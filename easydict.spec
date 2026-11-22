@@ -1,8 +1,34 @@
 # -*- mode: python ; coding: utf-8 -*-
 # Build:  pyinstaller easydict.spec   ->  dist/Easydict/Easydict.exe
+import re
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = collect_submodules("winrt") + ["easydict_win.selftest"]
+
+# Version resource (Explorer > Properties > Details), generated from the package version.
+VERSION = re.search(r'__version__ = "([^"]+)"', Path("easydict_win/__init__.py").read_text(encoding="utf-8")).group(1)
+_numbers = tuple(int(n) for n in (re.findall(r"\d+", VERSION) + ["0"] * 4)[:4])
+_strings = {
+    "CompanyName": "Easydict for Windows contributors",
+    "FileDescription": "Easydict",
+    "FileVersion": VERSION,
+    "InternalName": "Easydict",
+    "LegalCopyright": "GPL-3.0",
+    "OriginalFilename": "Easydict.exe",
+    "ProductName": "Easydict for Windows",
+    "ProductVersion": VERSION,
+}
+Path("build").mkdir(exist_ok=True)
+VERSION_FILE = Path("build") / "version_info.txt"
+VERSION_FILE.write_text(
+    "VSVersionInfo(\n"
+    f"  ffi=FixedFileInfo(filevers={_numbers}, prodvers={_numbers}, mask=0x3f, flags=0x0, OS=0x40004,\n"
+    "                    fileType=0x1, subtype=0x0, date=(0, 0)),\n"
+    "  kids=[StringFileInfo([StringTable('040904B0', ["
+    + ", ".join(f"StringStruct({k!r}, {v!r})" for k, v in _strings.items())
+    + "])]),\n        VarFileInfo([VarStruct('Translation', [1033, 1200])])])\n", encoding="utf-8")
 
 a = Analysis(
     ["scripts/run_easydict.py"],
@@ -32,6 +58,6 @@ exe = EXE(
     icon="easydict_win/resources/easydict.ico",
     console=False,
     upx=False,
-    version=None,
+    version=str(VERSION_FILE),
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Easydict")
