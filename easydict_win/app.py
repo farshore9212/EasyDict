@@ -55,10 +55,17 @@ class _Bridge(QObject):
     call = Signal(object, object)
 
 
+OCR_MAX_DIMENSION = 8000    # Windows OCR rejects images larger than 10000 px on a side
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
+
+
 def image_to_png(img: QImage) -> bytes:
     # OCR engines struggle with tiny text: upscale small captures.
     if img.height() < 80 or img.width() < 120:
         img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    elif max(img.width(), img.height()) > OCR_MAX_DIMENSION:   # e.g. a huge image from the clipboard
+        img = img.scaled(OCR_MAX_DIMENSION, OCR_MAX_DIMENSION, Qt.AspectRatioMode.KeepAspectRatio,
                          Qt.TransformationMode.SmoothTransformation)
     data = QByteArray()
     buf = QBuffer(data)
@@ -309,11 +316,25 @@ class EasydictApp(QObject):
             self.window.focus_input(select_all=False)
 
     def clipboard_translate(self) -> None:
-        text = QGuiApplication.clipboard().text().strip()
+        """Translate the clipboard: text as is, an image (bitmap or a copied image file) via OCR."""
+        clipboard = QGuiApplication.clipboard()
+        mime = clipboard.mimeData()
+        image = QImage()
+        urls = mime.urls() if mime is not None and mime.hasUrls() else []
+        # A file copied in Explorer also shows up as text (its URL): check for it first.
+        if len(urls) == 1 and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(IMAGE_SUFFIXES):
+            image = QImage(urls[0].toLocalFile())
+        text = clipboard.text().strip() if image.isNull() else ""
         if text:
             self._show_for_text(text)
-        else:
+            return
+        if image.isNull() and mime is not None and mime.hasImage():
+            image = clipboard.image()
+        if image.isNull():
             self.input_translate()
+        else:
+            self.popup.hide()
+            self._ocr_image(image, silent=False)
 
     def select_translate(self, from_popup: bool = False) -> None:
         if self._capturing:
@@ -346,14 +367,7 @@ class EasydictApp(QObject):
             self._snip = None
             session.deleteLater()
             self.window.suppress_auto_hide = False
-            png = image_to_png(img)
-            s = self.store.settings
-            ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
-            # The user's languages pick the recognizer (a CJK one wins: it also reads Latin);
-            # falls back to the Windows profile language when none of them is installed.
-            langs = [s.first_language, s.second_language]
-            self.run_bg(lambda: ocr.recognize(png, s.ocr_engine, langs=langs),
-                        lambda r: self._ocr_done(r, silent))
+            self._ocr_image(img, silent)
 
         def cancelled() -> None:
             self._snip = None
@@ -366,6 +380,16 @@ class EasydictApp(QObject):
         session.cancelled.connect(cancelled)
         # give the window time to disappear before grabbing the screen
         QTimer.singleShot(150 if was_visible else 10, session.start)
+
+    def _ocr_image(self, img: QImage, silent: bool) -> None:
+        png = image_to_png(img)
+        s = self.store.settings
+        ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
+        # The user's languages pick the recognizer (a CJK one wins: it also reads Latin) unless
+        # one is chosen in the settings; falls back to the Windows profile language.
+        engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
+        self.run_bg(lambda: ocr.recognize(png, engine, langs=langs, merge=merge, language=language),
+                    lambda r: self._ocr_done(r, silent))
 
     def _ocr_done(self, result, silent: bool) -> None:
         if isinstance(result, Exception):

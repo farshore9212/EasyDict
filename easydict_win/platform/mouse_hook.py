@@ -11,7 +11,8 @@ import threading
 import time
 from ctypes import wintypes as wt
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtGui import QCursor
 
 from . import win32
 
@@ -19,6 +20,38 @@ log = logging.getLogger(__name__)
 
 DRAG_MIN_DISTANCE = 8
 CLICK_SLOP = 4
+WATCHDOG_INTERVAL_MS = 5000
+REINSTALL_MIN_INTERVAL_S = 30.0
+
+
+class HookWatchdog:
+    """Detects a low-level hook that Windows removed.
+
+    Windows silently drops a ``WH_MOUSE_LL`` hook whose callback was too slow (a busy
+    Python process is enough) -- no error, the callbacks just stop. Sampled periodically:
+    the cursor moved since the last sample but the hook saw no event at all => dead.
+    The cursor can also move without hook events (``SetCursorPos``, over the window of an
+    elevated program), so reinstalling is rate limited rather than treated as an error.
+    """
+
+    def __init__(self, min_interval: float = REINSTALL_MIN_INTERVAL_S) -> None:
+        self.min_interval = min_interval
+        self.reset()
+
+    def reset(self) -> None:
+        self._cursor: tuple[int, int] | None = None
+        self._events = 0
+        self._last_reinstall = float("-inf")
+
+    def should_reinstall(self, cursor: tuple[int, int], events: int, now: float, alive: bool = True) -> bool:
+        """``alive``: the hook thread is still running."""
+        moved = self._cursor is not None and cursor != self._cursor
+        silent = events == self._events
+        self._cursor, self._events = cursor, events
+        if (moved and silent or not alive) and now - self._last_reinstall >= self.min_interval:
+            self._last_reinstall = now
+            return True
+        return False
 
 
 class SelectionGestureDetector:
@@ -78,7 +111,14 @@ class MouseSelectionWatcher(QObject):
         self._thread: threading.Thread | None = None
         self._thread_id = 0
         self._proc = None
+        self._hook = None
         self._own_pid = os.getpid()
+        self._events = [0]            # hook callbacks of any kind, counted on the hook thread
+        self.reinstalls = 0
+        self._watchdog = HookWatchdog()
+        self._timer = QTimer(self)
+        self._timer.setInterval(WATCHDOG_INTERVAL_MS)
+        self._timer.timeout.connect(self.check_alive)
 
     @property
     def supported(self) -> bool:
@@ -91,18 +131,41 @@ class MouseSelectionWatcher(QObject):
     def start(self) -> None:
         if not self.supported or self.running:
             return
+        self._install()
+        self._watchdog.reset()
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self._remove()
+
+    def _install(self) -> None:
         ready = threading.Event()
         self._thread = threading.Thread(target=self._run, args=(ready,), name="mouse-hook", daemon=True)
         self._thread.start()
         ready.wait(3)
 
-    def stop(self) -> None:
+    def _remove(self) -> None:
         thread = self._thread
         if thread is not None and thread.is_alive() and self._thread_id:
             win32.user32.PostThreadMessageW(self._thread_id, win32.WM_QUIT, 0, 0)
             thread.join(2)
         self._thread = None
         self._thread_id = 0
+
+    def check_alive(self) -> bool:
+        """Reinstall the hook if Windows dropped it (see HookWatchdog) or its thread died.
+        Called by a timer on the GUI thread while started; returns True after a reinstall."""
+        if not self._timer.isActive():
+            return False
+        pos = QCursor.pos()
+        if not self._watchdog.should_reinstall((pos.x(), pos.y()), self._events[0], time.monotonic(), self.running):
+            return False
+        log.warning("mouse hook stopped receiving events; reinstalling it")
+        self._remove()
+        self._install()
+        self.reinstalls += 1
+        return True
 
     def _run(self, ready: threading.Event) -> None:  # pragma: no cover - Windows only
         user32 = win32.user32
@@ -130,8 +193,11 @@ class MouseSelectionWatcher(QObject):
                 if g and state["pid"] != own_pid and state["client"]:
                     self.gesture.emit(x, y, detector.down_ibeam or win32.cursor_is_ibeam())
 
+        events = self._events
+
         @win32.LowLevelMouseProc
         def proc(n_code, wparam, lparam):
+            events[0] += 1  # every event, moves included: proof of life for the watchdog
             if n_code == win32.HC_ACTION and wparam in (win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP,
                                                         win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN):
                 try:
@@ -146,6 +212,7 @@ class MouseSelectionWatcher(QObject):
         user32.PeekMessageW(ctypes.byref(msg), None, win32.WM_USER, win32.WM_USER, win32.PM_NOREMOVE)
         self._thread_id = win32.kernel32.GetCurrentThreadId()
         hook = user32.SetWindowsHookExW(win32.WH_MOUSE_LL, proc, win32.kernel32.GetModuleHandleW(None), 0)
+        self._hook = hook
         ready.set()
         if not hook:
             log.error("SetWindowsHookEx failed: %s", win32.last_error())
@@ -155,4 +222,4 @@ class MouseSelectionWatcher(QObject):
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
-            user32.UnhookWindowsHookEx(hook)
+            user32.UnhookWindowsHookEx(hook)  # fails harmlessly if Windows already removed it

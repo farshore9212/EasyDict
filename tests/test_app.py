@@ -77,7 +77,7 @@ def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     from easydict_win import app as app_module
     seen = []
     monkeypatch.setattr(app_module.ocr, "recognize",
-                        lambda png, engine="auto", lang=None, langs=None: seen.append((engine, langs)) or "文字")
+                        lambda png, engine="auto", lang=None, langs=None, **kw: seen.append((engine, langs)) or "文字")
     monkeypatch.setattr(app_module.ScreenshotSession, "start", lambda self: None)  # no real overlay
     app.store.settings.first_language = "ja"
     app.snip_translate(silent=True)
@@ -86,6 +86,72 @@ def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     app._snip.finished.emit(img)
     qtbot.waitUntil(lambda: bool(seen), timeout=3000)
     assert seen == [("auto", ["ja", "en"])]
+
+
+def _white_image(width=200, height=60):
+    from PySide6.QtGui import QImage
+    img = QImage(width, height, QImage.Format.Format_RGB32)
+    img.fill(0xFFFFFF)
+    return img
+
+
+def test_ocr_settings_reach_the_engine(app, qtbot, monkeypatch):
+    from easydict_win import app as app_module
+    seen = []
+    monkeypatch.setattr(app_module.ocr, "recognize", lambda png, engine="auto", **kw: seen.append(kw) or "x")
+    s = app.store.settings
+    s.ocr_language, s.ocr_merge_lines = "ja", False
+    app._ocr_image(_white_image(), silent=True)
+    qtbot.waitUntil(lambda: bool(seen), timeout=3000)
+    assert seen[0] == {"langs": ["zh-Hans", "en"], "merge": False, "language": "ja"}
+
+
+def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QGuiApplication
+
+    from easydict_win import app as app_module
+    pngs = []
+    monkeypatch.setattr(app_module.ocr, "recognize", lambda png, engine="auto", **kw: pngs.append(png) or "图片里的字")
+    queried = []
+    monkeypatch.setattr(app.window, "query", lambda text: queried.append(text))
+    clipboard = QGuiApplication.clipboard()
+
+    clipboard.setImage(_white_image())                       # a bitmap (screenshot tool, browser "copy image")
+    app.clipboard_translate()
+    qtbot.waitUntil(lambda: queried == ["图片里的字"], timeout=3000)
+
+    path = tmp_path / "shot.PNG"                             # an image file copied in Explorer
+    assert _white_image(300, 90).save(str(path))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    clipboard.setMimeData(mime)
+    app.clipboard_translate()
+    qtbot.waitUntil(lambda: len(queried) == 2, timeout=3000)
+    from PySide6.QtGui import QImage
+    assert QImage.fromData(pngs[1]).width() == 300
+
+    mime = QMimeData()                                       # text wins over an image (e.g. cells copied from Excel)
+    mime.setText("plain words")
+    mime.setImageData(_white_image())
+    clipboard.setMimeData(mime)
+    app.clipboard_translate()
+    assert queried[-1] == "plain words" and len(pngs) == 2
+
+    mime = QMimeData()                                       # other files are not read
+    mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "notes.docx"))])
+    clipboard.setMimeData(mime)
+    app.clipboard_translate()
+    assert len(pngs) == 2
+    app.window.hide()
+
+
+def test_huge_images_are_scaled_down_for_ocr():
+    from PySide6.QtGui import QImage
+
+    from easydict_win import app as app_module
+    png = app_module.image_to_png(_white_image(app_module.OCR_MAX_DIMENSION + 2000, 100))
+    assert QImage.fromData(png).width() == app_module.OCR_MAX_DIMENSION
 
 
 def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatch):

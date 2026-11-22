@@ -488,3 +488,20 @@ def test_rapidocr_only_offered_when_installed(store, qtbot, monkeypatch):
     dlg2 = SettingsDialog(store.settings)
     qtbot.addWidget(dlg2)
     assert dlg2.ocr.findData("rapidocr") != -1
+
+
+def test_settings_ocr_language_choices(qtbot, store, monkeypatch):
+    from easydict_win.platform import ocr
+    from easydict_win.ui.settings_dialog import SettingsDialog, ocr_language_choices
+    monkeypatch.setattr(ocr, "windows_ocr_languages", lambda: ["en-US", "zh-Hans-CN"])
+    choices = ocr_language_choices("auto")
+    assert [v for v, _ in choices] == ["auto", "en-US", "zh-Hans-CN"]
+    assert "中文" in choices[2][1] and "zh-Hans-CN" in choices[2][1]
+    # a recognizer that is no longer installed stays selectable until the user changes it
+    assert ocr_language_choices("ja")[-1] == ("ja", "ja（未安装）")
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    dlg.ocr_language.setCurrentIndex(dlg.ocr_language.findData("zh-Hans-CN"))
+    dlg.checks["ocr_merge_lines"].setChecked(False)
+    s = dlg.collect()
+    assert s.ocr_language == "zh-Hans-CN" and s.ocr_merge_lines is False

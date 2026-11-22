@@ -425,6 +425,38 @@ def _():
     return info
 
 
+@scenario("mouse_hook_reinstalled_after_windows_drops_it")
+def _():
+    # Windows removes a low-level hook whose callback was too slow, without any error.
+    from easydict_win.platform.mouse_hook import MouseSelectionWatcher
+    w = MouseSelectionWatcher()
+    gestures = []
+    w.gesture.connect(lambda x, y, ib: gestures.append(ib))
+    w.start()
+    focus_notepad()
+    x, y = notepad_text_point()
+    mouse_move(x, y)
+    pump(0.2)
+    w.check_alive()                                     # first sample
+    mouse_move(x + 30, y)
+    pump(0.2)
+    false_alarm = w.check_alive()                       # moved and the hook saw it
+    removed = bool(user32.UnhookWindowsHookEx(w._hook))
+    drag(x, y, x + 150, y)
+    pump(0.6)
+    blind = not gestures                                # the removed hook sees nothing
+    reinstalled = w.check_alive()                       # cursor moved, no events: reinstall
+    pump(0.6)
+    drag(x, y, x + 150, y)
+    recovered = wait_until(lambda: len(gestures) == 1, 2)
+    running = w.running
+    w.stop()
+    info = {"removed": removed, "blind_while_removed": blind, "false_alarm": false_alarm,
+            "reinstalled": reinstalled, "gesture_after_reinstall": recovered, "reinstalls": w.reinstalls}
+    assert removed and blind and not false_alarm and reinstalled and recovered and running, info
+    return info
+
+
 # ------------------------------------------------------------- full app -----
 from easydict_win.app import EasydictApp  # noqa: E402
 from easydict_win.config import ConfigStore  # noqa: E402
@@ -636,6 +668,27 @@ def _():
     return info
 
 
+@scenario("app_clipboard_translate_image")
+def _():
+    # an image on the clipboard (screenshot tool, "copy image") is recognised and translated
+    a = app()
+    lbl = QLabel("Clipboard Picture")
+    f = QFont("Arial")
+    f.setPixelSize(48)
+    lbl.setFont(f)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    QGuiApplication.clipboard().setImage(lbl.grab().toImage())
+    pump(0.2)
+    keys("ctrl", "alt", "shift", "f7")
+    ok = wait_until(lambda: a.window.isVisible() and "Clipboard" in a.window.input.toPlainText(), 8)
+    info = {"input": a.window.input.toPlainText()}
+    a.window.hide()
+    QGuiApplication.clipboard().clear()
+    assert ok, info
+    return info
+
+
 @scenario("app_in_app_shortcuts_real_keys")
 def _():
     a = app()
@@ -746,6 +799,36 @@ def _():
     info = {"languages": langs, "result": text}
     assert "你好世界" in text.replace(" ", ""), info
     assert "你好世界" in text, info                       # spaces between CJK chars removed
+    return info
+
+
+@scenario("ocr_merges_wrapped_lines")
+def _():
+    # Real recognizer geometry: a wrapped paragraph comes back as one paragraph, the title
+    # above it and the short list below keep their own lines.
+    from easydict_win.app import image_to_png
+    from easydict_win.platform import ocr
+    title = "Release notes"
+    body = ("Easydict can translate words, selected text and screenshots with many services at the same time, "
+            "and it shows every result as soon as that service has answered the request.")
+    lbl = QLabel(f"{title}\n{body}\nFirst item\nSecond item")
+    f = QFont("Arial")
+    f.setPixelSize(28)
+    lbl.setFont(f)
+    lbl.setWordWrap(True)
+    lbl.setFixedWidth(760)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    png = image_to_png(lbl.grab().toImage())
+    merged = ocr.recognize(png, "windows", lang="en")
+    plain = ocr.recognize(png, "windows", lang="en", merge=False)
+    info = {"merged": merged, "plain_lines": plain.count("\n") + 1}
+    lines = merged.split("\n")
+    assert plain.count("\n") >= 5, info                    # the paragraph really was wrapped
+    assert len(lines) == 4, info
+    assert lines[0].startswith("Release") and lines[1].startswith("Easydict") and lines[1].endswith("request."), info
+    assert len(lines[1].split()) == len(body.split()), info
+    assert lines[2].startswith("First") and lines[3].startswith("Second"), info
     return info
 
 

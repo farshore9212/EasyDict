@@ -60,6 +60,98 @@ def test_gesture_double_click():
 
 def test_normalize_ocr_text():
     assert normalize_ocr_text(["你 好 世 界", " Hello  world ", "", "日本 語"]) == "你好世界\nHello  world\n日本語"
+    # Korean separates words with spaces (the old character range swallowed Hangul by accident)
+    assert normalize_ocr_text(["안녕하세요 세계"]) == "안녕하세요 세계"
+    assert normalize_ocr_text(["你 好 ， 世 界 ！"]) == "你好，世界！"
+
+
+def _layout(texts, x=10.0, y=10.0, cell=8.0, height=14.0, pitch=22.0, gaps=()):
+    """OCR lines as a renderer would place them: 8 px per half-width cell, 22 px line pitch;
+    ``gaps``: indexes of lines preceded by a paragraph gap. A text may be ``(text, indent_cells)``."""
+    from easydict_win.platform.ocr import OcrLine, _clean, _units
+    lines, top = [], y
+    for i, item in enumerate(texts):
+        text, indent = item if isinstance(item, tuple) else (item, 0)
+        top += pitch * (2 if i in gaps else 1) if i else 0
+        lines.append(OcrLine(text, x + indent * cell, top, _units(_clean(text)) * cell, height))
+    return lines
+
+
+def test_merge_lines_joins_wrapped_prose():
+    from easydict_win.platform.ocr import merge_lines
+    english = ["The quick brown fox jumps over the lazy dog and", "keeps running through the forest until it finds",
+               "a river."]
+    assert merge_lines(_layout(english)) == " ".join(english)
+    chinese = ["简 洁 优 雅 的 查 词 翻 译 工 具 ， 支 持 输 入 翻 译 、 划 词 翻", "译和截图翻译，可同时查询多个翻译服务并逐个显",
+               "示结果。"]
+    assert merge_lines(_layout(chinese)) == "简洁优雅的查词翻译工具，支持输入翻译、划词翻译和截图翻译，可同时查询多个翻译服务并逐个显示结果。"
+    mixed = ["Windows 不允许普通权限的程序向高权限窗口发", "送按键"]
+    assert merge_lines(_layout(mixed)) == "Windows 不允许普通权限的程序向高权限窗口发送按键"
+    hyphen = ["This is a sentence that shows how a long transla-", "tion wraps over lines and uses a state-of-the-",
+              "art model."]
+    assert merge_lines(_layout(hyphen)) == ("This is a sentence that shows how a long translation wraps over lines "
+                                            "and uses a state-of-the-art model.")
+    assert merge_lines([]) == "" and merge_lines(_layout(["one line"])) == "one line"
+
+
+def test_merge_lines_keeps_real_line_breaks():
+    from easydict_win.platform.ocr import merge_lines
+
+    def unchanged(texts, **kw):
+        assert merge_lines(_layout(texts, **kw)) == "\n".join(t if isinstance(t, str) else t[0] for t in texts)
+
+    unchanged(["File", "Edit", "Selection mode options", "View"])            # a menu: short labels
+    unchanged(["Roses are red, and the sky is,", "Violets are blue, said the man.",
+               "Sugar is sweet, as you know,", "And so are you."])           # verse: lines end with punctuation
+    unchanged(["Easydict for Windows version two", ("a small translator", 7)])   # centred title lines
+    # a short last line ends the paragraph; list items start their own line
+    steps = ["Steps to reproduce the problem on a new machine:", "1. Open the application and wait for the tray icon",
+             "to appear in the notification area of the taskbar.", "2. Press the hotkey."]
+    assert merge_lines(_layout(steps)) == (
+        "Steps to reproduce the problem on a new machine:\n1. Open the application and wait for the tray icon "
+        "to appear in the notification area of the taskbar.\n2. Press the hotkey.")
+    # a first-line indent after a full line that ends a sentence starts a new paragraph
+    indented = [("第一段的内容正好排满了这一整行的宽度没有剩余。", 0), ("第二段从这里开始，首行缩进两个字符排到行尾", 4),
+                ("然后换行。", 0)]
+    assert merge_lines(_layout(indented)) == "第一段的内容正好排满了这一整行的宽度没有剩余。\n第二段从这里开始，首行缩进两个字符排到行尾然后换行。"
+
+
+def test_merge_lines_paragraph_gaps_and_rows():
+    from easydict_win.platform.ocr import OcrLine, merge_lines
+    two = ["The first paragraph is long enough to be wrapped by", "the layout engine.",
+           "The second paragraph follows after a larger gap and", "wraps as well."]
+    assert merge_lines(_layout(two, gaps={2})) == (
+        "The first paragraph is long enough to be wrapped by the layout engine.\n\n"
+        "The second paragraph follows after a larger gap and wraps as well.")
+    # evenly spaced lines (a settings list with padding) are not paragraphs
+    assert merge_lines(_layout(["General", "Hotkeys", "Services"], pitch=60)) == "General\nHotkeys\nServices"
+    # fragments on one visual row (table cells) stay on one line
+    row = [OcrLine("Name", 10, 10, 40, 14), OcrLine("Value", 200, 11, 50, 14), OcrLine("next", 10, 40, 40, 14)]
+    assert merge_lines(row) == "Name Value\nnext"
+
+
+def test_rapid_lines_groups_boxes_into_rows():
+    from easydict_win.platform.ocr import merge_lines, rapid_lines
+
+    def box(x, y, w, h=14):
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+
+    result = [[box(210, 11, 40), "world", 0.9], [box(10, 10, 190), "hello there, this is a", 0.9],
+              [box(10, 32, 60), "new line", 0.9]]
+    lines = rapid_lines(result)
+    assert [ln.text for ln in lines] == ["hello there, this is a world", "new line"]
+    assert (lines[0].x, lines[0].right) == (10, 250)
+    assert merge_lines(lines) == "hello there, this is a world new line"
+
+
+def test_resolve_ocr_tag_prefers_the_chosen_recognizer():
+    from easydict_win.platform.ocr import resolve_ocr_tag as resolve
+    installed = ["en-US", "zh-Hans-CN", "ja"]
+    assert resolve("ja", ["zh-Hans", "en"], installed) == "ja"
+    assert resolve("EN-us", ["zh-Hans", "en"], installed) == "en-US"
+    assert resolve("auto", ["zh-Hans", "en"], installed) == "zh-Hans-CN"
+    assert resolve("ko", ["zh-Hans", "en"], installed) == "zh-Hans-CN"       # pack was removed: automatic
+    assert resolve(None, ["fr"], installed) is None
 
 
 def test_autostart_command_from_source_checkout(tmp_path):
@@ -85,3 +177,47 @@ def test_choose_ocr_language():
     assert choose(["fr", "de"], installed) is None              # -> Windows profile language
     assert choose(["zh-Hant", "en"], ["en-US", "zh-TW"]) == "zh-TW"
     assert choose(["zh-Hans", "en"], ["en-US", "zh-TW"]) == "en-US"   # no simplified pack installed
+
+
+def test_hook_watchdog_detects_a_silently_removed_hook():
+    from easydict_win.platform.mouse_hook import HookWatchdog
+    w = HookWatchdog(min_interval=30)
+    assert not w.should_reinstall((10, 10), 0, now=0)        # first sample: nothing to compare with
+    assert not w.should_reinstall((10, 10), 0, now=5)        # idle user: no movement, no events
+    assert not w.should_reinstall((50, 60), 40, now=10)      # moved and the hook saw it
+    assert w.should_reinstall((90, 60), 40, now=15)          # moved, but the hook saw nothing: dead
+    # the cursor can move without hook events (elevated window, SetCursorPos): rate limited
+    assert not w.should_reinstall((120, 60), 40, now=20)
+    assert w.should_reinstall((150, 60), 40, now=46)
+    w.reset()
+    assert not w.should_reinstall((200, 60), 40, now=100)
+    # a hook thread that died (SetWindowsHookEx failed...) is retried at the same limited rate
+    assert w.should_reinstall((200, 60), 40, now=105, alive=False)
+    assert not w.should_reinstall((200, 60), 40, now=110, alive=False)
+
+
+def test_mouse_watcher_reinstalls_through_the_watchdog(qapp, monkeypatch):
+    from PySide6.QtCore import QPoint
+
+    from easydict_win.platform import mouse_hook
+    w = mouse_hook.MouseSelectionWatcher()
+    installs = []
+    monkeypatch.setattr(mouse_hook.MouseSelectionWatcher, "supported", property(lambda self: True))
+    monkeypatch.setattr(mouse_hook.MouseSelectionWatcher, "running", property(lambda self: bool(installs)))
+    monkeypatch.setattr(w, "_install", lambda: installs.append("install"))
+    monkeypatch.setattr(w, "_remove", lambda: installs.append("remove"))
+    cursor = {"pos": QPoint(1, 1)}
+    monkeypatch.setattr(mouse_hook.QCursor, "pos", staticmethod(lambda: cursor["pos"]))
+    assert not w.check_alive()                               # not started: the timer is off
+    installs.clear()
+    w._timer.start()                                         # as start() does after installing
+    installs.append("install")
+    assert not w.check_alive()
+    w._events[0] += 3
+    cursor["pos"] = QPoint(40, 40)
+    assert not w.check_alive() and w.reinstalls == 0          # alive: events arrived
+    cursor["pos"] = QPoint(80, 80)
+    assert w.check_alive() and w.reinstalls == 1              # moved without events
+    assert installs[-2:] == ["remove", "install"]
+    w.stop()
+    assert not w._timer.isActive()

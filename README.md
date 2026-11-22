@@ -21,13 +21,13 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 | 截图翻译 | `Ctrl + Alt + S` | 框选屏幕区域，OCR 识别后翻译 |
 | 静默截图 OCR | `Ctrl + Alt + Shift + S` | 框选区域，识别的文字直接复制到剪贴板 |
 | 显示 / 隐藏窗口 | `Ctrl + Alt + F` | |
-| 翻译剪贴板 | 未设置 | 可在设置中指定 |
+| 翻译剪贴板 | 未设置 | 可在设置中指定；剪贴板里是图片（截图、复制的图片或图片文件）时自动 OCR 后翻译 |
 
 - 🚀 自动识别语言（离线识别 + 服务端识别纠正），**第一语言 ↔ 第二语言**自动切换目标语言
 - 📚 单词查询显示**音标、发音、词性释义、词形变化、考试标签**（有道词典，免费）
 - 🤖 大模型翻译**流式输出**；单词可使用“词典模式”给出音标、释义和例句
 - 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
-- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网）；从源码运行时可选 RapidOCR
+- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网），自动把排版换行的文字**合并成段落**，可指定识别语言；从源码运行时可选 RapidOCR
 - 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
 - 🧾 AI 结果按 Markdown 渲染；单个服务失败可单独重试；窗口高度随结果自动伸缩；Windows 11 原生圆角与阴影
@@ -41,10 +41,10 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 | 有道词典 | 词典（英↔中 单词/短语） | 无需配置 |
 | Google 翻译 | 翻译 | 无需配置（中国大陆需代理或镜像域名；也可填 Cloud Translation API Key） |
 | DeepL | 翻译 | Auth Key（`:fx` 结尾自动用免费版）或 DeepLX 地址 |
-| OpenAI | AI | API Key（可改 API 地址/模型） |
+| OpenAI | AI | API Key（默认 `gpt-6-luna`，可改 API 地址 / 模型 / 推理强度） |
 | Claude | AI | API Key（默认 `claude-opus-5-5`，可选 Sonnet / Haiku） |
-| Gemini | AI | API Key |
-| DeepSeek | AI | API Key |
+| Gemini | AI | API Key（默认 `gemini-3.5-flash-lite`） |
+| DeepSeek | AI | API Key（默认 `deepseek-flash`，可开启深度思考） |
 | Ollama | AI（本地） | 无需 Key，需本地运行 Ollama |
 | 自定义 OpenAI 兼容 | AI | API 地址 + 模型（Groq、智谱、硅基流动、LM Studio、OneAPI 等） |
 | 微软翻译 (Azure) | 翻译 | 资源密钥 + 区域 |
@@ -108,7 +108,8 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
 - **隐私**：日志文件不记录查询内容和请求地址（除非用 `--verbose` 启动排查问题）；查询内容只会发送给你启用的服务
   （朗读英文时默认使用有道在线发音，可在设置里改为“仅系统语音”）。
 - **鼠标划词**：仅在拖选/双击后显示图标，不会自动读取剪贴板；鼠标悬停（或点击）图标时才模拟 `Ctrl+C` 取词。
-  可在托盘菜单中一键开关。
+  可在托盘菜单中一键开关。系统繁忙时 Windows 可能悄悄移除鼠标钩子，程序会自动检测并重新安装。
+- **模型名称**：各家模型更新很快，设置里的“模型”可以直接输入任意名称；默认值于 2026 年 11 月按官方文档核对。
 - **命令行**：
   ```powershell
   Easydict.exe --text "hello world"   # 翻译文字（若已在运行，则交给运行中的实例）

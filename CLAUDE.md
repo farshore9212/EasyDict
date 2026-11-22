@@ -141,4 +141,15 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
 - An *active* query window is hidden only by losing activation; the mouse-hook "outside click" path is for
   a window shown without activation. Otherwise clicking an IME candidate list hides the window mid-typing.
+- Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
+  normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
+- OCR paragraph merging is `ocr.merge_lines` (pure, unit tested with synthetic boxes; the real recognizer
+  geometry is checked by the e2e scenario `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so gaps and
+  heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
+- Windows silently removes a slow `WH_MOUSE_LL` hook. `mouse_hook.HookWatchdog` (cursor moved but the hook
+  counted no events) reinstalls it, rate limited because the cursor also moves without hook events
+  (elevated windows, `SetCursorPos`).
+- LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
+  check the providers' docs instead of trusting memory, and keep the model field an editable combo.
+  Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QLocale, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -63,6 +63,19 @@ def _choice_combo(items: list[tuple[str, str]], current: str) -> QComboBox:
         c.addItem(label, value)
     c.setCurrentIndex(max(0, c.findData(current)))
     return c
+
+
+def ocr_language_choices(current: str) -> list[tuple[str, str]]:
+    """(value, label) for the OCR language box: automatic + the installed Windows recognizers."""
+    from ..platform.ocr import windows_ocr_languages
+    items = [("auto", "自动")]
+    installed = windows_ocr_languages()
+    for tag in installed:
+        name = QLocale(tag).nativeLanguageName()
+        items.append((tag, f"{name}（{tag}）" if name else tag))
+    if current != "auto" and current not in installed:   # e.g. the language pack was removed
+        items.append((current, f"{current}（未安装）"))
+    return items
 
 
 class _TestBridge(QObject):
@@ -250,6 +263,7 @@ class SettingsDialog(QDialog):
             ("skip_collapsed_services", "折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）"),
             ("auto_query_ocr", "截图识别后自动翻译"),
             ("auto_copy_ocr_text", "截图翻译时自动复制识别出的文字"),
+            ("ocr_merge_lines", "文字识别时把自动换行的文字合并成段落"),
             ("auto_copy_first_result", "自动复制第一个翻译结果"),
             ("auto_play_word_audio", "查询单词时自动播放发音"),
             ("restore_clipboard", "划词取词后恢复剪贴板原有内容"),
@@ -278,6 +292,11 @@ class SettingsDialog(QDialog):
         self.ocr = _choice_combo(ocr_engines,
                                  s.ocr_engine)
         form.addRow("OCR 引擎", self.ocr)
+        self.ocr_language = _choice_combo(ocr_language_choices(s.ocr_language), s.ocr_language)
+        form.addRow("OCR 语言", self.ocr_language)
+        ocr_hint = QLabel("仅 Windows OCR：列出系统已安装的识别语言；“自动”按第一、第二语言选择。")
+        ocr_hint.setObjectName("Secondary")
+        form.addRow("", ocr_hint)
         self.proxy = QLineEdit(s.proxy)
         self.proxy.setPlaceholderText("留空使用系统代理，例如 http://127.0.0.1:7890")
         form.addRow("网络代理", self.proxy)
@@ -432,6 +451,7 @@ class SettingsDialog(QDialog):
         s.font_size = self.font_size.value()
         s.tts_engine = self.tts.currentData()
         s.ocr_engine = self.ocr.currentData()
+        s.ocr_language = self.ocr_language.currentData()
         s.proxy = self.proxy.text().strip()
         s.timeout = float(self.timeout.value())
 

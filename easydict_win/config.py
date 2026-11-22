@@ -94,6 +94,8 @@ class Settings:
     tts_engine: str = "youdao"
     # OCR: "auto" | "windows" | "rapidocr"
     ocr_engine: str = "auto"
+    ocr_language: str = "auto"               # "auto" (from the two languages) or a Windows recognizer tag
+    ocr_merge_lines: bool = True             # join lines wrapped by the layout into paragraphs
     # services
     service_order: list[str] = field(default_factory=lambda: list(DEFAULT_SERVICE_ORDER))
     enabled_services: list[str] = field(default_factory=lambda: sorted(DEFAULT_ENABLED))
