@@ -22,6 +22,7 @@ DRAG_MIN_DISTANCE = 8
 CLICK_SLOP = 4
 WATCHDOG_INTERVAL_MS = 5000
 REINSTALL_MIN_INTERVAL_S = 30.0
+REINSTALL_MAX_INTERVAL_S = 600.0
 
 
 class HookWatchdog:
@@ -31,25 +32,31 @@ class HookWatchdog:
     Python process is enough) -- no error, the callbacks just stop. Sampled periodically:
     the cursor moved since the last sample but the hook saw no event at all => dead.
     The cursor can also move without hook events (``SetCursorPos``, over the window of an
-    elevated program), so reinstalling is rate limited rather than treated as an error.
+    elevated program, where reinstalling does not help), so reinstalling is rate limited
+    and backs off until events are seen again.
     """
 
-    def __init__(self, min_interval: float = REINSTALL_MIN_INTERVAL_S) -> None:
-        self.min_interval = min_interval
+    def __init__(self, min_interval: float = REINSTALL_MIN_INTERVAL_S,
+                 max_interval: float = REINSTALL_MAX_INTERVAL_S) -> None:
+        self.min_interval, self.max_interval = min_interval, max_interval
         self.reset()
 
     def reset(self) -> None:
         self._cursor: tuple[int, int] | None = None
         self._events = 0
         self._last_reinstall = float("-inf")
+        self._interval = self.min_interval
 
     def should_reinstall(self, cursor: tuple[int, int], events: int, now: float, alive: bool = True) -> bool:
         """``alive``: the hook thread is still running."""
         moved = self._cursor is not None and cursor != self._cursor
         silent = events == self._events
         self._cursor, self._events = cursor, events
-        if (moved and silent or not alive) and now - self._last_reinstall >= self.min_interval:
+        if not silent:
+            self._interval = self.min_interval          # the hook works (again)
+        if (moved and silent or not alive) and now - self._last_reinstall >= self._interval:
             self._last_reinstall = now
+            self._interval = min(self._interval * 2, self.max_interval)   # still blind next time: back off
             return True
         return False
 

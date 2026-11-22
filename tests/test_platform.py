@@ -181,19 +181,30 @@ def test_choose_ocr_language():
 
 def test_hook_watchdog_detects_a_silently_removed_hook():
     from easydict_win.platform.mouse_hook import HookWatchdog
-    w = HookWatchdog(min_interval=30)
+    w = HookWatchdog(min_interval=30, max_interval=240)
     assert not w.should_reinstall((10, 10), 0, now=0)        # first sample: nothing to compare with
     assert not w.should_reinstall((10, 10), 0, now=5)        # idle user: no movement, no events
     assert not w.should_reinstall((50, 60), 40, now=10)      # moved and the hook saw it
     assert w.should_reinstall((90, 60), 40, now=15)          # moved, but the hook saw nothing: dead
-    # the cursor can move without hook events (elevated window, SetCursorPos): rate limited
-    assert not w.should_reinstall((120, 60), 40, now=20)
-    assert w.should_reinstall((150, 60), 40, now=46)
+    assert not w.should_reinstall((95, 60), 55, now=20)      # reinstalled: events are back
+    assert w.should_reinstall((99, 60), 55, now=50)          # dropped again later: the usual 30 s limit
+
+
+def test_hook_watchdog_backs_off_while_reinstalling_does_not_help():
+    # e.g. the cursor is over the window of an elevated program: the hook gets no events there
+    from easydict_win.platform.mouse_hook import HookWatchdog
+    w = HookWatchdog(min_interval=30, max_interval=240)
+    w.should_reinstall((0, 0), 7, now=0)
+    reinstalls = [t for t in range(5, 1000, 5) if w.should_reinstall((t, 0), 7, now=t)]
+    assert reinstalls == [5, 65, 185, 425, 665, 905]         # 60, 120, 240, 240... apart instead of every 30 s
+    assert not w.should_reinstall((2000, 0), 9, now=1000)    # events again: back to the short interval,
+    assert w.should_reinstall((2001, 0), 9, now=1005)        # so a real drop is repaired at once
+    assert not w.should_reinstall((2002, 0), 9, now=1010)
     w.reset()
-    assert not w.should_reinstall((200, 60), 40, now=100)
+    assert not w.should_reinstall((200, 60), 40, now=2000)
     # a hook thread that died (SetWindowsHookEx failed...) is retried at the same limited rate
-    assert w.should_reinstall((200, 60), 40, now=105, alive=False)
-    assert not w.should_reinstall((200, 60), 40, now=110, alive=False)
+    assert w.should_reinstall((200, 60), 40, now=2005, alive=False)
+    assert not w.should_reinstall((200, 60), 40, now=2010, alive=False)
 
 
 def test_mouse_watcher_reinstalls_through_the_watchdog(qapp, monkeypatch):

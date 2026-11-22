@@ -137,13 +137,15 @@ python -m pytest -q                       # 单元测试（Linux 上设置 QT_QP
 ruff check easydict_win tests scripts      # lint
 mypy easydict_win                          # 类型检查
 pyinstaller --noconfirm easydict.spec     # 打包 -> dist\Easydict\Easydict.exe
+python scripts/check_bundle.py dist\Easydict   # 检查打包结果的 DLL 依赖是否完整
 iscc installer.iss                        # 安装包（需要 Inno Setup 6）
 python scripts/make_icon.py               # 重新生成图标
 ```
 
 GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型检查和单元测试（约 1 分钟），
 通过后在 `windows-latest` 上运行自检、模拟真实键鼠操作的端到端测试（`scripts/e2e_windows.py`）、打包与打包后 exe 自检，
-并产出便携版 zip 与安装包；推送 `v*` 标签时自动发布 Release。
+并产出便携版 zip 与安装包（附带 `requirements-frozen.txt`，记录该次构建所用依赖的确切版本）；
+推送 `v*` 标签时自动发布 Release。版本号只在 `easydict_win/__init__.py` 中维护。
 
 ### 项目结构
 

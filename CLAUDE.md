@@ -26,9 +26,15 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win --cov-report=te
 QT_QPA_PLATFORM=offscreen python -m easydict_win --selftest report.json   # platform checks, writes JSON
 
 pyinstaller --noconfirm easydict.spec      # -> dist/Easydict/Easydict.exe (entry: scripts/run_easydict.py)
+python scripts/check_bundle.py dist/Easydict   # Windows: every DLL a bundled binary imports is in the bundle
 iscc installer.iss                         # Windows installer (Inno Setup 6)
 python scripts/make_icon.py                # regenerate easydict_win/resources/easydict.{png,ico}
 ```
+
+The version lives in `easydict_win/__init__.py` only (pyproject reads it, `easydict.spec` writes the exe
+version resource from it, CI passes it to the installer). A release = bump it, add a `CHANGELOG.md`
+section, push a `v*` tag (CI attaches the zip and installer to a GitHub release) -- tags are pushed only
+when the user asks for a release.
 
 ## Verifying Windows-only code
 
@@ -40,10 +46,12 @@ gates job `windows`:
 
 1. (manual dispatch with `install_zh_ocr` only) Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
 4. `scripts/e2e_windows.py` — drives real keyboard/mouse input (SendInput) against Notepad and the full
-`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures, popup focus,
-in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners, screenshot/Chinese OCR,
-settings save, single instance), 5. PyInstaller build + `--selftest` of the packaged exe, 6. zip +
-installer artifacts (release on `v*` tags).
+`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures and hook
+recovery, popup focus, in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners,
+screenshot OCR incl. paragraph merging, clipboard images, history window, settings save and layout in both
+languages, encrypted secrets, single instance), 5. PyInstaller build (prints `pip freeze`, checks the exe
+version resource), bundle dependency check and size report, `--selftest` of the packaged exe, 6. zip +
+installer artifacts and an installer round trip (release on `v*` tags).
 
 After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
 lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
@@ -127,6 +135,16 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
   Code inside a function that runs at import time (`make_fields()` via `__init_subclass__`) needs `N_`,
   not `tr`: the language is not chosen yet.
+- Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
+  (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
+  the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
+- Qt's offscreen platform has no real fonts on Windows (text is far wider than on screen), and the default
+  font differs between Linux machines: assertions about text width or layout overflow run two font sizes up
+  on Linux and on the real desktop in e2e (`settings_pages_fit_in_both_languages`), not in Windows unit tests.
+- English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
+  hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
+- `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
+  parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
 - **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
