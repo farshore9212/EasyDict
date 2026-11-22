@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import ConfigStore
+from ..history import HistoryRecorder
 from ..languages import AUTO, LANGUAGE_CODES, display_name
 from ..query import QueryController
 from ..services import QueryRequest, QueryResult, service_class, service_name
@@ -54,6 +55,8 @@ IN_APP_SHORTCUTS: list[tuple[tuple[str, ...], str, str]] = [
     (("Ctrl+R",), "重新查询", "requery"),
     (("Ctrl+T",), "交换源语言和目标语言", "swap_languages"),
     (("Ctrl+P",), "固定 / 取消固定窗口", "toggle_pin"),
+    (("Ctrl+D",), "收藏 / 取消收藏当前查询", "toggle_favorite"),
+    (("Ctrl+H",), "打开查询历史", "show_history"),
     (("Ctrl+W",), "隐藏窗口（也可按 Esc）", "hide"),
     (("Ctrl+=", "Ctrl++"), "增大字号", "increase_font"),
     (("Ctrl+-",), "减小字号", "decrease_font"),
@@ -126,6 +129,7 @@ class TitleBar(QFrame):
 
 class QueryWindow(QWidget):
     open_settings = Signal()
+    open_history = Signal()
     request_snip = Signal()
     hidden = Signal()
     #: +1 / -1: the app changes Settings.font_size and re-applies the theme
@@ -151,6 +155,8 @@ class QueryWindow(QWidget):
         self.no_auto_hide_until = 0.0  # e.g. the 2nd click of a tray double-click
         self.auto_hidden_at = 0.0      # when focus loss / an outside click last hid the window
         self._last_request: QueryRequest | None = None
+        self.recorder: HistoryRecorder | None = None   # set by the app
+        self.favorite = False          # the query on screen is starred
         self._copied_for: int = 0
         self._played_for: int = 0
         s = store.settings
@@ -183,11 +189,13 @@ class QueryWindow(QWidget):
         self.pin_btn = self._tool("pin", "固定窗口（不自动隐藏）")
         self.pin_btn.setCheckable(True)
         self.pin_btn.toggled.connect(self.set_pinned)
+        self.history_btn = self._tool("history", "查询历史 (Ctrl+H)")
+        self.history_btn.clicked.connect(self.open_history)
         self.settings_btn = self._tool("settings", "设置")
         self.settings_btn.clicked.connect(self.open_settings)
         self.close_btn = self._tool("close", "隐藏 (Esc)")
         self.close_btn.clicked.connect(self.hide)
-        for b in (self.pin_btn, self.settings_btn, self.close_btn):
+        for b in (self.pin_btn, self.history_btn, self.settings_btn, self.close_btn):
             tl.addWidget(b)
         lay.addWidget(self.title_bar)
 
@@ -211,11 +219,13 @@ class QueryWindow(QWidget):
         self.speak_input_btn.clicked.connect(self._speak_input)
         self.copy_input_btn = self._tool("copy", "复制输入", 16)
         self.copy_input_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.input.toPlainText()))
+        self.favorite_btn = self._tool("star", "收藏当前查询 (Ctrl+D)", 16)
+        self.favorite_btn.clicked.connect(self.toggle_favorite)
         self.ocr_btn = self._tool("camera", "截图翻译", 16)
         self.ocr_btn.clicked.connect(self.request_snip)
         self.clear_btn = self._tool("clear", "清空", 16)
         self.clear_btn.clicked.connect(self.clear)
-        for b in (self.speak_input_btn, self.copy_input_btn, self.ocr_btn, self.clear_btn):
+        for b in (self.speak_input_btn, self.copy_input_btn, self.favorite_btn, self.ocr_btn, self.clear_btn):
             irow.addWidget(b)
         il.addLayout(irow)
         lay.addWidget(input_card)
@@ -313,6 +323,7 @@ class QueryWindow(QWidget):
                 b.setIcon(icon(name, palette.secondary, b.property("edIconSize") or 18))
         for card in self.cards.values():
             card.set_palette(palette)
+        self._show_favorite(self.favorite)
 
     @property
     def source(self) -> str:
@@ -469,6 +480,8 @@ class QueryWindow(QWidget):
         self.detected_label.setText("")
         for sid in list(self.cards):
             self._remove_card(sid)
+        self._last_request = None
+        self._show_favorite(False)
         self.input.setFocus()
 
     def set_text(self, text: str) -> None:
@@ -513,6 +526,7 @@ class QueryWindow(QWidget):
         if self.input.toPlainText().strip() != req.text:
             self.set_text(req.text)
         self._show_languages(req)
+        self._show_favorite(self.recorder is not None and self.recorder.is_favorite(req))
         for sid in list(self.cards):
             if sid not in service_ids:
                 self._remove_card(sid)
@@ -621,6 +635,23 @@ class QueryWindow(QWidget):
 
     def toggle_pin(self) -> None:
         self.pin_btn.toggle()
+
+    def show_history(self) -> None:
+        self.open_history.emit()
+
+    def toggle_favorite(self) -> None:
+        """Star / unstar the query on screen (kept in the history even when it is cleared)."""
+        req = self._last_request
+        if self.recorder is None or req is None or self.input.toPlainText().strip() != req.text:
+            return
+        self._show_favorite(self.recorder.toggle_favorite(req))
+
+    def _show_favorite(self, favorite: bool) -> None:
+        self.favorite = favorite
+        self.favorite_btn.setProperty("edIconName", "star-filled" if favorite else "star")
+        color = self.palette_.accent if favorite else self.palette_.secondary
+        self.favorite_btn.setIcon(icon("star-filled" if favorite else "star", color, 16))
+        self.favorite_btn.setToolTip("取消收藏 (Ctrl+D)" if favorite else "收藏当前查询 (Ctrl+D)")
 
     def increase_font(self) -> None:
         self.font_size_step.emit(1)

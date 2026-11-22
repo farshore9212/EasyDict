@@ -84,6 +84,9 @@ class Settings:
     show_window_on_startup: bool = True
     launch_at_login: bool = False
     window_follows_cursor: bool = True       # show near the mouse cursor for select / OCR translate
+    # query history (history.db next to the config file)
+    history_enabled: bool = True
+    history_limit: int = 2000                # oldest entries beyond this are dropped; favourites are kept
     # appearance
     theme: str = "system"                    # system | light | dark
     font_size: int = 14

@@ -15,6 +15,7 @@ def app(store, qtbot, qapp):
     a.hotkeys.stop()
     a.watcher.stop()
     a.controller.shutdown()
+    a.history.close()
     a.tray.hide()
     a.window.hide()
 
@@ -317,3 +318,29 @@ def test_click_on_non_activating_surface_keeps_active_window(app, qtbot, qapp, m
     monkeypatch.setattr(app.window, "isActiveWindow", lambda: False)
     app.on_mouse_pressed(outside.x(), outside.y())
     assert not app.window.isVisible()
+
+
+def test_history_is_recorded_and_reopened_from_the_app(app, qtbot):
+    from easydict_win.services import QueryRequest
+    req = QueryRequest("hello", "auto", "zh-Hans", "en")
+    app.controller.started.emit(7, req, ["google"], [])
+    app.controller.finished.emit(7, "google", QueryResult("google", translation="你好"))
+    entry = app.history.find("hello", "zh-Hans")
+    assert entry is not None and (entry.result, entry.service) == ("你好", "Google 翻译")
+    assert (app.store.directory / "history.db").exists()
+    # tray menu / Ctrl+H / title bar button open one window, which can send a query back
+    assert any(a.text().startswith("查询历史") for a in app.tray.contextMenu().actions())
+    app.window.open_history.emit()
+    win = app.history_window
+    assert win is not None and win.isVisible() and win.tree.topLevelItemCount() == 1
+    app.open_history()
+    assert app.history_window is win
+    queried = []
+    app.window.query = lambda text: queried.append(text)
+    win.tree.topLevelItem(0).setSelected(True)
+    win.requery_selected()
+    assert queried == ["hello"] and app.window.isVisible()
+    # an open history window follows new queries
+    app.controller.started.emit(8, QueryRequest("world", "auto", "zh-Hans", "en"), ["google"], [])
+    assert win.tree.topLevelItemCount() == 2
+    win.close()

@@ -1,0 +1,180 @@
+import csv
+import sqlite3
+
+from easydict_win.history import MAX_TEXT_LENGTH, HistoryRecorder, HistoryStore
+from easydict_win.query import QueryController
+from easydict_win.services import QueryRequest, QueryResult
+from easydict_win.ui.history_window import STAR, HistoryWindow
+
+
+def test_add_updates_existing_entry_and_orders_by_recency():
+    h = HistoryStore(None)
+    a = h.add("hello", "en", "zh-Hans", now=100)
+    b = h.add("world", "en", "zh-Hans", now=200)
+    assert h.add(" hello ", "en", "zh-Hans", now=300) == a          # same text + target: one row
+    assert h.add("hello", "en", "ja", now=400) not in (a, b)        # another target language: its own row
+    assert h.count() == 3
+    entries = h.search()
+    assert [(e.text, e.target, e.count) for e in entries] == [("hello", "ja", 1), ("hello", "zh-Hans", 2),
+                                                              ("world", "zh-Hans", 1)]
+    assert entries[1].created == 100 and entries[1].updated == 300
+    assert h.add("", "en", "zh-Hans") is None and h.add("x" * (MAX_TEXT_LENGTH + 1), "en", "zh-Hans") is None
+    assert h.count() == 3
+
+
+def test_search_favorites_prune_and_clear():
+    h = HistoryStore(None)
+    ids = [h.add(f"word {i}", "en", "zh-Hans", now=i) for i in range(10)]
+    h.set_result(ids[3], "Google 翻译", "  100% 的_结果  ")
+    assert h.get(ids[3]).result == "100% 的_结果" and h.get(ids[3]).service == "Google 翻译"
+    assert [e.text for e in h.search("word 3")] == ["word 3"]
+    assert [e.id for e in h.search("的_结")] == [ids[3]]               # the result is searched as well
+    assert h.search("100%") and not h.search("1_0")                    # LIKE wildcards are literal
+    assert [e.id for e in h.search("%")] == [ids[3]]                   # a literal %, not "everything"
+    h.set_favorite(ids[0], True)
+    assert [e.text for e in h.search(favorites_only=True)] == ["word 0"]
+    assert h.find("word 0", "zh-Hans").favorite and h.find("word 0", "ja") is None
+    assert h.prune(3) == 6                                             # the oldest, except the favourite
+    assert sorted(e.text for e in h.search()) == ["word 0", "word 7", "word 8", "word 9"]
+    h.delete([ids[9]])
+    assert h.clear() == 2 and [e.text for e in h.search()] == ["word 0"]
+    assert h.clear(keep_favorites=False) == 1 and h.count() == 0
+
+
+def test_history_persists_and_exports(tmp_path):
+    path = tmp_path / "sub" / "history.db"
+    h = HistoryStore(path)
+    entry_id = h.add("你好，世界", "zh-Hans", "en", now=1000)
+    h.set_result(entry_id, "Google 翻译", "Hello, world")
+    h.set_favorite(entry_id, True)
+    h.add("second", "en", "zh-Hans", now=2000)
+    h.close()
+    again = HistoryStore(path)
+    assert again.find("你好，世界", "en").favorite and again.count() == 2
+    out = tmp_path / "history.csv"
+    assert again.export_csv(out) == 2
+    raw = out.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")                           # BOM: Excel reads the Chinese text
+    rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
+    assert rows[0][:3] == ["time", "text", "result"]
+    assert rows[1][1] == "second" and rows[2][1:3] == ["你好，世界", "Hello, world"] and rows[2][6] == "1"
+    again.close()
+
+
+def test_damaged_database_falls_back_to_memory(tmp_path):
+    path = tmp_path / "history.db"
+    path.write_bytes(b"this is not a sqlite database" * 50)
+    h = HistoryStore(path)                                             # must not raise
+    assert h.add("still works", "en", "zh-Hans") is not None and h.count() == 1
+    h.close()
+    assert path.read_bytes().startswith(b"this is not")                # the file is left alone
+
+
+def _recorder(store):
+    ctrl = QueryController(store)
+    history = HistoryStore(None)
+    return ctrl, history, HistoryRecorder(store, history, ctrl)
+
+
+def test_recorder_stores_query_and_first_result(store):
+    ctrl, history, rec = _recorder(store)
+    changes = []
+    rec.changed.connect(lambda: changes.append(1))
+    req = QueryRequest("hello", "auto", "zh-Hans", "en")
+    ctrl.started.emit(1, req, ["google", "deepl"], [])
+    ctrl.finished.emit(1, "youdao_dict", QueryResult("youdao_dict"))                 # empty result: skipped
+    ctrl.finished.emit(1, "google", QueryResult("google", translation="你好"))
+    ctrl.finished.emit(1, "deepl", QueryResult("deepl", translation="您好"))           # only the first is kept
+    ctrl.finished.emit(99, "deepl", QueryResult("deepl", translation="stale"))        # another query's result
+    entry = history.find("hello", "zh-Hans")
+    assert (entry.source, entry.result, entry.service, entry.count) == ("en", "你好", "Google 翻译", 1)
+    assert len(changes) == 2
+    ctrl.started.emit(2, req, ["google"], [])                                         # asked again later
+    assert history.find("hello", "zh-Hans").count == 2 and history.count() == 1
+    ctrl.shutdown()
+
+
+def test_recorder_drops_the_attempt_replaced_by_redetection(store):
+    ctrl, history, rec = _recorder(store)
+    # offline guess: English -> Chinese; Google then says it is Chinese, the query is re-dispatched to English
+    ctrl.started.emit(1, QueryRequest("abc", "auto", "zh-Hans", "en"), ["google"], [])
+    ctrl.started.emit(2, QueryRequest("abc", "auto", "en", "zh-Hans"), ["google"], [])
+    ctrl.finished.emit(2, "google", QueryResult("google", translation="x"))
+    assert [(e.text, e.target) for e in history.search()] == [("abc", "en")]
+    # but an entry that already existed (or has a result) is never removed this way
+    ctrl.started.emit(3, QueryRequest("abc", "auto", "ja", "zh-Hans"), ["google"], [])
+    assert {(e.text, e.target) for e in history.search()} == {("abc", "en"), ("abc", "ja")}
+    ctrl.shutdown()
+
+
+def test_recording_can_be_turned_off_and_respects_the_limit(store):
+    ctrl, history, rec = _recorder(store)
+    store.settings.history_limit = 3
+    for i in range(5):
+        ctrl.started.emit(i + 1, QueryRequest(f"q{i}", "auto", "zh-Hans", "en"), [], [])
+        ctrl.finished.emit(i + 1, "google", QueryResult("google", translation="r"))
+    assert sorted(e.text for e in history.search()) == ["q2", "q3", "q4"]
+    store.settings.history_enabled = False
+    req = QueryRequest("private", "auto", "zh-Hans", "en")
+    ctrl.started.emit(9, req, [], [])
+    ctrl.finished.emit(9, "google", QueryResult("google", translation="r"))
+    assert history.find("private", "zh-Hans") is None
+    # starring still works: it is an explicit request to keep this one
+    assert rec.toggle_favorite(req) is True and rec.is_favorite(req)
+    assert rec.toggle_favorite(req) is False and not rec.is_favorite(req)
+    ctrl.shutdown()
+
+
+def test_recorder_survives_database_errors(store, caplog):
+    ctrl, history, rec = _recorder(store)
+    history.close()                                                    # every statement now raises
+    try:
+        history.count()
+        raise AssertionError("expected the closed database to raise")
+    except sqlite3.Error:
+        pass
+    ctrl.started.emit(1, QueryRequest("hello", "auto", "zh-Hans", "en"), [], [])
+    ctrl.finished.emit(1, "google", QueryResult("google", translation="你好"))
+    assert "could not record the query" in caplog.text
+    ctrl.shutdown()
+
+
+def test_history_window_lists_searches_and_edits(qtbot, monkeypatch):
+    h = HistoryStore(None)
+    for i, text in enumerate(["apple", "banana", "cherry"]):
+        h.set_result(h.add(text, "en", "zh-Hans", now=1000 + i), "Google 翻译", f"结果{i}")
+    win = HistoryWindow(h)
+    qtbot.addWidget(win)
+    win.show()
+    texts = lambda: [win.tree.topLevelItem(i).text(1) for i in range(win.tree.topLevelItemCount())]  # noqa: E731
+    assert texts() == ["cherry", "banana", "apple"] and "3" in win.status.text()
+    assert not win.requery_btn.isEnabled() and not win.delete_btn.isEnabled()
+    win.search.setText("结果1")
+    win.refresh()
+    assert texts() == ["banana"]
+    win.search.setText("")
+    win.refresh()
+    asked = []
+    win.requery.connect(asked.append)
+    win.tree.topLevelItem(1).setSelected(True)
+    assert win.requery_btn.isEnabled()
+    win.requery_selected()
+    assert asked == ["banana"]
+    win.toggle_favorite_selected()                                     # star the selection
+    assert win.tree.topLevelItem(1).text(0) == STAR and h.find("banana", "zh-Hans").favorite
+    assert win.tree.topLevelItem(1).isSelected()                       # the selection survives a refresh
+    win._on_item_clicked(win.tree.topLevelItem(0), 0)                  # clicking the star column toggles too
+    assert h.find("cherry", "zh-Hans").favorite
+    win.favorites_only.setChecked(True)
+    assert texts() == ["cherry", "banana"]
+    win.favorites_only.setChecked(False)
+    win.tree.clearSelection()
+    win.tree.topLevelItem(2).setSelected(True)
+    win.delete_selected()
+    assert texts() == ["cherry", "banana"] and h.count() == 2
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    h.add("temporary", "en", "zh-Hans")
+    win.clear()
+    assert sorted(texts()) == ["banana", "cherry"]                     # favourites are kept
+    h.close()

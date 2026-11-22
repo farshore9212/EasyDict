@@ -20,11 +20,13 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, __version__
 from .config import ConfigStore, Settings, config_dir
+from .history import HistoryRecorder, HistoryStore
 from .platform import autostart, ocr, selection
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
 from .query import QueryController
 from .services import service_class, service_name
+from .ui.history_window import HistoryWindow
 from .ui.popup_button import PopupButton
 from .ui.query_window import QueryWindow
 from .ui.screenshot import ScreenshotSession
@@ -92,6 +94,11 @@ class EasydictApp(QObject):
         self.speaker = Speaker(store.settings, self)
         self.window = QueryWindow(store, self.controller, self.speaker, self.palette)
         self.window.open_settings.connect(self.open_settings)
+        self.history = HistoryStore(store.directory / "history.db")
+        self.recorder = HistoryRecorder(store, self.history, self.controller, self)
+        self.window.recorder = self.recorder
+        self.window.open_history.connect(self.open_history)
+        self.history_window: HistoryWindow | None = None
         self.window.request_snip.connect(lambda: self.snip_translate(False))
         self.window.font_size_step.connect(self.step_font_size)
         self.popup = PopupButton(self.palette)
@@ -164,6 +171,9 @@ class EasydictApp(QObject):
             act = QAction(label + self._hk(key), menu)
             act.triggered.connect(slot)
             menu.addAction(act)
+        history = QAction("查询历史…", menu)
+        history.triggered.connect(self.open_history)
+        menu.addAction(history)
         menu.addSeparator()
         self.mouse_action = QAction("鼠标划词查询", menu, checkable=True)
         self.mouse_action.setChecked(self.store.settings.mouse_select_translate)
@@ -268,6 +278,23 @@ class EasydictApp(QObject):
             self.window.suppress_auto_hide = False
             if not accepted:
                 self._register_hotkeys()
+
+    def open_history(self) -> None:
+        if self.history_window is None:
+            win = HistoryWindow(self.history)
+            win.setWindowIcon(app_icon())
+            win.requery.connect(self._show_for_history)
+            self.recorder.changed.connect(win.refresh_if_visible)
+            self.history_window = win
+        self.popup.hide()
+        win = self.history_window
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _show_for_history(self, text: str) -> None:
+        self.window.show_at(None)
+        self.window.query(text)
 
     @staticmethod
     def _query_settings_changed(old: dict, new: dict) -> bool:
@@ -461,6 +488,9 @@ class EasydictApp(QObject):
         self.hotkeys.stop()
         self.watcher.stop()
         self.controller.shutdown()
+        if self.history_window is not None:
+            self.history_window.close()
+        self.history.close()
         self.tray.hide()
         self.qapp.quit()
 

@@ -1,0 +1,210 @@
+"""Query history and favourites window."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..history import HistoryEntry, HistoryStore
+from ..languages import display_name
+
+log = logging.getLogger(__name__)
+
+STAR, NO_STAR = "★", "☆"
+COLUMNS = ["", "原文", "结果", "语言", "次数", "时间"]
+
+
+def _one_line(text: str, limit: int = 200) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+class HistoryWindow(QWidget):
+    """Lists recorded queries: search, re-query (double click / Enter), star, delete, export."""
+
+    requery = Signal(str)
+
+    def __init__(self, history: HistoryStore, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setObjectName("HistoryWindow")
+        self.setWindowTitle("Easydict 查询历史")
+        self.resize(760, 520)
+        self.history = history
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索原文或结果")
+        self.search.setClearButtonEnabled(True)
+        self.favorites_only = QCheckBox("只看收藏")
+        top.addWidget(self.search, 1)
+        top.addWidget(self.favorites_only)
+        lay.addLayout(top)
+
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(len(COLUMNS))
+        self.tree.setHeaderLabels(COLUMNS)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for col in (3, 4, 5):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+        lay.addWidget(self.tree, 1)
+
+        bottom = QHBoxLayout()
+        self.status = QLabel("")
+        self.status.setObjectName("Secondary")
+        self.requery_btn = QPushButton("重新查询")
+        self.requery_btn.setObjectName("Primary")
+        self.favorite_btn = QPushButton("收藏 / 取消收藏")
+        self.delete_btn = QPushButton("删除")
+        self.export_btn = QPushButton("导出 CSV…")
+        self.clear_btn = QPushButton("清空…")
+        bottom.addWidget(self.status, 1)
+        for b in (self.requery_btn, self.favorite_btn, self.delete_btn, self.export_btn, self.clear_btn):
+            bottom.addWidget(b)
+        lay.addLayout(bottom)
+
+        # typing refreshes after a short pause, not on every key
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(200)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        self.favorites_only.toggled.connect(lambda _: self.refresh())
+        self.tree.itemActivated.connect(lambda item, _col: self._requery_item(item))
+        self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.itemSelectionChanged.connect(self._update_buttons)
+        self.requery_btn.clicked.connect(self.requery_selected)
+        self.favorite_btn.clicked.connect(self.toggle_favorite_selected)
+        self.delete_btn.clicked.connect(self.delete_selected)
+        self.export_btn.clicked.connect(self.export)
+        self.clear_btn.clicked.connect(self.clear)
+        delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tree)
+        delete.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete.activated.connect(self.delete_selected)
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
+        self.refresh()
+
+    # ------------------------------------------------------------- content
+    def refresh_if_visible(self) -> None:
+        if self.isVisible():
+            self.refresh()
+
+    def refresh(self) -> None:
+        selected = {e.id for e in self.selected_entries()}
+        try:
+            entries = self.history.search(self.search.text(), self.favorites_only.isChecked())
+            total = self.history.count()
+        except sqlite3.Error:  # e.g. the database was closed while the app is quitting
+            log.exception("could not read the history")
+            return
+        self.tree.clear()
+        for e in entries:
+            item = QTreeWidgetItem([
+                STAR if e.favorite else NO_STAR, _one_line(e.text), _one_line(e.result),
+                f"{display_name(e.source)} → {display_name(e.target)}", str(e.count),
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(e.updated))])
+            item.setData(0, Qt.ItemDataRole.UserRole, e)
+            item.setToolTip(1, e.text[:2000])
+            item.setToolTip(2, e.result)
+            item.setTextAlignment(0, Qt.AlignmentFlag.AlignCenter)
+            item.setTextAlignment(4, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tree.addTopLevelItem(item)
+            if e.id in selected:
+                item.setSelected(True)
+        shown = len(entries)
+        self.status.setText(f"共 {total} 条" if shown == total else f"显示 {shown} / {total} 条")
+        self._update_buttons()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._search_timer.stop()  # no refresh behind the scenes (the store may be closed by then)
+        super().hideEvent(event)
+
+    def selected_entries(self) -> list[HistoryEntry]:
+        return [item.data(0, Qt.ItemDataRole.UserRole) for item in self.tree.selectedItems()]
+
+    def _update_buttons(self) -> None:
+        n = len(self.tree.selectedItems())
+        self.requery_btn.setEnabled(n == 1)
+        self.favorite_btn.setEnabled(n > 0)
+        self.delete_btn.setEnabled(n > 0)
+
+    # ------------------------------------------------------------- actions
+    def _requery_item(self, item: QTreeWidgetItem) -> None:
+        entry: HistoryEntry = item.data(0, Qt.ItemDataRole.UserRole)
+        self.requery.emit(entry.text)
+
+    def requery_selected(self) -> None:
+        items = self.tree.selectedItems()
+        if len(items) == 1:
+            self._requery_item(items[0])
+
+    def _on_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if column == 0:  # the star column toggles directly
+            entry: HistoryEntry = item.data(0, Qt.ItemDataRole.UserRole)
+            self.history.set_favorite(entry.id, not entry.favorite)
+            self.refresh()
+
+    def toggle_favorite_selected(self) -> None:
+        entries = self.selected_entries()
+        if not entries:
+            return
+        favorite = not all(e.favorite for e in entries)   # mixed selection: star them all
+        for e in entries:
+            self.history.set_favorite(e.id, favorite)
+        self.refresh()
+
+    def delete_selected(self) -> None:
+        entries = self.selected_entries()
+        if entries:
+            self.history.delete([e.id for e in entries])
+            self.refresh()
+
+    def export(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "导出查询历史", "easydict-history.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            n = self.history.export_csv(path)
+        except OSError as e:
+            QMessageBox.warning(self, "导出失败", str(e))
+            return
+        self.status.setText(f"已导出 {n} 条到 {path}")
+
+    def clear(self) -> None:
+        answer = QMessageBox.question(self, "清空查询历史", "删除全部历史记录？收藏的条目会保留。")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.history.clear(keep_favorites=True)
+            self.refresh()

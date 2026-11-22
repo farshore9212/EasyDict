@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__
 
-CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey",
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey", "history",
             "clipboard"}
 # On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
 # would otherwise pass silently ("no engine" / empty engine list).
@@ -268,6 +268,24 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         return shots
 
     _check(results, "screenshot", screenshot)
+
+    def history():
+        import tempfile
+
+        from .history import HistoryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            h = HistoryStore(Path(tmp) / "history.db")
+            entry_id = h.add("自检 selftest", "zh-Hans", "en")
+            assert entry_id is not None
+            h.set_result(entry_id, "selftest", "ok")
+            found = h.search("自检")
+            on_disk = h.path != ":memory:"
+            h.close()
+        assert found and found[0].result == "ok" and on_disk, (found, on_disk)
+        import sqlite3
+        return {"sqlite": sqlite3.sqlite_version}
+
+    _check(results, "history", history)
 
     def secrets():
         from .platform import dpapi

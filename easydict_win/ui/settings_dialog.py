@@ -281,6 +281,7 @@ class SettingsDialog(QDialog):
             ("auto_copy_first_result", "自动复制第一个翻译结果"),
             ("auto_play_word_audio", "查询单词时自动播放发音"),
             ("restore_clipboard", "划词取词后恢复剪贴板原有内容"),
+            ("history_enabled", "记录查询历史（只保存在本机，可在“查询历史”窗口中搜索、收藏和清空）"),
             ("show_window_on_startup", "启动时显示窗口"),
             ("launch_at_login", "开机自动启动"),
         ]:
@@ -311,6 +312,12 @@ class SettingsDialog(QDialog):
         ocr_hint = QLabel("仅 Windows OCR：列出系统已安装的识别语言；“自动”按第一、第二语言选择。")
         ocr_hint.setObjectName("Secondary")
         form.addRow("", ocr_hint)
+        self.history_limit = QSpinBox()
+        self.history_limit.setRange(100, 100000)
+        self.history_limit.setSingleStep(500)
+        self.history_limit.setSuffix(" 条")
+        self.history_limit.setValue(s.history_limit)
+        form.addRow("历史记录上限", self.history_limit)
         self.proxy = QLineEdit(s.proxy)
         self.proxy.setPlaceholderText("留空使用系统代理，例如 http://127.0.0.1:7890")
         form.addRow("网络代理", self.proxy)
@@ -526,6 +533,7 @@ class SettingsDialog(QDialog):
         s.tts_engine = self.tts.currentData()
         s.ocr_engine = self.ocr.currentData()
         s.ocr_language = self.ocr_language.currentData()
+        s.history_limit = self.history_limit.value()
         s.proxy = self.proxy.text().strip()
         s.timeout = float(self.timeout.value())
 

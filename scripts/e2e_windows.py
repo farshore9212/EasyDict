@@ -970,6 +970,38 @@ def _():
     return info
 
 
+@scenario("app_history_window")
+def _():
+    # query -> star with Ctrl+D -> Ctrl+H opens the history -> double click a row queries it again
+    a = app()
+    a.input_translate()
+    wait_until(lambda: foreground() == int(a.window.winId()), 3)
+    a.window.query("history sample one")
+    a.window.query("history sample two")
+    pump(0.2)
+    keys("ctrl", "d")
+    starred = wait_until(lambda: a.window.favorite, 2)
+    keys("ctrl", "h")
+    opened = wait_until(lambda: a.history_window is not None and a.history_window.isVisible(), 3)
+    win = a.history_window
+    pump(0.3)
+    rows = [(win.tree.topLevelItem(i).text(0), win.tree.topLevelItem(i).text(1))
+            for i in range(win.tree.topLevelItemCount())]
+    a.window.hide()
+    a.window.clear()
+    item = win.tree.topLevelItem(1)                     # the older entry
+    c = win.tree.viewport().mapToGlobal(win.tree.visualItemRect(item).center())
+    double_click(c.x() + 60, c.y())
+    requeried = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == "history sample one", 3)
+    info = {"starred": starred, "history_opened": opened, "rows": rows, "requeried_by_double_click": requeried,
+            "db": (Path(CONFIG_DIR) / "history.db").exists()}
+    win.close()
+    a.window.hide()
+    assert starred and opened and requeried and info["db"], info
+    assert rows[:2] == [("★", "history sample two"), ("☆", "history sample one")], info
+    return info
+
+
 @scenario("secrets_encrypted_on_disk")
 def _():
     # API keys are stored with DPAPI: unreadable in the file, transparent to the app

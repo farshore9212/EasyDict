@@ -559,3 +559,48 @@ def test_cards_use_the_custom_service_name(qtbot, store):
     win._on_started(2, req, ["custom_openai:2", "google"], [])
     assert win.cards["custom_openai:2"].name_label.text() == "Groq 2"
     ctrl.shutdown()
+
+
+def test_query_window_star_and_history_shortcut(qtbot, store):
+    from PySide6.QtCore import Qt
+
+    from easydict_win.history import HistoryRecorder, HistoryStore
+    ctrl = QueryController(store)
+    win = QueryWindow(store, ctrl, Speaker(store.settings), LIGHT)
+    qtbot.addWidget(win)
+    history = HistoryStore(None)
+    win.recorder = HistoryRecorder(store, history, ctrl)
+    win.toggle_favorite()                                    # nothing queried yet: no-op
+    assert history.count() == 0
+    req = ctrl.make_request("hello")
+    win.set_text("hello")
+    ctrl.started.emit(1, req, [], [])
+    assert not win.favorite
+    win.favorite_btn.click()
+    assert win.favorite and history.find("hello", req.target).favorite
+    assert win.favorite_btn.property("edIconName") == "star-filled"
+    win.apply_palette(DARK)                                  # the theme change keeps the filled star
+    assert win.favorite_btn.property("edIconName") == "star-filled"
+    ctrl.started.emit(2, ctrl.make_request("other"), [], [])
+    assert not win.favorite                                  # another query: not starred
+    ctrl.started.emit(3, req, [], [])
+    assert win.favorite                                      # back to the starred one
+    win.input.setPlainText("edited but not queried")
+    win.toggle_favorite()                                    # the star belongs to the query on screen
+    assert history.find("hello", req.target).favorite
+    win.clear()
+    assert not win.favorite
+    opened = []
+    win.open_history.connect(lambda: opened.append(1))
+    win.show()
+    win.activateWindow()
+    qtbot.waitUntil(win.isActiveWindow, timeout=2000)
+    qtbot.keyClick(win.input, Qt.Key.Key_H, Qt.KeyboardModifier.ControlModifier)
+    win.history_btn.click()
+    assert len(opened) == 2
+    win.query = lambda text: None
+    win.set_text("hello")
+    ctrl.started.emit(4, req, [], [])
+    qtbot.keyClick(win.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)   # Ctrl+D: unstar
+    assert not win.favorite and not history.find("hello", req.target).favorite
+    ctrl.shutdown()

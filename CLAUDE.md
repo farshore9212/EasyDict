@@ -78,6 +78,10 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   conversion in `load()`/`save()`, so nothing else needs to know.
   Components keep a reference to the same `Settings` object, so the settings dialog edits a deepcopy and
   `open_settings()` copies fields back in place — never replace `store.settings`.
+- **History (`history.py`)**: `HistoryStore` (sqlite3, `history.db` in the config dir, GUI thread only; one
+  row per text + target language) and `HistoryRecorder`, which listens to the controller's
+  `started`/`finished` signals. `ui/history_window.py` lists it; the query window's star button and
+  Ctrl+D/Ctrl+H go through `QueryWindow.recorder` / `open_history`.
 - **Internal language codes** are BCP-47-ish (`zh-Hans`, `zh-Hant`, `en`, …; `"auto"` = detect), defined
   in `languages.py`.
 
