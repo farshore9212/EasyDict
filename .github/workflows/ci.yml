@@ -115,6 +115,9 @@ jobs:
           "exe version resource: product=$($info.ProductVersion) file=$($info.FileVersion) name=$($info.ProductName)"
           if ($info.ProductVersion -ne $version) { throw "exe version resource is '$($info.ProductVersion)', expected $version" }
 
+      - name: Bundle dependency check
+        run: python scripts/check_bundle.py dist/Easydict
+
       - name: Bundle size report
         shell: pwsh
         run: |

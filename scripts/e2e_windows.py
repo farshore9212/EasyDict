@@ -1002,6 +1002,43 @@ def _():
     return info
 
 
+@scenario("settings_pages_fit_in_both_languages")
+def _():
+    # Real fonts on a real desktop: no settings page may need a horizontal scroll bar
+    # (English labels are longer; text would be cut off at the right edge).
+    from PySide6.QtWidgets import QScrollArea, QTabWidget
+
+    from easydict_win import i18n
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    overflow, sizes = {}, {}
+    try:
+        for lang in ("zh", "en"):
+            i18n.set_language(lang)
+            dlg = SettingsDialog(store.settings)
+            dlg.show()
+            pump(0.3)
+            sizes[lang] = (dlg.width(), dlg.height())
+            tabs = dlg.findChildren(QTabWidget)[0]
+            for index in range(tabs.count()):
+                tabs.setCurrentIndex(index)
+                for row in (range(dlg.service_list.count()) if index == 2 else [0]):
+                    if index == 2:
+                        dlg.service_list.setCurrentRow(row)
+                    pump(0.02)
+                    page = tabs.currentWidget()
+                    for area in [page, *page.findChildren(QScrollArea)]:
+                        if (isinstance(area, QScrollArea) and area.isVisible()
+                                and area.horizontalScrollBar().maximum() > 0):
+                            overflow[f"{lang}/{tabs.tabText(index)}/{row}"] = area.horizontalScrollBar().maximum()
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        i18n.set_language("zh")
+    info = {"dialog_sizes": sizes, "overflow_px": overflow, "font": qapp.font().family()}
+    assert not overflow, info
+    return info
+
+
 @scenario("secrets_encrypted_on_disk")
 def _():
     # API keys are stored with DPAPI: unreadable in the file, transparent to the app

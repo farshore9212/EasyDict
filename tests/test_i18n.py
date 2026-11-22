@@ -3,6 +3,7 @@
 import ast
 import re
 import string
+import sys
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,26 @@ def test_no_chinese_ui_text_outside_tr():
                     and HAN.search(node.value) and not exempt(node)):
                 problems.append(f"{path.name}:{node.lineno}: {node.value[:40]!r}")
     assert not problems, "wrap with tr() (or N_() for import-time values): " + "; ".join(problems)
+
+
+def test_tr_is_not_evaluated_at_import_time():
+    """At import time the language is not chosen yet: module/class level values and default
+    arguments must use N_() and be translated where they are displayed."""
+    problems = []
+    for path, tree, parents in _trees():
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "tr"):
+                continue
+            child, inside_function = node, False
+            while child in parents:
+                parent = parents[child]
+                if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                    inside_function = child not in parent.args.defaults and child not in parent.args.kw_defaults
+                    break
+                child = parent
+            if not inside_function:
+                problems.append(f"{path.name}:{node.lineno}")
+    assert not problems, problems
 
 
 def test_language_selection():
@@ -272,6 +293,8 @@ def test_settings_store_the_interface_language(qtbot, store):
     assert dlg.collect().ui_language == "en"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the offscreen platform has no real fonts on Windows; "
+                    "the e2e scenario settings_pages_fit_in_both_languages checks the real desktop")
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lang):
     """Check boxes and labels that are too long (English is longer) would be cut off at

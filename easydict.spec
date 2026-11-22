@@ -41,13 +41,41 @@ a = Analysis(
         # compiled helpers), which shipped ~25 MB of unused code inside the app.
         "PIL", "pygments", "rich", "click", "pytest", "_pytest", "pytestqt", "pytest_cov", "coverage", "respx",
         "mypy", "mypyc", "ast_serialize", "librt", "ruff", "setuptools", "pkg_resources", "_distutils_hack", "pip",
-        "wheel", "PyInstaller",
+        "wheel", "PyInstaller", "numpy", "pandas", "scipy", "matplotlib", "yaml", "IPython",
         "tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
         "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization",
         "PySide6.QtBluetooth", "PySide6.QtPositioning", "PySide6.QtSql", "PySide6.QtDesigner",
     ],
     noarchive=False,
 )
+
+# ---- trim the Qt runtime ---------------------------------------------------
+# The PySide6 hook collects whole plugin families, and each plugin drags its Qt libraries
+# in: the PDF image format -> Qt6Pdf, the virtual keyboard input context -> Qt6VirtualKeyboard.
+# None of that is loaded by this app. Qt6Quick/Qt6Qml must stay: the FFmpeg multimedia
+# plugin links against them (removing them silently broke audio playback; the selftest's
+# "media" check and scripts/check_bundle.py in CI guard this).
+_DROP_PLUGINS = ("qpdf", "qtvirtualkeyboardplugin", "qtexttospeech_mock", "qicns", "qtga", "qwbmp")
+_DROP_LIBS = ("qt6pdf", "qt6virtualkeyboard", "opengl32sw")   # opengl32sw: 20 MB software OpenGL, unused by widgets
+_KEEP_TRANSLATIONS = ("qtbase_zh_", "qt_zh_", "qtmultimedia_zh_")   # the UI is Chinese or English (Qt's source)
+
+
+def _keep(entry) -> bool:
+    name = entry[0].replace("\\", "/").lower()
+    base = name.rsplit("/", 1)[-1]
+    stem = base.split(".", 1)[0].removeprefix("lib")
+    if base.endswith(".qm") and "/translations/" in name:
+        return stem.startswith(_KEEP_TRANSLATIONS)
+    if "/plugins/" in name:
+        return stem not in _DROP_PLUGINS
+    return not stem.startswith(_DROP_LIBS)
+
+
+_before = len(a.binaries) + len(a.datas)
+a.binaries = [e for e in a.binaries if _keep(e)]
+a.datas = [e for e in a.datas if _keep(e)]
+print(f"easydict.spec: dropped {_before - len(a.binaries) - len(a.datas)} unused Qt files")
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
