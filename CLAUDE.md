@@ -126,4 +126,13 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   then run them): several "passing" checks here originally could not fail.
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
+- Qt's Markdown importer interprets raw HTML: `<input>` / `List<String>` in model output vanished and
+  swallowed the rest of the text. `result_card._neutralize_markup` escapes `<` (and `![`) outside code
+  spans/fences before rendering; keep that in front of any new Markdown path.
+- HTTP libraries log every request URL at INFO, and GET-based services carry the user's text in the URL:
+  `app.quiet_network_loggers()` keeps `httpx/httpx2/httpcore*/anthropic` at WARNING unless `--verbose`.
+  Never put secrets in URLs (Google's official API key goes in the `X-goog-api-key` header).
+- `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped; a
+  trusted service's detected language that does not change the target is applied in place
+  (`redetected` signal) instead of re-querying.
 

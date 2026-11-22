@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import logging
 import queue
@@ -56,7 +57,13 @@ class WorkerPool:
         self._max_threads = max_threads
         self._threads: list[threading.Thread] = []
         self._outstanding = 0  # queued + running
+        self._queued = 0       # submitted, not yet picked up by a worker
+        self._idle = 0         # workers waiting for a job
         self._cond = threading.Condition()
+
+    @property
+    def thread_count(self) -> int:
+        return len([t for t in self._threads if t.is_alive()])
 
     def set_max_threads(self, count: int) -> None:
         self._max_threads = max(1, count)
@@ -64,8 +71,10 @@ class WorkerPool:
     def start(self, job: _Runnable) -> None:
         with self._cond:
             self._outstanding += 1
+            self._queued += 1
             self._threads = [t for t in self._threads if t.is_alive()]
-            if len(self._threads) < self._max_threads:
+            # a new thread only when the idle workers cannot take everything that is queued
+            if self._queued > self._idle and len(self._threads) < self._max_threads:
                 t = threading.Thread(target=self._work, name=f"query-{len(self._threads)}", daemon=True)
                 self._threads.append(t)
                 t.start()
@@ -83,6 +92,7 @@ class WorkerPool:
         if dropped:
             with self._cond:
                 self._outstanding -= dropped
+                self._queued -= dropped
                 self._cond.notify_all()
         return dropped
 
@@ -92,7 +102,12 @@ class WorkerPool:
 
     def _work(self) -> None:
         while True:
+            with self._cond:
+                self._idle += 1
             job = self._queue.get()
+            with self._cond:
+                self._idle -= 1
+                self._queued -= 1
             try:
                 job.run()
             except Exception:  # pragma: no cover - _Job.run already catches everything
@@ -149,6 +164,8 @@ class QueryController(QObject):
     partial = Signal(int, str, str)
     finished = Signal(int, str, object)
     failed = Signal(int, str, str)
+    #: (query id, request): a trusted service corrected the detected source language
+    redetected = Signal(int, object)
 
     #: selftest/tests inject an ``httpx.MockTransport`` here (see ClaudeService.transport)
     transport: httpx.BaseTransport | None = None
@@ -169,6 +186,7 @@ class QueryController(QObject):
         self._redetected = False
         self._target_auto = True
         self._ran: set[str] = set()  # services started for the current query
+        self._warned_http_key: tuple | None = None
         self.finished.connect(self._maybe_redetect)
         self.warm_up()
 
@@ -177,10 +195,14 @@ class QueryController(QObject):
         certifi, socksio...) never run first on a worker thread; see BaseService.preload."""
         try:
             self.http()
-        except Exception:  # bad proxy: each job reports the error itself
-            log.warning("could not create the HTTP client", exc_info=True)
-            # still load the transport modules here, or a later job would import them on a worker
-            build_http_client("", 5, self.transport).close()
+        except Exception as e:  # bad proxy: each job reports the error itself
+            s = self.store.settings
+            key = (s.proxy, s.timeout)
+            if key != self._warned_http_key:
+                self._warned_http_key = key
+                log.warning("could not create the HTTP client (proxy %r): %s", s.proxy, e)
+                # still load the transport modules here, or a later job would import them on a worker
+                build_http_client("", 5, self.transport).close()
 
     # ------------------------------------------------------------------ http
     def http(self) -> httpx.Client:
@@ -263,13 +285,13 @@ class QueryController(QObject):
         self.pool.start(_Job(self, self.current_id, service, req, cancel))
         return True
 
-    def has_run(self, service_id: str) -> bool:
-        return service_id in self._ran
-
     def cancel(self) -> None:
         if self._cancel is not None:
             self._cancel.set()
             self._cancel = None
+        # Results already queued to the GUI thread must not be shown (or trigger a
+        # re-detection re-query) after the query was cancelled, e.g. by clearing the window.
+        self.current_id = 0
 
     def _maybe_redetect(self, qid: int, sid: str, result: QueryResult) -> None:
         """If a reliable service detected a different source language and the
@@ -282,12 +304,15 @@ class QueryController(QObject):
         self._redetected = True
         s = self.store.settings
         new_target = pick_target(result.detected_source, s.first_language, s.second_language)
-        if not self._target_auto or new_target == req.target:
+        if self._target_auto and new_target != req.target:
+            log.info("re-query: detected %s (was %s)", result.detected_source, req.detected)
+            self.cancel()
+            self._dispatch(QueryRequest(req.text, AUTO, new_target, result.detected_source))
             return
-        log.info("re-query: detected %s (was %s)", result.detected_source, req.detected)
-        self.cancel()
-        new_req = QueryRequest(req.text, AUTO, new_target, result.detected_source)
-        self._dispatch(new_req)
+        # Same target: keep the results, but correct the detected language (shown in the
+        # window, used for the TTS voice and for services started later: retry / expand).
+        self.current_request = dataclasses.replace(req, detected=result.detected_source)
+        self.redetected.emit(qid, self.current_request)
 
     def shutdown(self) -> None:
         self.cancel()

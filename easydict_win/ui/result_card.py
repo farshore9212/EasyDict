@@ -42,10 +42,35 @@ class _Header(QFrame):
 
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _LIST_RE = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
+_CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
+# "<" that could open an HTML tag/comment (but not an autolink such as <https://...>)
+_HTML_OPEN_RE = re.compile(r"<(?!https?://)(?=[A-Za-z/!?])")
+
+
+def _neutralize_markup(line: str) -> str:
+    """Keep angle-bracket text and image syntax literal outside inline code spans.
+
+    Qt's Markdown importer interprets raw HTML: ``<input>`` or ``List<String>`` vanish
+    and can swallow the rest of the text, and ``![](file:...)`` loads local images.
+    Translations of code/HTML snippets must show these characters as they are.
+    """
+    def fix(text: str) -> str:
+        return _HTML_OPEN_RE.sub("&lt;", text).replace("![", "\\![")
+
+    out, pos = [], 0
+    for m in _CODE_SPAN_RE.finditer(line):
+        out.append(fix(line[pos:m.start()]))
+        out.append(m.group(0))  # entities are literal inside code spans: leave as is
+        pos = m.end()
+    out.append(fix(line[pos:]))
+    return "".join(out)
 
 
 def markdown_with_line_breaks(text: str) -> str:
-    """Make single newlines significant, as in the model's plain-text intent.
+    """Prepare model output for Qt's Markdown renderer.
+
+    1. Raw HTML and image syntax are neutralised (see ``_neutralize_markup``).
+    2. Single newlines are made significant, as in the model's plain-text intent.
 
     Markdown joins consecutive lines into one paragraph, which would collapse
     dictionary-style answers ("word [phonetic]" / "n. meanings" / examples).
@@ -70,6 +95,10 @@ def markdown_with_line_breaks(text: str) -> str:
             in_list = True
         elif line.strip() and not indented:
             in_list = False
+        # an indented code block (outside lists) is literal already; entities would show as-is there
+        indented_code = not in_list and (line.startswith("    ") or line.startswith("\t"))
+        if not in_code and not indented_code:
+            line = _neutralize_markup(line)
         if in_code or not line.strip() or not nxt.strip() or _FENCE_RE.match(nxt) or line.lstrip().startswith("|"):
             out.append(line)
         elif in_list:

@@ -169,20 +169,6 @@ def last_error() -> int:
     return 0
 
 
-def foreground_window_info() -> tuple[int, tuple[int, int, int, int], int]:
-    """(hwnd, rect, pid) of the foreground window."""
-    if not IS_WINDOWS:
-        return 0, (0, 0, 0, 0), 0
-    hwnd = user32.GetForegroundWindow()
-    rect = wt.RECT()
-    if hwnd:
-        user32.GetWindowRect(hwnd, ctypes.byref(rect))
-    pid = wt.DWORD()
-    if hwnd:
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return int(hwnd or 0), (rect.left, rect.top, rect.right, rect.bottom), int(pid.value)
-
-
 def root_window_at(x: int, y: int) -> tuple[int, tuple[int, int, int, int], int]:
     """(hwnd, rect, pid) of the top-level window under a screen point."""
     if not IS_WINDOWS:

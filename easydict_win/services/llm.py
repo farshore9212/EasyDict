@@ -327,7 +327,10 @@ class ClaudeService(LLMService):
             raise ServiceError("缺少 anthropic 依赖，请 pip install anthropic") from e
 
         base_url = self.option("base_url") or None
-        client = self._client()
+        try:
+            client = self._client()
+        except (ValueError, ImportError) as e:  # bad proxy URL / SOCKS support missing
+            raise ServiceError(f"代理设置无效：{e}") from e
         kwargs = dict(
             model=self.option("model"),
             max_tokens=64000,

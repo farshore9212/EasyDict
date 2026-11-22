@@ -94,7 +94,8 @@ class GoogleService(BaseService):
             body["source"] = self.lang(req.source)
         resp = ctx.http.post(
             "https://translation.googleapis.com/language/translate/v2",
-            params={"key": self.option("api_key")}, json=body,
+            # header, not ?key=...: URLs end up in logs and proxy records
+            headers={"X-goog-api-key": self.option("api_key")}, json=body,
         )
         raise_for_status(resp)
         t = resp.json()["data"]["translations"][0]

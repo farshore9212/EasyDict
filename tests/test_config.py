@@ -43,3 +43,12 @@ def test_config_with_utf8_bom_is_read(tmp_path):
     s = ConfigStore(tmp_path).settings
     assert s.first_language == "ja"
     assert not (tmp_path / "config.json.bak").exists()
+
+
+def test_save_failure_is_logged_not_raised(tmp_path):
+    store = ConfigStore(tmp_path)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    store.directory = blocker                      # mkdir() on a file path fails
+    store.path = blocker / "config.json"
+    assert store.save() is False

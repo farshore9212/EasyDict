@@ -65,6 +65,8 @@ def test_google_official_api():
         "data": {"translations": [{"translatedText": "你好 &amp; 世界", "detectedSourceLanguage": "en"}]}}))
     r = make("google", api_key="k").run(EN_ZH, ctx())
     assert r.translation == "你好 & 世界"
+    request = respx.calls.last.request
+    assert request.headers["X-goog-api-key"] == "k" and "key" not in request.url.params
 
 
 @respx.mock
@@ -321,3 +323,12 @@ def test_claude_client_uses_normalized_proxy_and_timeouts(monkeypatch):
     client = svc._client()
     assert seen["proxy"] == "http://127.0.0.1:7890"           # same rule as the other services
     assert client.timeout.connect == 7.0 and client.timeout.read == 180.0
+
+
+def test_claude_invalid_proxy_is_reported_as_proxy_error(monkeypatch):
+    from easydict_win.services.llm import ClaudeService
+    monkeypatch.setattr(ClaudeService, "_clients", {})
+    svc = make("claude", api_key="k")
+    svc.settings.proxy = "socks9://bad"
+    with pytest.raises(ServiceError, match="代理设置无效"):
+        svc.run(SENT, ctx())

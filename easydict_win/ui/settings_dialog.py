@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import threading
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -193,7 +193,7 @@ class ServiceEditor(QWidget):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings: Settings, http_factory, hotkey_errors: dict[str, str] | None = None,
+    def __init__(self, settings: Settings, hotkey_errors: dict[str, str] | None = None,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("SettingsDialog")
@@ -202,7 +202,6 @@ class SettingsDialog(QDialog):
         self.resize(720, 560)
         self.original = settings
         self.s = copy.deepcopy(settings)
-        self.http_factory = http_factory
         self.hotkey_errors = hotkey_errors or {}
 
         lay = QVBoxLayout(self)
@@ -466,7 +465,3 @@ class SettingsDialog(QDialog):
 
     def result_settings(self) -> Settings:
         return self.s
-
-    @staticmethod
-    def open_url(url: str) -> None:
-        QDesktopServices.openUrl(QUrl(url))

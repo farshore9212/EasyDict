@@ -149,6 +149,7 @@ class QueryWindow(QWidget):
         self.suppress_auto_hide = False
         self.deactivated_at = 0.0
         self.no_auto_hide_until = 0.0  # e.g. the 2nd click of a tray double-click
+        self.auto_hidden_at = 0.0      # when focus loss / an outside click last hid the window
         self._last_request: QueryRequest | None = None
         self._copied_for: int = 0
         self._played_for: int = 0
@@ -267,6 +268,7 @@ class QueryWindow(QWidget):
         controller.partial.connect(self._on_partial)
         controller.finished.connect(self._on_finished)
         controller.failed.connect(self._on_failed)
+        controller.redetected.connect(self._on_redetected)
 
     # ------------------------------------------------------------- helpers
     def _tool(self, name: str, tip: str, size: int = 18) -> QToolButton:
@@ -368,6 +370,7 @@ class QueryWindow(QWidget):
         if (self.isVisible() and not self.pinned and s.hide_on_deactivate and not self.suppress_auto_hide
                 and time.monotonic() >= self.no_auto_hide_until):
             self.hide()
+            self.auto_hidden_at = time.monotonic()
 
     def changeEvent(self, e: QEvent) -> None:  # noqa: N802
         if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
@@ -509,8 +512,7 @@ class QueryWindow(QWidget):
         self._last_request = req
         if self.input.toPlainText().strip() != req.text:
             self.set_text(req.text)
-        prefix = "识别为 " if req.source == AUTO else ""
-        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
+        self._show_languages(req)
         for sid in list(self.cards):
             if sid not in service_ids:
                 self._remove_card(sid)
@@ -534,6 +536,16 @@ class QueryWindow(QWidget):
         if not service_ids:
             self.detected_label.setText(self.detected_label.text() + "（没有启用适用的服务）")
         self.results_scroll.verticalScrollBar().setValue(0)
+
+    def _show_languages(self, req: QueryRequest) -> None:
+        prefix = "识别为 " if req.source == AUTO else ""
+        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
+
+    def _on_redetected(self, qid: int, req: QueryRequest) -> None:
+        """A translation service corrected the offline language guess (same target)."""
+        if qid == self.controller.current_id:
+            self._last_request = req
+            self._show_languages(req)
 
     def _on_partial(self, qid: int, sid: str, text: str) -> None:
         if qid == self.controller.current_id and sid in self.cards:

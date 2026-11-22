@@ -170,9 +170,15 @@ class ConfigStore:
                 pass
         return Settings()
 
-    def save(self) -> None:
+    def save(self) -> bool:
+        """Write the settings; never raises (called from Qt event handlers such as hideEvent)."""
         with self._lock:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self.settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
+            try:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(self.settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, self.path)
+                return True
+            except OSError:
+                log.exception("could not save %s", self.path)
+                return False

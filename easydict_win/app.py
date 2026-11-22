@@ -79,7 +79,6 @@ class EasydictApp(QObject):
         self._capturing = False
         self._snip: ScreenshotSession | None = None
         self._settings_open = False
-        self._outside_hide_at = 0.0
         self.hotkey_errors: dict[str, str] = {}
 
         self.controller = QueryController(store, self)
@@ -213,8 +212,7 @@ class EasydictApp(QObject):
         if not initial:
             self._build_tray_menu()
             QTimer.singleShot(0, self.preload_services)  # newly enabled services
-        if sys.platform == "win32" and autostart.is_enabled() != s.launch_at_login:
-            autostart.set_enabled(s.launch_at_login)
+        autostart.sync(s.launch_at_login)
 
     def step_font_size(self, delta: int) -> None:
         s = self.store.settings
@@ -242,7 +240,7 @@ class EasydictApp(QObject):
         self.hotkeys.stop()
         accepted = False
         try:
-            dlg = SettingsDialog(self.store.settings, self.controller.http, self.hotkey_errors)
+            dlg = SettingsDialog(self.store.settings, self.hotkey_errors)
             dlg.setWindowIcon(app_icon())
             if dlg.exec():
                 accepted = True
@@ -286,8 +284,10 @@ class EasydictApp(QObject):
         self.window.focus_input()
 
     def toggle_window(self) -> None:
-        if time.monotonic() - self._outside_hide_at < 0.4:
-            return  # the click that triggered this (e.g. on the tray icon) just hid the window
+        if time.monotonic() - self.window.auto_hidden_at < 0.6:
+            # The press that led here (on the tray icon) already made the window lose focus
+            # and auto-hide; showing it again would turn "click to hide" into a flicker.
+            return
         # Clicking the tray icon deactivates the window first, so "just deactivated"
         # counts as active here (needed when the mouse hook is off).
         recently_active = time.monotonic() - self.window.deactivated_at < 0.5
@@ -344,6 +344,7 @@ class EasydictApp(QObject):
 
         def finished(img: QImage) -> None:
             self._snip = None
+            session.deleteLater()
             self.window.suppress_auto_hide = False
             png = image_to_png(img)
             s = self.store.settings
@@ -356,6 +357,7 @@ class EasydictApp(QObject):
 
         def cancelled() -> None:
             self._snip = None
+            session.deleteLater()
             self.window.suppress_auto_hide = False
             if was_visible and not silent:
                 self.window.show_at(None)
@@ -407,8 +409,6 @@ class EasydictApp(QObject):
         if (w.isVisible() and not ours and not w.frameGeometry().contains(pos) and not self._settings_open
                 and self._snip is None and not self._capturing):
             w.maybe_auto_hide()
-            if not w.isVisible():
-                self._outside_hide_at = time.monotonic()
 
     # ----------------------------------------------------------- lifecycle
     def handle_message(self, message: str) -> None:
@@ -449,10 +449,22 @@ def setup_logging(verbose: bool = False) -> None:
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+    quiet_network_loggers(verbose)
 
     def excepthook(exc_type, exc, tb):
         log.critical("uncaught exception", exc_info=(exc_type, exc, tb))
     sys.excepthook = excepthook
+
+
+#: HTTP libraries log every request line at INFO, including the full URL. For GET-based
+#: services that URL contains the text being translated, which must not be persisted.
+NETWORK_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2", "anthropic")
+
+
+def quiet_network_loggers(verbose: bool = False) -> None:
+    """Keep request URLs (= the user's text) out of the log file unless --verbose is given."""
+    for name in NETWORK_LOGGERS:
+        logging.getLogger(name).setLevel(logging.INFO if verbose else logging.WARNING)
 
 
 def send_to_running_instance(message: str) -> bool:

@@ -217,3 +217,62 @@ def test_invalid_proxy_url_reports_proxy_error(store, qtbot):
     qtbot.waitUntil(lambda: bool(failed), timeout=5000)
     assert failed[0].startswith("代理设置无效")
     ctrl.shutdown()
+
+
+def test_worker_pool_reuses_idle_threads():
+    import threading
+
+    from easydict_win.query import WorkerPool
+    pool = WorkerPool(32)
+
+    class Quick:
+        def run(self):
+            pass
+
+    for _ in range(20):
+        pool.start(Quick())
+        assert pool.wait_for_done(2000)
+    assert pool.thread_count <= 2                 # was 20: one new thread per job
+
+    gate = threading.Event()
+    running = []
+
+    class Blocking:
+        def run(self):
+            running.append(1)
+            gate.wait(5)
+
+    for _ in range(5):                            # concurrent jobs still get their own threads
+        pool.start(Blocking())
+    deadline = __import__("time").monotonic() + 3
+    while len(running) < 5 and __import__("time").monotonic() < deadline:
+        __import__("time").sleep(0.01)
+    assert len(running) == 5
+    gate.set()
+    assert pool.wait_for_done(3000)
+
+
+def test_cancel_drops_results_already_on_their_way(store, qtbot):
+    """A result emitted just before cancel() must not re-trigger a re-detection query."""
+    from easydict_win.services import QueryResult
+    store.settings.enabled_services = []
+    ctrl = QueryController(store)
+    started = []
+    ctrl.started.connect(lambda *a: started.append(1))
+    qid = ctrl.query("abc")
+    ctrl.cancel()                                 # e.g. the user cleared the window
+    ctrl.finished.emit(qid, "google", QueryResult("google", translation="x", detected_source="zh-Hans"))
+    assert len(started) == 1 and ctrl.current_id == 0
+    assert not ctrl.run_service("google")
+    ctrl.shutdown()
+
+
+def test_bad_proxy_warns_once(store, qtbot, caplog):
+    import logging
+    store.settings.proxy = "socks9://bad"
+    with caplog.at_level(logging.WARNING, logger="easydict_win.query"):
+        ctrl = QueryController(store)
+        for _ in range(5):
+            ctrl.warm_up()
+    assert sum("could not create the HTTP client" in r.message for r in caplog.records) == 1
+    ctrl.shutdown()

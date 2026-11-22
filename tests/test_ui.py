@@ -1,7 +1,7 @@
 import httpx
 import respx
 
-from easydict_win.query import QueryController, build_http_client
+from easydict_win.query import QueryController
 from easydict_win.services import QueryResult
 from easydict_win.services.base import Definition, Phonetic
 from easydict_win.ui.query_window import QueryWindow
@@ -62,7 +62,7 @@ def test_render_result():
 
 
 def test_settings_dialog_collect(store, qtbot):
-    dlg = SettingsDialog(store.settings, lambda: build_http_client("", 5))
+    dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
     dlg.first_lang.setCurrentIndex(dlg.first_lang.findData("ja"))
     dlg.editors["deepl"].widgets["api_key"].setText("k:fx")
@@ -331,7 +331,7 @@ def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
     monkeypatch.setattr(ClaudeService, "preload", classmethod(lambda cls: None))
     monkeypatch.setattr(ClaudeService, "prepare", lambda self: seen.append(self.settings.proxy))
     monkeypatch.setattr(ClaudeService, "run", lambda self, req, ctx: QueryResult("claude", translation="ok"))
-    dlg = SettingsDialog(store.settings, None)
+    dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
     dlg.proxy.setText("127.0.0.1:7890")                    # typed, not saved yet
     editor = dlg.editors["claude"]
@@ -416,3 +416,63 @@ def test_closing_a_screenshot_overlay_ends_the_session(qtbot, qapp):
     session.overlays[0].close()                     # e.g. Alt+F4
     qapp.processEvents()
     assert ended == ["cancelled"] and session.overlays == []
+
+
+def _md_text(md_text):
+    from PySide6.QtGui import QTextDocument
+
+    from easydict_win.ui.result_card import markdown_with_line_breaks
+    doc = QTextDocument()
+    doc.setMarkdown(markdown_with_line_breaks(md_text))
+    return doc.toPlainText()
+
+
+def test_markdown_keeps_angle_bracket_text(qapp):
+    """Qt's Markdown importer treats raw HTML as markup: tags vanished and swallowed the rest."""
+    assert _md_text('使用 <input> 元素和 <div class="a">容器</div> 结束') == '使用 <input> 元素和 <div class="a">容器</div> 结束'
+    assert _md_text("泛型 List<String> 和 Map<K, V>") == "泛型 List<String> 和 Map<K, V>"
+    assert _md_text("<script>alert(1)</script> 之后的文字") == "<script>alert(1)</script> 之后的文字"
+    assert _md_text("a < b 且 c > d") == "a < b 且 c > d"
+    # code keeps its exact text (entities are literal inside code)
+    assert _md_text("行内代码 `<div>` 保持") == "行内代码 <div> 保持"
+    assert _md_text("```\n<html>\n</html>\n```") == "<html>\n</html>"
+    # autolinks still work; images are not loaded (no object-replacement character)
+    assert _md_text("见 <https://example.com> 链接") == "见 https://example.com 链接"
+    assert "￼" not in _md_text("图 ![x](file:///etc/hostname) 与 <img src='file:///etc/passwd'>")
+
+
+def test_tts_falls_back_to_system_voice_when_online_audio_fails(settings, monkeypatch):
+    sp = Speaker(settings)
+    spoken = []
+    monkeypatch.setattr(sp, "play_url", lambda url: True)          # "started", then fails asynchronously
+    monkeypatch.setattr(sp, "speak_system", lambda text, lang: spoken.append((text, lang)))
+    sp.speak("hello", "en")
+    assert spoken == []
+    sp._on_media_error()                                           # QMediaPlayer.errorOccurred
+    assert spoken == [("hello", "en")]
+    sp._on_media_error()                                           # a second error does not repeat it
+    assert len(spoken) == 1
+    sp.speak("bye", "en")
+    sp.stop()                                                      # the user stopped playback: no fallback
+    sp._on_media_error()
+    assert len(spoken) == 1
+
+
+def test_redetected_language_updates_label_without_requery(store, qtbot):
+    import httpx
+    import respx
+    store.settings.enabled_services = ["google"]
+    w, ctrl = make_window(store, qtbot)
+    started = []
+    ctrl.started.connect(lambda *a: started.append(1))
+    with respx.mock:
+        # offline guess for "no problem at all" is Spanish; Google says English -> same target (zh-Hans)
+        respx.get("https://translate.googleapis.com/translate_a/single").mock(
+            return_value=httpx.Response(200, json={"sentences": [{"trans": "没问题"}], "src": "en"}))
+        w.query("no problem at all")
+        assert "西班牙语" in w.detected_label.text()
+        qtbot.waitUntil(lambda: "英语 → 简体中文" in w.detected_label.text(), timeout=5000)
+    assert len(started) == 1                                        # corrected in place, no second query
+    assert w._last_request.detected == "en" and ctrl.current_request.detected == "en"
+    assert "没问题" in w.cards["google"].content.text()
+    ctrl.shutdown()

@@ -139,3 +139,99 @@ def test_tray_double_click_leaves_window_open(app, qapp):
     app.window.deactivated_at = __import__("time").monotonic()
     app._on_tray_activated(R.Trigger)               # a later single click hides it again
     assert not app.window.isVisible()
+
+
+def test_log_file_does_not_contain_queries_or_keys(store, qtbot, qapp, tmp_path, monkeypatch):
+    """httpx logs each request URL at INFO; GET-based services put the user's text there."""
+    import logging
+
+    import httpx
+    import respx
+
+    from easydict_win.app import quiet_network_loggers
+    from easydict_win.query import QueryController
+    log_file = tmp_path / "test.log"
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    root = logging.getLogger()
+    old_level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    for name in ("httpx", "httpcore"):          # as if nothing had configured them yet
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    quiet_network_loggers()
+    try:
+        s = store.settings
+        s.enabled_services = ["google", "youdao_dict"]
+        s.set_service_option("google", "api_key", "SECRET-KEY-123")
+        ctrl = QueryController(store)
+        done = []
+        ctrl.finished.connect(lambda *a: done.append(1))
+        ctrl.failed.connect(lambda *a: done.append(1))
+        with respx.mock:
+            route = respx.post("https://translation.googleapis.com/language/translate/v2").mock(
+                return_value=httpx.Response(200, json={"data": {"translations": [{"translatedText": "x"}]}}))
+            respx.get("https://dict.youdao.com/jsonapi").mock(return_value=httpx.Response(200, json={}))
+            ctrl.query("confidential")
+            qtbot.waitUntil(lambda: len(done) == 2, timeout=5000)
+            request = route.calls[0].request
+        ctrl.shutdown()
+        assert "key" not in request.url.params and request.headers["X-goog-api-key"] == "SECRET-KEY-123"
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old_level)
+        handler.close()
+    text = log_file.read_text(encoding="utf-8")
+    assert "confidential" not in text and "SECRET-KEY-123" not in text
+    assert "HTTP Request" not in text
+
+
+def test_slow_tray_click_hides_instead_of_flickering(app):
+    """Pressing the tray icon deactivates the window, which auto-hides after 150 ms; a slow
+    click's release (Trigger) must not show it again."""
+    from PySide6.QtWidgets import QSystemTrayIcon
+    app.input_translate()
+    assert app.window.isVisible()
+    app.window.maybe_auto_hide()                  # what _check_deactivated does 150 ms after the press
+    assert not app.window.isVisible()
+    app._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
+    assert not app.window.isVisible()
+    app.window.auto_hidden_at = 0                 # later, a click shows it again
+    app._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
+    assert app.window.isVisible()
+
+
+def test_screenshot_sessions_are_freed(app, qapp):
+    import time
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from easydict_win.ui.screenshot import ScreenshotSession
+    for _ in range(3):
+        app.snip_translate(False)
+        end = time.monotonic() + 2
+        while not (app._snip and app._snip.overlays) and time.monotonic() < end:
+            qapp.processEvents()
+        app._snip._cancel()
+    qapp.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert app.findChildren(ScreenshotSession) == []
+
+
+def test_autostart_sync_rewrites_stale_command(monkeypatch):
+    from easydict_win.platform import autostart
+    calls = []
+    monkeypatch.setattr(autostart.sys, "platform", "win32")
+    monkeypatch.setattr(autostart, "launch_command", lambda: '"C:\\new\\Easydict.exe" --background')
+    monkeypatch.setattr(autostart, "set_enabled", lambda on: calls.append(on) or True)
+    state = {"cmd": '"C:\\old\\Easydict.exe" --background'}
+    monkeypatch.setattr(autostart, "current_command", lambda: state["cmd"])
+    autostart.sync(True)                          # moved portable folder: path is rewritten
+    assert calls == [True]
+    state["cmd"] = '"C:\\new\\Easydict.exe" --background'
+    autostart.sync(True)                          # already correct: registry untouched
+    assert calls == [True]
+    autostart.sync(False)
+    assert calls == [True, False]
+    state["cmd"] = None
+    autostart.sync(False)
+    assert calls == [True, False]

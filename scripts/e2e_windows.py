@@ -866,6 +866,27 @@ def _():
     return info
 
 
+@scenario("autostart_registry_roundtrip")
+def _():
+    import winreg
+
+    from easydict_win.platform import autostart
+    assert autostart.current_command() is None, "runner already has an autostart entry"
+    try:
+        autostart.sync(True)
+        fresh = autostart.current_command()
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, autostart.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, autostart.VALUE_NAME, 0, winreg.REG_SZ, '"C:\\moved\\Easydict.exe" --background')
+        autostart.sync(True)                               # stale path (moved portable folder) is rewritten
+        repaired = autostart.current_command()
+    finally:
+        autostart.sync(False)
+    info = {"registered": fresh == autostart.launch_command(), "stale_path_repaired": repaired == autostart.launch_command(),
+            "removed": autostart.current_command() is None}
+    assert all(info.values()), info
+    return info
+
+
 @scenario("no_first_imports_on_worker_threads")
 def _():
     # hotkey and mouse-hook threads, selection capture, OCR and query workers all ran above

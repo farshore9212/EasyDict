@@ -94,9 +94,8 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
     _check(results, "query_window", query_window)
 
     def settings_dialog():
-        from .query import build_http_client
         from .ui.settings_dialog import SettingsDialog
-        dlg = SettingsDialog(store_holder["store"].settings, lambda: build_http_client("", 5))
+        dlg = SettingsDialog(store_holder["store"].settings)
         dlg.show()
         qapp.processEvents()
         assert dlg.collect() is not None

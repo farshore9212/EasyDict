@@ -23,6 +23,7 @@ class Speaker(QObject):
         self._audio: Any = None
         self._tts: Any = None
         self._tts_failed = False
+        self._fallback: tuple[str, str] | None = None  # (text, lang) spoken locally if online audio fails
 
     # lazily create heavy multimedia objects
     def _media(self):
@@ -32,6 +33,7 @@ class Speaker(QObject):
                 self._player = QMediaPlayer(self)
                 self._audio = QAudioOutput(self)
                 self._player.setAudioOutput(self._audio)
+                self._player.errorOccurred.connect(self._on_media_error)
             except Exception:
                 log.exception("QtMultimedia unavailable")
                 self._player = False
@@ -47,7 +49,15 @@ class Speaker(QObject):
                 self._tts_failed = True
         return self._tts
 
+    def _on_media_error(self, *_args) -> None:
+        """Offline / audio URL unreachable: speak with the system voice instead of staying silent."""
+        pending, self._fallback = self._fallback, None
+        if pending is not None:
+            log.info("online pronunciation unavailable; using the system voice")
+            self.speak_system(*pending)
+
     def stop(self) -> None:
+        self._fallback = None
         if self._player:
             self._player.stop()
         if self._tts:
@@ -68,9 +78,11 @@ class Speaker(QObject):
             return
         self.stop()
         if audio_url and self.play_url(audio_url):
+            self._fallback = (text, lang)
             return
         if self.settings.tts_engine == "youdao" and lang == "en" and len(text) <= 300:
             if self.play_url(voice_url(text, 2)):
+                self._fallback = (text, lang)
                 return
         self.speak_system(text, lang)
 

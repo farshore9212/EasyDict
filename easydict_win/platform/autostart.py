@@ -38,6 +38,30 @@ def is_enabled() -> bool:
         return False
 
 
+def current_command() -> str | None:
+    """The registered launch command, or None when launch-at-login is off."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return str(winreg.QueryValueEx(key, VALUE_NAME)[0])
+    except OSError:
+        return None
+
+
+def sync(enabled: bool) -> None:
+    """Make the registry match the setting. Also rewrites a stale command, e.g. after
+    the portable folder was moved (the old path would silently stop auto-starting)."""
+    if sys.platform != "win32":
+        return
+    current = current_command()
+    if enabled and current != launch_command():
+        set_enabled(True)
+    elif not enabled and current is not None:
+        set_enabled(False)
+
+
 def set_enabled(enabled: bool) -> bool:
     if sys.platform != "win32":
         return False
