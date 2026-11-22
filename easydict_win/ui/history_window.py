@@ -25,12 +25,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..history import HistoryEntry, HistoryStore
+from ..i18n import N_, tr
 from ..languages import display_name
 
 log = logging.getLogger(__name__)
 
 STAR, NO_STAR = "★", "☆"
-COLUMNS = ["", "原文", "结果", "语言", "次数", "时间"]
+COLUMNS = ["", N_("原文"), N_("结果"), N_("语言"), N_("次数"), N_("时间")]
 
 
 def _one_line(text: str, limit: int = 200) -> str:
@@ -46,7 +47,7 @@ class HistoryWindow(QWidget):
     def __init__(self, history: HistoryStore, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setObjectName("HistoryWindow")
-        self.setWindowTitle("Easydict 查询历史")
+        self.setWindowTitle(tr("Easydict 查询历史"))
         self.resize(760, 520)
         self.history = history
         lay = QVBoxLayout(self)
@@ -54,16 +55,16 @@ class HistoryWindow(QWidget):
 
         top = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索原文或结果")
+        self.search.setPlaceholderText(tr("搜索原文或结果"))
         self.search.setClearButtonEnabled(True)
-        self.favorites_only = QCheckBox("只看收藏")
+        self.favorites_only = QCheckBox(tr("只看收藏"))
         top.addWidget(self.search, 1)
         top.addWidget(self.favorites_only)
         lay.addLayout(top)
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(len(COLUMNS))
-        self.tree.setHeaderLabels(COLUMNS)
+        self.tree.setHeaderLabels([tr(c) for c in COLUMNS])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(True)
@@ -80,12 +81,12 @@ class HistoryWindow(QWidget):
         bottom = QHBoxLayout()
         self.status = QLabel("")
         self.status.setObjectName("Secondary")
-        self.requery_btn = QPushButton("重新查询")
+        self.requery_btn = QPushButton(tr("重新查询"))
         self.requery_btn.setObjectName("Primary")
-        self.favorite_btn = QPushButton("收藏 / 取消收藏")
-        self.delete_btn = QPushButton("删除")
-        self.export_btn = QPushButton("导出 CSV…")
-        self.clear_btn = QPushButton("清空…")
+        self.favorite_btn = QPushButton(tr("收藏 / 取消收藏"))
+        self.delete_btn = QPushButton(tr("删除"))
+        self.export_btn = QPushButton(tr("导出 CSV…"))
+        self.clear_btn = QPushButton(tr("清空…"))
         bottom.addWidget(self.status, 1)
         for b in (self.requery_btn, self.favorite_btn, self.delete_btn, self.export_btn, self.clear_btn):
             bottom.addWidget(b)
@@ -141,7 +142,7 @@ class HistoryWindow(QWidget):
             if e.id in selected:
                 item.setSelected(True)
         shown = len(entries)
-        self.status.setText(f"共 {total} 条" if shown == total else f"显示 {shown} / {total} 条")
+        self.status.setText(tr("共 {total} 条").format(total=total) if shown == total else tr("显示 {shown} / {total} 条").format(shown=shown, total=total))
         self._update_buttons()
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -193,18 +194,18 @@ class HistoryWindow(QWidget):
             self.refresh()
 
     def export(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "导出查询历史", "easydict-history.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出查询历史"), "easydict-history.csv", "CSV (*.csv)")
         if not path:
             return
         try:
             n = self.history.export_csv(path)
         except OSError as e:
-            QMessageBox.warning(self, "导出失败", str(e))
+            QMessageBox.warning(self, tr("导出失败"), str(e))
             return
-        self.status.setText(f"已导出 {n} 条到 {path}")
+        self.status.setText(tr("已导出 {n} 条到 {path}").format(n=n, path=path))
 
     def clear(self) -> None:
-        answer = QMessageBox.question(self, "清空查询历史", "删除全部历史记录？收藏的条目会保留。")
+        answer = QMessageBox.question(self, tr("清空查询历史"), tr("删除全部历史记录？收藏的条目会保留。"))
         if answer == QMessageBox.StandardButton.Yes:
             self.history.clear(keep_favorites=True)
             self.refresh()

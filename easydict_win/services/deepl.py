@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..i18n import N_, tr
 from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
 
 _TARGET = {
@@ -17,13 +18,13 @@ _REVERSE = {"ZH": "zh-Hans", "EN": "en", "PT": "pt", "NB": "no"} | {v: k for k, 
 class DeepLService(BaseService):
     id = "deepl"
     name = "DeepL"
-    description = "官方 API（以 :fx 结尾的 Key 自动使用免费版端点），或填写 DeepLX 地址。"
+    description = N_("官方 API（以 :fx 结尾的 Key 自动使用免费版端点），或填写 DeepLX 地址。")
     language_map = _TARGET
     auto_code = None  # handled manually: omit source_lang
     config_fields = [
         ConfigField("api_key", "Auth Key", kind="secret"),
-        ConfigField("endpoint", "自定义地址（可选）", placeholder="https://api-free.deepl.com/v2/translate",
-                    help="DeepLX 用户填写其完整地址，例如 http://127.0.0.1:1188/translate"),
+        ConfigField("endpoint", N_("自定义地址（可选）"), placeholder="https://api-free.deepl.com/v2/translate",
+                    help=N_("DeepLX 用户填写其完整地址，例如 http://127.0.0.1:1188/translate")),
     ]
 
     def is_configured(self) -> bool:
@@ -45,7 +46,7 @@ class DeepLService(BaseService):
             body["source_lang"] = source
         resp = ctx.http.post(endpoint, json=body, headers={"Authorization": f"DeepL-Auth-Key {key}"})
         if resp.status_code == 456:
-            raise ServiceError("DeepL 本月额度已用完 (HTTP 456)")
+            raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
         raise_for_status(resp)
         t = resp.json()["translations"][0]
         return QueryResult(self.id, translation=t["text"],
@@ -57,5 +58,5 @@ class DeepLService(BaseService):
         raise_for_status(resp)
         js = resp.json()
         if js.get("code", 200) != 200 or "data" not in js:
-            raise ServiceError(f"DeepLX 返回错误：{js.get('message') or js}")
+            raise ServiceError(tr("DeepLX 返回错误：{message}").format(message=js.get('message') or js))
         return QueryResult(self.id, translation=js["data"])

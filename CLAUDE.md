@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Easydict for Windows: a Python + PySide6 (Qt 6) translator/dictionary app, an independent Windows
 implementation of the macOS app [tisfeng/Easydict](https://github.com/tisfeng/Easydict) (GPL-3.0).
 Features: input / selection (hotkey + mouse popup) / screenshot-OCR translation, many services queried
-concurrently. UI strings and README are Chinese; code and comments are English.
+concurrently. UI source strings and README are Chinese (English UI via `i18n.py`); code and comments are English.
 
 ## Commands
 
@@ -82,6 +82,13 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   row per text + target language) and `HistoryRecorder`, which listens to the controller's
   `started`/`finished` signals. `ui/history_window.py` lists it; the query window's star button and
   Ctrl+D/Ctrl+H go through `QueryWindow.recorder` / `open_history`.
+- **UI language (`i18n.py`, `locale_en.py`)**: source strings are Chinese; `tr("…")` translates at run time,
+  `N_("…")` marks import-time values (class attributes such as service `name`/`ConfigField` labels, tables)
+  that are passed through `tr(value)` where they are displayed. Values go in with
+  `tr("共 {n} 条").format(n=n)`, never an f-string. The language is fixed at startup
+  (`Settings.ui_language`, `main()`); `EasydictApp` built directly (tests, e2e) is Chinese.
+  `tests/test_i18n.py` fails on a missing/unused translation, a Chinese literal outside `tr()`/`N_()`, and
+  on any Chinese text actually displayed by the windows in English mode.
 - **Internal language codes** are BCP-47-ish (`zh-Hans`, `zh-Hant`, `en`, …; `"auto"` = detect), defined
   in `languages.py`.
 
@@ -117,6 +124,9 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
   that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
 - In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
+- `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
+  Code inside a function that runs at import time (`make_fields()` via `__init_subclass__`) needs `N_`,
+  not `tr`: the language is not chosen yet.
 - **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access

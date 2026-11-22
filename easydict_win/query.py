@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 
 from . import __version__
 from .config import ConfigStore
+from .i18n import tr
 from .langdetect import detect
 from .languages import AUTO, pick_target
 from .net import normalize_proxy
@@ -146,7 +147,7 @@ class _Job:
             http = self.controller.http()
         except Exception as e:  # invalid proxy URL (ValueError, httpx.InvalidURL), missing SOCKS support...
             if not self.cancel.is_set():
-                self.controller.failed.emit(self.qid, sid, f"代理设置无效：{e}")
+                self.controller.failed.emit(self.qid, sid, tr("代理设置无效：{e}").format(e=e))
             return
         try:
             ctx = QueryContext(http, self.cancel, self._on_partial)
@@ -160,7 +161,7 @@ class _Job:
         except Exception as e:  # never let a worker crash silently (e.g. a bad proxy URL)
             log.exception("service %s crashed", sid)
             if not self.cancel.is_set():
-                self.controller.failed.emit(self.qid, sid, f"内部错误：{e!r}")
+                self.controller.failed.emit(self.qid, sid, tr("内部错误：{e!r}").format(e=e))
             return
         if not self.cancel.is_set():
             self.controller.finished.emit(self.qid, sid, result)

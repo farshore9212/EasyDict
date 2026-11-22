@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..i18n import N_
 from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, raise_for_status
 
 _MAP = {"zh-Hans": "zh", "zh-Hant": "zh-Hant", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
@@ -10,8 +11,8 @@ _MAP = {"zh-Hans": "zh", "zh-Hant": "zh-Hant", "en": "en", "ja": "ja", "ko": "ko
 
 class CaiyunService(BaseService):
     id = "caiyun"
-    name = "彩云小译"
-    description = "彩云小译 API，需要 Token（fanyi.caiyunapp.com）。"
+    name = N_("彩云小译")
+    description = N_("彩云小译 API，需要 Token（fanyi.caiyunapp.com）。")
     language_map = _MAP
     config_fields = [ConfigField("token", "Token", kind="secret", required=True)]
 

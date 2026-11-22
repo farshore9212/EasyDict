@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..i18n import N_, tr
 from .azure import AzureService
 from .baidu import BaiduService
 from .base import (
@@ -44,12 +45,12 @@ _instance_classes: dict[str, type[BaseService]] = {}
 CUSTOM_PRESETS: list[tuple[str, str]] = [
     ("Groq", "https://api.groq.com/openai/v1"),
     ("OpenRouter", "https://openrouter.ai/api/v1"),
-    ("硅基流动 SiliconFlow", "https://api.siliconflow.cn/v1"),
-    ("智谱 AI", "https://open.bigmodel.cn/api/paas/v4"),
+    (N_("硅基流动 SiliconFlow"), "https://api.siliconflow.cn/v1"),
+    (N_("智谱 AI"), "https://open.bigmodel.cn/api/paas/v4"),
     ("Moonshot (Kimi)", "https://api.moonshot.cn/v1"),
-    ("阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-    ("火山方舟（豆包）", "https://ark.cn-beijing.volces.com/api/v3"),
-    ("LM Studio（本地）", "http://localhost:1234/v1"),
+    (N_("阿里云百炼（通义千问）"), "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    (N_("火山方舟（豆包）"), "https://ark.cn-beijing.volces.com/api/v3"),
+    (N_("LM Studio（本地）"), "http://localhost:1234/v1"),
 ]
 
 
@@ -78,7 +79,7 @@ def service_name(service_id: str, settings=None) -> str:
         custom = str(settings.service_option(service_id, "name") or "").strip()
         if custom:
             return custom
-    return cls.name
+    return tr(cls.name)
 
 
 def new_custom_id(existing: list[str]) -> str:

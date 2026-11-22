@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from statistics import median
 
+from ..i18n import tr
+
 log = logging.getLogger(__name__)
 
 # Han, kana and full-width punctuation: scripts written without spaces between words.
@@ -268,7 +270,7 @@ async def _windows_recognize(png: bytes, langs: list[str], merge: bool = True,
     if engine is None:
         engine = OcrEngine.try_create_from_user_profile_languages()
     if engine is None:
-        raise OCRError("Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包")
+        raise OCRError(tr("Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包"))
     result = await engine.recognize_async(bitmap)
     lines = list(result.lines)
     if merge:
@@ -343,7 +345,7 @@ def rapid_ocr(png: bytes, merge: bool = True) -> str:
     try:
         from rapidocr_onnxruntime import RapidOCR
     except ImportError as e:
-        raise OCRError("未安装 RapidOCR：pip install rapidocr_onnxruntime") from e
+        raise OCRError(tr("未安装 RapidOCR：pip install rapidocr_onnxruntime")) from e
     if _rapid_engine is None:
         _rapid_engine = RapidOCR()
     result, _ = _rapid_engine(png)
@@ -372,7 +374,7 @@ def recognize(png: bytes, engine: str = "auto", lang: str | None = None,
         except Exception as e:
             log.exception("Windows OCR failed")
             if engine == "windows" or not rapidocr_available():
-                raise OCRError(f"Windows OCR 失败：{e}") from e
+                raise OCRError(tr("Windows OCR 失败：{e}").format(e=e)) from e
     if engine in ("auto", "rapidocr") and rapidocr_available():
         return rapid_ocr(png, merge)
-    raise OCRError("没有可用的 OCR 引擎。Windows 10/11 请安装 winrt 依赖；或 pip install rapidocr_onnxruntime")
+    raise OCRError(tr("没有可用的 OCR 引擎。Windows 10/11 请安装 winrt 依赖；或 pip install rapidocr_onnxruntime"))

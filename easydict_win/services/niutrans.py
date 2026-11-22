@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..i18n import N_, tr
 from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
 
 _MAP = {
@@ -16,8 +17,8 @@ _MAP = {
 
 class NiutransService(BaseService):
     id = "niutrans"
-    name = "小牛翻译"
-    description = "小牛翻译开放平台 API Key（niutrans.com）。"
+    name = N_("小牛翻译")
+    description = N_("小牛翻译开放平台 API Key（niutrans.com）。")
     language_map = _MAP
     config_fields = [ConfigField("api_key", "API Key", kind="secret", required=True)]
 
@@ -28,5 +29,5 @@ class NiutransService(BaseService):
         raise_for_status(resp)
         js = resp.json()
         if "error_code" in js:
-            raise ServiceError(f"小牛翻译错误 {js['error_code']}：{js.get('error_msg', '')}")
+            raise ServiceError(tr("小牛翻译错误 {code}：{message}").format(code=js['error_code'], message=js.get('error_msg', '')))
         return QueryResult(self.id, translation=js["tgt_text"])

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .i18n import language
+
 AUTO = "auto"
 
 
@@ -68,10 +70,14 @@ LANGUAGE_CODES: list[str] = [lang.code for lang in _LANGS]
 
 
 def display_name(code: str) -> str:
+    """Name shown in the UI (follows the UI language)."""
+    english = language() == "en"
     if code == AUTO:
-        return "自动检测"
+        return "Auto detect" if english else "自动检测"
     lang = LANGUAGES.get(code)
-    return lang.name_zh if lang else code
+    if lang is None:
+        return code
+    return lang.name_en if english else lang.name_zh
 
 
 def english_name(code: str) -> str:

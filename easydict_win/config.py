@@ -88,6 +88,7 @@ class Settings:
     history_enabled: bool = True
     history_limit: int = 2000                # oldest entries beyond this are dropped; favourites are kept
     # appearance
+    ui_language: str = "system"              # system | zh | en ; applied at startup (see i18n.py)
     theme: str = "system"                    # system | light | dark
     font_size: int = 14
     window_width: int = 420

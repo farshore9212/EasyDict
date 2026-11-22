@@ -9,6 +9,7 @@ from ctypes import wintypes as wt
 
 from PySide6.QtCore import QObject, Signal
 
+from ..i18n import tr
 from . import win32
 
 log = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ class HotkeyManager(QObject):
             return {}
         if not self.supported:
             log.warning("global hotkeys are only supported on Windows")
-            return {k: "仅支持 Windows" for k in self._bindings}
+            return {k: tr("仅支持 Windows") for k in self._bindings}
         ready = threading.Event()
         self._thread = threading.Thread(target=self._run, args=(ready,), name="hotkeys", daemon=True)
         self._thread.start()
@@ -136,13 +137,13 @@ class HotkeyManager(QObject):
             try:
                 mods, vk = parse_hotkey(seq)
             except HotkeyParseError as e:
-                self._errors[action] = f"无效的快捷键：{e}"
+                self._errors[action] = tr("无效的快捷键：{e}").format(e=e)
                 continue
             if user32.RegisterHotKey(None, i, mods | win32.MOD_NOREPEAT, vk):
                 ids[i] = action
             else:
                 err = win32.last_error()
-                self._errors[action] = f"{seq} 已被其他程序占用" if err == 1409 else f"注册失败 (错误码 {err})"
+                self._errors[action] = tr("{seq} 已被其他程序占用").format(seq=seq) if err == 1409 else tr("注册失败 (错误码 {err})").format(err=err)
         ready.set()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:

@@ -6,6 +6,7 @@ from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
+from ..i18n import tr
 from .theme import Palette, icon
 
 SIZE = 30
@@ -22,7 +23,7 @@ class PopupButton(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(SIZE, SIZE)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Easydict 查询")
+        self.setToolTip(tr("Easydict 查询"))
         self.palette_ = palette
         self.hover_mode = True
         self._hide_timer = QTimer(self)

@@ -8,6 +8,7 @@ import time
 import uuid
 from urllib.parse import quote
 
+from ..i18n import N_, tr
 from ..langdetect import is_word_like
 from ..languages import is_chinese
 from .base import (
@@ -42,9 +43,9 @@ def _text_of(node) -> str:
 
 class YoudaoDictService(BaseService):
     id = "youdao_dict"
-    name = "有道词典"
+    name = N_("有道词典")
     kind = "dict"
-    description = "免费，查询英文单词/短语和中文词语的释义、音标与发音。"
+    description = N_("免费，查询英文单词/短语和中文词语的释义、音标与发音。")
     language_map = {}
 
     def accepts(self, req: QueryRequest) -> bool:
@@ -72,13 +73,13 @@ class YoudaoDictService(BaseService):
             head = _text_of((w.get("return-phrase") or {}).get("l", {}).get("i", "")) or word
             result.word = head
             if w.get("ukphone"):
-                result.phonetics.append(Phonetic("英", f"/{w['ukphone']}/", voice_url(head, 1)))
+                result.phonetics.append(Phonetic(tr("英"), f"/{w['ukphone']}/", voice_url(head, 1)))
             if w.get("usphone"):
-                result.phonetics.append(Phonetic("美", f"/{w['usphone']}/", voice_url(head, 2)))
+                result.phonetics.append(Phonetic(tr("美"), f"/{w['usphone']}/", voice_url(head, 2)))
             if not result.phonetics and w.get("phone"):
-                result.phonetics.append(Phonetic("音标", f"/{w['phone']}/", voice_url(head, 2)))
-            for tr in w.get("trs", []):
-                for item in tr.get("tr", []):
+                result.phonetics.append(Phonetic(tr("音标"), f"/{w['phone']}/", voice_url(head, 2)))
+            for group in w.get("trs", []):
+                for item in group.get("tr", []):
                     for line in item.get("l", {}).get("i", []):
                         text = _text_of(line).strip()
                         if not text:
@@ -96,9 +97,9 @@ class YoudaoDictService(BaseService):
         elif ce and ce.get("word"):
             w = ce["word"][0] if isinstance(ce["word"], list) else ce["word"]
             if w.get("phone"):
-                result.phonetics.append(Phonetic("拼音", w["phone"], lang="zh-Hans", speak_text=word))
-            for tr in w.get("trs", []):
-                for item in tr.get("tr", []):
+                result.phonetics.append(Phonetic(tr("拼音"), w["phone"], lang="zh-Hans", speak_text=word))
+            for group in w.get("trs", []):
+                for item in group.get("tr", []):
                     entry = item.get("l", {})
                     en = _text_of(entry.get("i", "")).strip()
                     tran = str(entry.get("#tran", "")).strip()
@@ -131,12 +132,12 @@ def youdao_sign(app_key: str, app_secret: str, q: str, salt: str, curtime: str) 
 
 class YoudaoService(BaseService):
     id = "youdao"
-    name = "有道翻译"
-    description = "有道智云官方 API，需要应用 ID 与密钥（ai.youdao.com）。"
+    name = N_("有道翻译")
+    description = N_("有道智云官方 API，需要应用 ID 与密钥（ai.youdao.com）。")
     language_map = _API_MAP
     config_fields = [
-        ConfigField("app_key", "应用 ID", required=True),
-        ConfigField("app_secret", "应用密钥", kind="secret", required=True),
+        ConfigField("app_key", N_("应用 ID"), required=True),
+        ConfigField("app_secret", N_("应用密钥"), kind="secret", required=True),
     ]
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
@@ -151,13 +152,13 @@ class YoudaoService(BaseService):
         raise_for_status(resp)
         js = resp.json()
         if str(js.get("errorCode")) != "0":
-            raise ServiceError(f"有道翻译错误码 {js.get('errorCode')}")
+            raise ServiceError(tr("有道翻译错误码 {code}").format(code=js.get('errorCode')))
         result = QueryResult(self.id, translation="\n".join(js.get("translation", [])))
         basic = js.get("basic") or {}
         if basic.get("uk-phonetic"):
-            result.phonetics.append(Phonetic("英", f"/{basic['uk-phonetic']}/", voice_url(req.text.strip(), 1)))
+            result.phonetics.append(Phonetic(tr("英"), f"/{basic['uk-phonetic']}/", voice_url(req.text.strip(), 1)))
         if basic.get("us-phonetic"):
-            result.phonetics.append(Phonetic("美", f"/{basic['us-phonetic']}/", voice_url(req.text.strip(), 2)))
+            result.phonetics.append(Phonetic(tr("美"), f"/{basic['us-phonetic']}/", voice_url(req.text.strip(), 2)))
         for ex in basic.get("explains", []) or []:
             m = _POS_RE.match(ex)
             result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", ex))

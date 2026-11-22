@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
+from ..i18n import tr
 from ..services import QueryResult
 from .theme import Palette, icon
 
@@ -198,10 +199,10 @@ class ResultCard(QFrame):
         tools = QHBoxLayout()
         tools.setContentsMargins(0, 2, 0, 0)
         tools.setSpacing(2)
-        self.speak_btn = _tool("speaker", "朗读", palette)
-        self.copy_btn = _tool("copy", "复制", palette)
-        self.link_btn = _tool("link", "在网页中查看", palette)
-        self.retry_btn = _tool("retry", "重试", palette)
+        self.speak_btn = _tool("speaker", tr("朗读"), palette)
+        self.copy_btn = _tool("copy", tr("复制"), palette)
+        self.link_btn = _tool("link", tr("在网页中查看"), palette)
+        self.retry_btn = _tool("retry", tr("重试"), palette)
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
             tools.addWidget(b)
         tools.addStretch(1)
@@ -249,7 +250,7 @@ class ResultCard(QFrame):
         """Collapsed service that was not queried; it runs when expanded."""
         self._state = ("pending",)
         self.result = None
-        self.status.setText("已折叠，展开后查询")
+        self.status.setText(tr("已折叠，展开后查询"))
         self._clear_word_row()
         self._set_rich("")
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
@@ -261,7 +262,7 @@ class ResultCard(QFrame):
     def set_loading(self) -> None:
         self._state = ("loading",)
         self.result = None
-        self.status.setText("查询中…")
+        self.status.setText(tr("查询中…"))
         self._clear_word_row()
         self._set_rich(f"<span style='color:{self.palette_.secondary}'>…</span>")
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
@@ -277,7 +278,7 @@ class ResultCard(QFrame):
 
     def set_partial(self, text: str) -> None:
         self._state = ("partial", text)
-        self.status.setText("生成中…")
+        self.status.setText(tr("生成中…"))
         if self.markdown:
             self._set_markdown(text)
         else:
@@ -286,7 +287,7 @@ class ResultCard(QFrame):
     def set_error(self, message: str) -> None:
         self._state = ("error", message)
         self.result = None
-        self.status.setText("失败")
+        self.status.setText(tr("失败"))
         self._clear_word_row()
         self._set_rich(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
         for b in (self.speak_btn, self.copy_btn, self.link_btn):
@@ -309,7 +310,7 @@ class ResultCard(QFrame):
                 lbl = QLabel(f"{html.escape(ph.label)} {html.escape(ph.text)}")
                 lbl.setObjectName("Phonetic")
                 lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                btn = _tool("speaker", f"朗读（{ph.label}）", p, 14)
+                btn = _tool("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
                 speak_text = ph.speak_text or result.word
                 btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
                 self.word_layout.addWidget(lbl)
@@ -317,7 +318,7 @@ class ResultCard(QFrame):
             self.word_layout.addStretch(1)
             self.word_row.show()
         if result.is_empty():
-            self._set_rich(f"<span style='color:{p.secondary}'>没有查询到结果</span>")
+            self._set_rich(f"<span style='color:{p.secondary}'>{tr('没有查询到结果')}</span>")
         elif self.markdown and not (result.definitions or result.forms or result.tags):
             self._set_markdown(result.translation.strip())
         else:

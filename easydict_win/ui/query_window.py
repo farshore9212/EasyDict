@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from ..config import ConfigStore
 from ..history import HistoryRecorder
+from ..i18n import N_, tr
 from ..languages import AUTO, LANGUAGE_CODES, display_name
 from ..query import QueryController
 from ..services import QueryRequest, QueryResult, service_class, service_name
@@ -46,21 +47,21 @@ log = logging.getLogger(__name__)
 #: macOS app with Cmd -> Ctrl. Ctrl+Y is redo in the input box, so "hide" is Ctrl+W.
 #: (key sequences, description, QueryWindow method)
 IN_APP_SHORTCUTS: list[tuple[tuple[str, ...], str, str]] = [
-    (("Ctrl+K",), "清空输入", "clear_input"),
-    (("Ctrl+Shift+K",), "清空输入和结果", "clear"),
-    (("Ctrl+Shift+C",), "复制查询文字", "copy_query"),
-    (("Ctrl+Shift+J",), "复制第一个结果", "copy_first_result"),
-    (("Ctrl+I",), "聚焦输入框", "focus_input"),
-    (("Ctrl+S",), "朗读查询文字", "speak_input"),
-    (("Ctrl+R",), "重新查询", "requery"),
-    (("Ctrl+T",), "交换源语言和目标语言", "swap_languages"),
-    (("Ctrl+P",), "固定 / 取消固定窗口", "toggle_pin"),
-    (("Ctrl+D",), "收藏 / 取消收藏当前查询", "toggle_favorite"),
-    (("Ctrl+H",), "打开查询历史", "show_history"),
-    (("Ctrl+W",), "隐藏窗口（也可按 Esc）", "hide"),
-    (("Ctrl+=", "Ctrl++"), "增大字号", "increase_font"),
-    (("Ctrl+-",), "减小字号", "decrease_font"),
-    (("Ctrl+Return", "Ctrl+Enter"), "用 Google 搜索输入内容", "search_web"),
+    (("Ctrl+K",), N_("清空输入"), "clear_input"),
+    (("Ctrl+Shift+K",), N_("清空输入和结果"), "clear"),
+    (("Ctrl+Shift+C",), N_("复制查询文字"), "copy_query"),
+    (("Ctrl+Shift+J",), N_("复制第一个结果"), "copy_first_result"),
+    (("Ctrl+I",), N_("聚焦输入框"), "focus_input"),
+    (("Ctrl+S",), N_("朗读查询文字"), "speak_input"),
+    (("Ctrl+R",), N_("重新查询"), "requery"),
+    (("Ctrl+T",), N_("交换源语言和目标语言"), "swap_languages"),
+    (("Ctrl+P",), N_("固定 / 取消固定窗口"), "toggle_pin"),
+    (("Ctrl+D",), N_("收藏 / 取消收藏当前查询"), "toggle_favorite"),
+    (("Ctrl+H",), N_("打开查询历史"), "show_history"),
+    (("Ctrl+W",), N_("隐藏窗口（也可按 Esc）"), "hide"),
+    (("Ctrl+=", "Ctrl++"), N_("增大字号"), "increase_font"),
+    (("Ctrl+-",), N_("减小字号"), "decrease_font"),
+    (("Ctrl+Return", "Ctrl+Enter"), N_("用 Google 搜索输入内容"), "search_web"),
 ]
 
 
@@ -73,7 +74,7 @@ class InputEdit(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("InputEdit")
-        self.setPlaceholderText("输入文字，Enter 翻译，Shift+Enter 换行")
+        self.setPlaceholderText(tr("输入文字，Enter 翻译，Shift+Enter 换行"))
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -186,14 +187,14 @@ class QueryWindow(QWidget):
         title.setObjectName("Title")
         tl.addWidget(title)
         tl.addStretch(1)
-        self.pin_btn = self._tool("pin", "固定窗口（不自动隐藏）")
+        self.pin_btn = self._tool("pin", tr("固定窗口（不自动隐藏）"))
         self.pin_btn.setCheckable(True)
         self.pin_btn.toggled.connect(self.set_pinned)
-        self.history_btn = self._tool("history", "查询历史 (Ctrl+H)")
+        self.history_btn = self._tool("history", tr("查询历史 (Ctrl+H)"))
         self.history_btn.clicked.connect(self.open_history)
-        self.settings_btn = self._tool("settings", "设置")
+        self.settings_btn = self._tool("settings", tr("设置"))
         self.settings_btn.clicked.connect(self.open_settings)
-        self.close_btn = self._tool("close", "隐藏 (Esc)")
+        self.close_btn = self._tool("close", tr("隐藏 (Esc)"))
         self.close_btn.clicked.connect(self.hide)
         for b in (self.pin_btn, self.history_btn, self.settings_btn, self.close_btn):
             tl.addWidget(b)
@@ -215,15 +216,15 @@ class QueryWindow(QWidget):
         self.detected_label.setObjectName("Secondary")
         irow.addWidget(self.detected_label)
         irow.addStretch(1)
-        self.speak_input_btn = self._tool("speaker", "朗读输入", 16)
+        self.speak_input_btn = self._tool("speaker", tr("朗读输入"), 16)
         self.speak_input_btn.clicked.connect(self._speak_input)
-        self.copy_input_btn = self._tool("copy", "复制输入", 16)
+        self.copy_input_btn = self._tool("copy", tr("复制输入"), 16)
         self.copy_input_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.input.toPlainText()))
-        self.favorite_btn = self._tool("star", "收藏当前查询 (Ctrl+D)", 16)
+        self.favorite_btn = self._tool("star", tr("收藏当前查询 (Ctrl+D)"), 16)
         self.favorite_btn.clicked.connect(self.toggle_favorite)
-        self.ocr_btn = self._tool("camera", "截图翻译", 16)
+        self.ocr_btn = self._tool("camera", tr("截图翻译"), 16)
         self.ocr_btn.clicked.connect(self.request_snip)
-        self.clear_btn = self._tool("clear", "清空", 16)
+        self.clear_btn = self._tool("clear", tr("清空"), 16)
         self.clear_btn.clicked.connect(self.clear)
         for b in (self.speak_input_btn, self.copy_input_btn, self.favorite_btn, self.ocr_btn, self.clear_btn):
             irow.addWidget(b)
@@ -235,7 +236,7 @@ class QueryWindow(QWidget):
         lrow.setSpacing(6)
         self.source_combo = self._lang_combo()
         self.target_combo = self._lang_combo()
-        self.swap_btn = self._tool("swap", "交换语言")
+        self.swap_btn = self._tool("swap", tr("交换语言"))
         self.swap_btn.clicked.connect(self.swap_languages)
         lrow.addWidget(self.source_combo, 1)
         lrow.addWidget(self.swap_btn)
@@ -550,11 +551,11 @@ class QueryWindow(QWidget):
             else:
                 card.set_loading()
         if not service_ids:
-            self.detected_label.setText(self.detected_label.text() + "（没有启用适用的服务）")
+            self.detected_label.setText(self.detected_label.text() + tr("（没有启用适用的服务）"))
         self.results_scroll.verticalScrollBar().setValue(0)
 
     def _show_languages(self, req: QueryRequest) -> None:
-        prefix = "识别为 " if req.source == AUTO else ""
+        prefix = tr("识别为 ") if req.source == AUTO else ""
         self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
 
     def _on_redetected(self, qid: int, req: QueryRequest) -> None:
@@ -651,7 +652,7 @@ class QueryWindow(QWidget):
         self.favorite_btn.setProperty("edIconName", "star-filled" if favorite else "star")
         color = self.palette_.accent if favorite else self.palette_.secondary
         self.favorite_btn.setIcon(icon("star-filled" if favorite else "star", color, 16))
-        self.favorite_btn.setToolTip("取消收藏 (Ctrl+D)" if favorite else "收藏当前查询 (Ctrl+D)")
+        self.favorite_btn.setToolTip(tr("取消收藏 (Ctrl+D)") if favorite else tr("收藏当前查询 (Ctrl+D)"))
 
     def increase_font(self) -> None:
         self.font_size_step.emit(1)

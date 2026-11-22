@@ -8,6 +8,7 @@ import json
 import time
 from datetime import datetime, timezone
 
+from ..i18n import N_, tr
 from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
 
 _MAP = {
@@ -50,13 +51,13 @@ def tc3_headers(secret_id: str, secret_key: str, action: str, version: str, regi
 
 class TencentService(BaseService):
     id = "tencent"
-    name = "腾讯翻译君"
-    description = "腾讯云机器翻译 TMT，需要 SecretId / SecretKey。"
+    name = N_("腾讯翻译君")
+    description = N_("腾讯云机器翻译 TMT，需要 SecretId / SecretKey。")
     language_map = _MAP
     config_fields = [
         ConfigField("secret_id", "SecretId", required=True),
         ConfigField("secret_key", "SecretKey", kind="secret", required=True),
-        ConfigField("region", "地域", default="ap-guangzhou"),
+        ConfigField("region", N_("地域"), default="ap-guangzhou"),
     ]
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
@@ -70,5 +71,5 @@ class TencentService(BaseService):
         raise_for_status(resp)
         js = resp.json()["Response"]
         if "Error" in js:
-            raise ServiceError(f"腾讯翻译错误：{js['Error'].get('Code')} {js['Error'].get('Message')}")
+            raise ServiceError(tr("腾讯翻译错误：{code} {message}").format(code=js['Error'].get('Code'), message=js['Error'].get('Message')))
         return QueryResult(self.id, translation=js["TargetText"], detected_source=_REVERSE.get(js.get("Source", "")))

@@ -496,7 +496,7 @@ def test_settings_ocr_language_choices(qtbot, store, monkeypatch):
     monkeypatch.setattr(ocr, "windows_ocr_languages", lambda: ["en-US", "zh-Hans-CN"])
     choices = ocr_language_choices("auto")
     assert [v for v, _ in choices] == ["auto", "en-US", "zh-Hans-CN"]
-    assert "中文" in choices[2][1] and "zh-Hans-CN" in choices[2][1]
+    assert "中文" in choices[2][1] and choices[2][1].endswith("(zh-Hans-CN)")
     # a recognizer that is no longer installed stays selectable until the user changes it
     assert ocr_language_choices("ja")[-1] == ("ja", "ja（未安装）")
     dlg = SettingsDialog(store.settings)

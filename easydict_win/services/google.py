@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 
+from ..i18n import N_, tr
 from .base import (
     BaseService,
     ConfigField,
@@ -39,14 +40,14 @@ _POS_ZH = {
 
 class GoogleService(BaseService):
     id = "google"
-    name = "Google 翻译"
+    name = N_("Google 翻译")
     language_map = _MAP
-    description = "免费可用；中国大陆需要代理，或填写可用的镜像域名。"
+    description = N_("免费可用；中国大陆需要代理，或填写可用的镜像域名。")
     config_fields = [
-        ConfigField("host", "域名", default="translate.googleapis.com", placeholder="translate.googleapis.com",
-                    help="使用镜像时修改此项"),
-        ConfigField("api_key", "Cloud Translation API Key（可选）", kind="secret",
-                    help="填写后改用 Google Cloud 官方 API"),
+        ConfigField("host", N_("域名"), default="translate.googleapis.com", placeholder="translate.googleapis.com",
+                    help=N_("使用镜像时修改此项")),
+        ConfigField("api_key", N_("Cloud Translation API Key（可选）"), kind="secret",
+                    help=N_("填写后改用 Google Cloud 官方 API")),
     ]
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
@@ -77,7 +78,7 @@ class GoogleService(BaseService):
                 translit = s["src_translit"]
         result.translation = "".join(parts)
         if translit:
-            result.phonetics.append(Phonetic("音标", translit))
+            result.phonetics.append(Phonetic(tr("音标"), translit))
         for d in data.get("dict", []) or []:
             pos = _POS_ZH.get(d.get("pos", ""), d.get("pos", ""))
             terms = d.get("terms") or [e.get("word") for e in d.get("entry", [])]

@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from ..i18n import N_, tr
 from ..langdetect import is_word_like
 from ..languages import AUTO, english_name
 from ..net import normalize_proxy
@@ -105,7 +106,7 @@ def _error_text(error: Any) -> str:
 
 
 _COMMON_FIELDS = [
-    ConfigField("dict_mode", "单词使用词典模式（给出音标、释义和例句）", kind="bool", default=True),
+    ConfigField("dict_mode", N_("单词使用词典模式（给出音标、释义和例句）"), kind="bool", default=True),
 ]
 
 
@@ -143,14 +144,14 @@ class LLMService(BaseService):
                     ctx.partial(visible)
         text = strip_reasoning(raw).strip()
         if not text:
-            raise ServiceError("模型没有返回内容")
+            raise ServiceError(tr("模型没有返回内容"))
         return QueryResult(self.id, translation=text)
 
 
 class OpenAICompatService(LLMService):
     id = "openai"
     name = "OpenAI"
-    description = "OpenAI Chat Completions 接口。"
+    description = N_("OpenAI Chat Completions 接口。")
     default_base = "https://api.openai.com/v1"
     # Model names checked against the providers' docs in 2026-11; the field is editable.
     default_model = "gpt-6-luna"
@@ -159,18 +160,18 @@ class OpenAICompatService(LLMService):
     send_temperature = True
     # Reasoning models think at "medium" by default, which is slow for a translation.
     extra_fields: tuple[ConfigField, ...] = (
-        ConfigField("reasoning_effort", "推理强度", kind="choice", default="low",
+        ConfigField("reasoning_effort", N_("推理强度"), kind="choice", default="low",
                     choices=("none", "low", "medium", "high"),
-                    help="仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可"),
+                    help=N_("仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可")),
     )
 
     @classmethod
     def make_fields(cls) -> list[ConfigField]:
         return [
             ConfigField("api_key", "API Key", kind="secret", required=cls.key_required),
-            ConfigField("base_url", "API 地址", default=cls.default_base, placeholder=cls.default_base,
-                        help="程序会自动拼接 /chat/completions"),
-            ConfigField("model", "模型", kind="choice", default=cls.default_model, choices=cls.model_choices),
+            ConfigField("base_url", N_("API 地址"), default=cls.default_base, placeholder=cls.default_base,
+                        help=N_("程序会自动拼接 /chat/completions")),
+            ConfigField("model", N_("模型"), kind="choice", default=cls.default_model, choices=cls.model_choices),
             *cls.extra_fields,
             *_COMMON_FIELDS,
         ]
@@ -222,14 +223,14 @@ OpenAICompatService.config_fields = OpenAICompatService.make_fields()
 class DeepSeekService(OpenAICompatService):
     id = "deepseek"
     name = "DeepSeek"
-    description = "DeepSeek 开放平台（platform.deepseek.com）。"
+    description = N_("DeepSeek 开放平台（platform.deepseek.com）。")
     default_base = "https://api.deepseek.com"
     # deepseek-chat / deepseek-reasoner were retired on 2026-07-24; thinking is now a
     # request parameter and is on by default.
     default_model = "deepseek-flash"
     model_choices = ("deepseek-flash", "deepseek-v4-pro")
     extra_fields = (
-        ConfigField("thinking", "深度思考（更慢，适合难句和长文）", kind="bool", default=False),
+        ConfigField("thinking", N_("深度思考（更慢，适合难句和长文）"), kind="bool", default=False),
     )
 
     def extra_body(self, model: str) -> dict[str, Any]:
@@ -239,7 +240,7 @@ class DeepSeekService(OpenAICompatService):
 class OllamaService(OpenAICompatService):
     id = "ollama"
     name = "Ollama"
-    description = "本地运行的 Ollama 模型，无需 API Key。请先 `ollama pull` 对应模型。"
+    description = N_("本地运行的 Ollama 模型，无需 API Key。请先 `ollama pull` 对应模型。")
     default_base = "http://localhost:11434/v1"
     default_model = "qwen2.5"
     model_choices = ("qwen2.5", "qwen3", "llama3.2", "gemma3")
@@ -252,9 +253,9 @@ class OllamaService(OpenAICompatService):
 
 class CustomOpenAIService(OpenAICompatService):
     id = "custom_openai"
-    name = "自定义 OpenAI 兼容"
-    description = ("任何兼容 OpenAI Chat Completions 的服务：Groq、智谱、硅基流动、LM Studio、OneAPI 等。"
-                   "可以添加多个（服务列表下方的“添加”）。")
+    name = N_("自定义 OpenAI 兼容")
+    description = (N_("任何兼容 OpenAI Chat Completions 的服务：Groq、智谱、硅基流动、LM Studio、OneAPI 等。"
+                   "可以添加多个（服务列表下方的“添加”）。"))
     default_base = "https://api.example.com/v1"
     default_model = ""
     model_choices = ()
@@ -265,12 +266,12 @@ class CustomOpenAIService(OpenAICompatService):
         fields = super().make_fields()
         for f in fields:
             if f.key == "model":
-                f.placeholder = "模型名称，见服务商文档"
-        return [ConfigField("name", "显示名称", placeholder=cls.name), *fields]
+                f.placeholder = N_("模型名称，见服务商文档")
+        return [ConfigField("name", N_("显示名称"), placeholder=cls.name), *fields]
     extra_fields = (
-        ConfigField("reasoning_effort", "推理强度（可选）", kind="choice", default="",
+        ConfigField("reasoning_effort", N_("推理强度（可选）"), kind="choice", default="",
                     choices=("", "none", "low", "medium", "high"),
-                    help="留空则不发送 reasoning_effort 参数"),
+                    help=N_("留空则不发送 reasoning_effort 参数")),
     )
 
     def extra_body(self, model: str) -> dict[str, Any]:
@@ -284,13 +285,13 @@ class CustomOpenAIService(OpenAICompatService):
 class GeminiService(LLMService):
     id = "gemini"
     name = "Gemini"
-    description = "Google Gemini API（aistudio.google.com 获取 Key）。"
+    description = N_("Google Gemini API（aistudio.google.com 获取 Key）。")
     config_fields = [
         ConfigField("api_key", "API Key", kind="secret", required=True),
         # The 2.5 models are shut down from 2026-12-01 (requests are routed to these).
-        ConfigField("model", "模型", kind="choice", default="gemini-3.5-flash-lite",
+        ConfigField("model", N_("模型"), kind="choice", default="gemini-3.5-flash-lite",
                     choices=("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon")),
-        ConfigField("base_url", "API 地址", default="https://generativelanguage.googleapis.com"),
+        ConfigField("base_url", N_("API 地址"), default="https://generativelanguage.googleapis.com"),
         *_COMMON_FIELDS,
     ]
 
@@ -319,15 +320,15 @@ class GeminiService(LLMService):
 class ClaudeService(LLMService):
     id = "claude"
     name = "Claude"
-    description = "Anthropic Claude（console.anthropic.com 获取 API Key）。"
+    description = N_("Anthropic Claude（console.anthropic.com 获取 API Key）。")
     config_fields = [
         ConfigField("api_key", "API Key", kind="secret", required=True),
-        ConfigField("model", "模型", kind="choice", default="claude-opus-5-5",
+        ConfigField("model", N_("模型"), kind="choice", default="claude-opus-5-5",
                     choices=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")),
-        ConfigField("effort", "推理强度 (effort)", kind="choice", default="low",
+        ConfigField("effort", N_("推理强度 (effort)"), kind="choice", default="low",
                     choices=("low", "medium", "high")),
-        ConfigField("base_url", "API 地址（可选）", placeholder="https://api.anthropic.com",
-                    help="使用第三方中转时填写；留空使用官方地址"),
+        ConfigField("base_url", N_("API 地址（可选）"), placeholder="https://api.anthropic.com",
+                    help=N_("使用第三方中转时填写；留空使用官方地址")),
         *_COMMON_FIELDS,
     ]
 
@@ -399,13 +400,13 @@ class ClaudeService(LLMService):
         try:
             import anthropic
         except ImportError as e:  # pragma: no cover - dependency is declared
-            raise ServiceError("缺少 anthropic 依赖，请 pip install anthropic") from e
+            raise ServiceError(tr("缺少 anthropic 依赖，请 pip install anthropic")) from e
 
         base_url = self.option("base_url") or None
         try:
             client = self._client()
         except (ValueError, ImportError) as e:  # bad proxy URL / SOCKS support missing
-            raise ServiceError(f"代理设置无效：{e}") from e
+            raise ServiceError(tr("代理设置无效：{e}").format(e=e)) from e
         kwargs = dict(
             model=self.option("model"),
             max_tokens=64000,
@@ -424,12 +425,12 @@ class ClaudeService(LLMService):
                     yield text
                 message = stream.get_final_message()
             if message.stop_reason == "refusal":
-                raise ServiceError("Claude 拒绝了此请求")
+                raise ServiceError(tr("Claude 拒绝了此请求"))
         except anthropic.AuthenticationError as e:
-            raise ServiceError("认证失败，请检查 Claude API Key") from e
+            raise ServiceError(tr("认证失败，请检查 Claude API Key")) from e
         except anthropic.RateLimitError as e:
-            raise ServiceError("请求过于频繁 (HTTP 429)") from e
+            raise ServiceError(tr("请求过于频繁 (HTTP 429)")) from e
         except anthropic.APIStatusError as e:
-            raise ServiceError(f"Claude API 错误 {e.status_code}：{e.message}") from e
+            raise ServiceError(tr("Claude API 错误 {status_code}：{message}").format(status_code=e.status_code, message=e.message)) from e
         except anthropic.APIConnectionError as e:
-            raise ServiceError(f"无法连接 Claude API：{e}") from e
+            raise ServiceError(tr("无法连接 Claude API：{e}").format(e=e)) from e

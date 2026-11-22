@@ -6,6 +6,8 @@ from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QKeyEvent, QPainter, QPen, QPixmap, QScreen
 from PySide6.QtWidgets import QWidget
 
+from ..i18n import tr
+
 
 class _Overlay(QWidget):
     selected = Signal(QImage)
@@ -40,7 +42,7 @@ class _Overlay(QWidget):
             p.fillRect(self.rect(), dim)
             p.setPen(QColor(255, 255, 255))
             p.drawText(self.rect().adjusted(0, 40, 0, 0), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-                       "拖动鼠标选择要识别的区域，Esc 或右键取消")
+                       tr("拖动鼠标选择要识别的区域，Esc 或右键取消"))
             return
         r = self.rect()
         p.fillRect(QRect(r.left(), r.top(), r.width(), sel.top() - r.top()), dim)

@@ -8,6 +8,10 @@
 
 ---
 
+> **English**: a Windows implementation of the macOS translator/dictionary app Easydict. The interface is
+> available in English (*Settings → General → Interface language*; it follows the system language by default).
+> This README is in Chinese.
+
 Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 macOS 版 Easydict 的核心体验：
 开箱即用、自动识别语言，支持**输入翻译、划词翻译、截图 OCR 翻译**，可同时查询多个翻译服务并逐个显示结果。
 
@@ -33,6 +37,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
 - 🧾 AI 结果按 Markdown 渲染；单个服务失败可单独重试；窗口高度随结果自动伸缩；Windows 11 原生圆角与阴影
 - 🔒 划词通过模拟 `Ctrl+C` 取词，取词后自动**恢复剪贴板原有内容**（包括图片、文件等格式）
+- 🌐 界面语言：简体中文 / English（*设置 → 通用 → 界面语言*，默认跟随系统）
 - 开机自启、单实例、托盘菜单、命令行调用
 
 ### 支持的服务
@@ -148,6 +153,7 @@ easydict_win/
 ├── query.py            # 并发查询调度（工作线程池），流式结果、语言重检测
 ├── config.py           # 设置（JSON，密钥用 DPAPI 加密）
 ├── history.py          # 查询历史与收藏（SQLite）
+├── i18n.py             # 界面语言：tr() / N_()；英文对照表在 locale_en.py
 ├── languages.py        # 语言表与目标语言选择规则
 ├── langdetect.py       # 离线语言识别
 ├── selftest.py         # --selftest 自检
@@ -188,7 +194,6 @@ class MyService(BaseService):
   对应地提供了 Windows OCR、Windows 语音、命令行调用。
 - Bing 网页翻译接口需要绕过其反滥用 token，本项目不使用，改为支持微软官方 Azure Translator API。
 - 划词依赖模拟 `Ctrl+C`：在终端等把 `Ctrl+C` 当作中断键的程序中请勿使用快捷键划词。
-- 界面目前仅提供中文。
 
 ## 致谢与许可
 

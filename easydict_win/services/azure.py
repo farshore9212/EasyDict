@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..i18n import N_
 from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, raise_for_status
 
 _MAP = {
@@ -17,15 +18,15 @@ _REVERSE = {v: k for k, v in _MAP.items()}
 
 class AzureService(BaseService):
     id = "azure"
-    name = "微软翻译 (Azure)"
-    description = "Azure AI Translator，需要资源密钥与区域。"
+    name = N_("微软翻译 (Azure)")
+    description = N_("Azure AI Translator，需要资源密钥与区域。")
     language_map = _MAP
     auto_code = ""
     config_fields = [
-        ConfigField("api_key", "资源密钥", kind="secret", required=True),
-        ConfigField("region", "区域", placeholder="eastasia",
-                    help="区域资源（如 eastasia）必填；全局（Global）资源留空"),
-        ConfigField("endpoint", "终结点", default="https://api.cognitive.microsofttranslator.com"),
+        ConfigField("api_key", N_("资源密钥"), kind="secret", required=True),
+        ConfigField("region", N_("区域"), placeholder="eastasia",
+                    help=N_("区域资源（如 eastasia）必填；全局（Global）资源留空")),
+        ConfigField("endpoint", N_("终结点"), default="https://api.cognitive.microsofttranslator.com"),
     ]
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:

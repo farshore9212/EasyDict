@@ -13,14 +13,15 @@ from dataclasses import fields
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLocale, QLockFile, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, i18n
 from .config import ConfigStore, Settings, config_dir
 from .history import HistoryRecorder, HistoryStore
+from .i18n import tr
 from .platform import autostart, ocr, selection
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
@@ -123,9 +124,9 @@ class EasydictApp(QObject):
 
         self.apply_settings(initial=True)
         if store.undecryptable:
-            names = "、".join(dict.fromkeys(service_name(sid, store.settings) for sid, _ in store.undecryptable))
+            names = tr("、").join(dict.fromkeys(service_name(sid, store.settings) for sid, _ in store.undecryptable))
             QTimer.singleShot(1500, lambda: self.notify(
-                f"无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}"))
+                tr("无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}").format(names=names)))
         if not background and store.settings.show_window_on_startup:
             QTimer.singleShot(0, self.input_translate)
         # Imports must happen on this thread (see BaseService.preload); doing them while
@@ -162,28 +163,28 @@ class EasydictApp(QObject):
     def _build_tray_menu(self) -> None:
         menu = QMenu()
         entries = [
-            ("输入翻译", "input_translate", self.input_translate),
-            ("截图翻译", "snip_translate", lambda: self.snip_translate(False)),
-            ("静默截图 OCR", "silent_ocr", lambda: self.snip_translate(True)),
-            ("翻译剪贴板", "clipboard_translate", self.clipboard_translate),
+            (tr("输入翻译"), "input_translate", self.input_translate),
+            (tr("截图翻译"), "snip_translate", lambda: self.snip_translate(False)),
+            (tr("静默截图 OCR"), "silent_ocr", lambda: self.snip_translate(True)),
+            (tr("翻译剪贴板"), "clipboard_translate", self.clipboard_translate),
         ]
         for label, key, slot in entries:
             act = QAction(label + self._hk(key), menu)
             act.triggered.connect(slot)
             menu.addAction(act)
-        history = QAction("查询历史…", menu)
+        history = QAction(tr("查询历史…"), menu)
         history.triggered.connect(self.open_history)
         menu.addAction(history)
         menu.addSeparator()
-        self.mouse_action = QAction("鼠标划词查询", menu, checkable=True)
+        self.mouse_action = QAction(tr("鼠标划词查询"), menu, checkable=True)
         self.mouse_action.setChecked(self.store.settings.mouse_select_translate)
         self.mouse_action.toggled.connect(self._toggle_mouse_select)
         menu.addAction(self.mouse_action)
-        settings = QAction("设置…", menu)
+        settings = QAction(tr("设置…"), menu)
         settings.triggered.connect(self.open_settings)
         menu.addAction(settings)
         menu.addSeparator()
-        quit_action = QAction("退出", menu)
+        quit_action = QAction(tr("退出"), menu)
         quit_action.triggered.connect(self.quit)
         menu.addAction(quit_action)
         old = self.tray.contextMenu()
@@ -248,8 +249,9 @@ class EasydictApp(QObject):
         bindings = {f.name: getattr(s.hotkeys, f.name) for f in fields(s.hotkeys)}
         self.hotkey_errors = self.hotkeys.set_bindings(bindings)
         if self.hotkey_errors and self.hotkeys.supported:
-            msgs = [f"{HOTKEY_LABELS.get(k, k)}：{v}" for k, v in self.hotkey_errors.items()]
-            self.notify("部分快捷键注册失败：\n" + "\n".join(msgs))
+            msgs = [tr("{label}：{error}").format(label=tr(HOTKEY_LABELS.get(k, k)), error=v)
+                    for k, v in self.hotkey_errors.items()]
+            self.notify(tr("部分快捷键注册失败：\n") + "\n".join(msgs))
 
     def open_settings(self) -> None:
         if self._settings_open:
@@ -271,6 +273,8 @@ class EasydictApp(QObject):
                     setattr(self.store.settings, f.name, getattr(new, f.name))
                 self.store.save()
                 self.apply_settings()
+                if old.get("ui_language") != self.store.settings.ui_language:
+                    self.notify(tr("界面语言将在重新启动 Easydict 后生效。"))
                 if self._query_settings_changed(old, self.store.settings.to_dict()):
                     self.window.requery()
         finally:
@@ -424,16 +428,16 @@ class EasydictApp(QObject):
 
     def _ocr_done(self, result, silent: bool) -> None:
         if isinstance(result, Exception):
-            self.notify(f"文字识别失败：{result}")
+            self.notify(tr("文字识别失败：{result}").format(result=result))
             return
         text = (result or "").strip()
         if not text:
-            self.notify("没有识别到文字")
+            self.notify(tr("没有识别到文字"))
             return
         s = self.store.settings
         if silent:
             QGuiApplication.clipboard().setText(text)
-            self.notify("识别的文字已复制到剪贴板：\n" + text[:80])
+            self.notify(tr("识别的文字已复制到剪贴板：\n") + text[:80])
             return
         if s.auto_copy_ocr_text:
             QGuiApplication.clipboard().setText(text)
@@ -607,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("single-instance server failed: %s", server.errorString())
 
     store = ConfigStore()
+    i18n.set_language(i18n.resolve(store.settings.ui_language, QLocale.system().name()))
     app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
 
     def on_connection():

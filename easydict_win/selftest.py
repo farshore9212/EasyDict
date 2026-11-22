@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__
 
-CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey", "history",
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey", "history", "english_ui",
             "clipboard"}
 # On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
 # would otherwise pass silently ("no engine" / empty engine list).
@@ -268,6 +268,25 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         return shots
 
     _check(results, "screenshot", screenshot)
+
+    def english_ui():
+        from PySide6.QtWidgets import QTabWidget
+
+        from . import i18n
+        from .config import Settings
+        from .ui.settings_dialog import SettingsDialog
+        i18n.set_language("en")
+        try:
+            dlg = SettingsDialog(Settings())
+            tab_widget = dlg.findChildren(QTabWidget)[0]
+            title, tabs = dlg.windowTitle(), [tab_widget.tabText(i) for i in range(tab_widget.count())]
+            dlg.deleteLater()
+        finally:
+            i18n.set_language("zh")
+        assert title == "Easydict Settings" and tabs[0] == "General", (title, tabs)
+        return {"title": title, "tabs": tabs}
+
+    _check(results, "english_ui", english_ui)
 
     def history():
         import tempfile

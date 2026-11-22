@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
+from ..i18n import tr
 from ..languages import AUTO
 
 if TYPE_CHECKING:
@@ -128,9 +129,9 @@ def raise_for_status(resp: httpx.Response) -> None:
         body = ""
     detail = body.strip().replace("\n", " ")[:300]
     if resp.status_code in (401, 403):
-        raise ServiceError(f"认证失败 (HTTP {resp.status_code})，请检查 API Key。{detail}")
+        raise ServiceError(tr("认证失败 (HTTP {status_code})，请检查 API Key。{detail}").format(status_code=resp.status_code, detail=detail))
     if resp.status_code == 429:
-        raise ServiceError(f"请求过于频繁 (HTTP 429)。{detail}")
+        raise ServiceError(tr("请求过于频繁 (HTTP 429)。{detail}").format(detail=detail))
     raise ServiceError(f"HTTP {resp.status_code}: {detail}")
 
 
@@ -183,13 +184,13 @@ class BaseService:
     def lang(self, code: str) -> str:
         if code == AUTO:
             if self.auto_code is None:
-                raise UnsupportedLanguage(f"{self.name} 不支持自动检测语言")
+                raise UnsupportedLanguage(tr("{name} 不支持自动检测语言").format(name=tr(self.name)))
             return self.auto_code
         if not self.language_map:
             return code
         mapped = self.language_map.get(code)
         if mapped is None:
-            raise UnsupportedLanguage(f"{self.name} 不支持该语言：{code}")
+            raise UnsupportedLanguage(tr("{name} 不支持该语言：{code}").format(name=tr(self.name), code=code))
         return mapped
 
     def supports(self, req: QueryRequest) -> bool:
@@ -224,16 +225,16 @@ class BaseService:
     def run(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         """Validate and execute; maps transport errors to ServiceError."""
         if not self.is_configured():
-            raise NotConfigured(f"{self.name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息")
+            raise NotConfigured(tr("{name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息").format(name=tr(self.name)))
         if not self.supports(req):
-            raise UnsupportedLanguage(f"{self.name} 不支持此语言组合")
+            raise UnsupportedLanguage(tr("{name} 不支持此语言组合").format(name=tr(self.name)))
         try:
             return self.query(req, ctx)
         except (ServiceError, Cancelled):
             raise
         except httpx.TimeoutException as e:
-            raise ServiceError("请求超时，请检查网络或代理设置") from e
+            raise ServiceError(tr("请求超时，请检查网络或代理设置")) from e
         except httpx.HTTPError as e:
-            raise ServiceError(f"网络错误：{e}") from e
+            raise ServiceError(tr("网络错误：{e}").format(e=e)) from e
         except (KeyError, IndexError, TypeError, ValueError) as e:
-            raise ServiceError(f"解析返回结果失败：{e!r}") from e
+            raise ServiceError(tr("解析返回结果失败：{e!r}").format(e=e)) from e
