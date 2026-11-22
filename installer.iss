@@ -22,22 +22,24 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 
+; The wizard is English: Inno Setup ships no official Simplified Chinese translation, so the
+; custom texts use the built-in {cm:...} messages instead of mixing two languages.
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "dist\Easydict\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Easydict"; Filename: "{app}\Easydict.exe"
-Name: "{group}\卸载 Easydict"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,Easydict}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\Easydict"; Filename: "{app}\Easydict.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Easydict.exe"; Description: "启动 Easydict"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Easydict.exe"; Description: "{cm:LaunchProgram,Easydict}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; stop only the installed copy (a running portable Easydict elsewhere is left alone)

@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import Hotkeys, Settings
-from ..i18n import N_, tr
+from ..i18n import N_, language, tr
 from ..languages import LANGUAGE_CODES, LANGUAGES, display_name
 from ..platform.hotkey import HotkeyParseError, parse_hotkey
 from ..services import (
@@ -112,6 +112,9 @@ class ServiceEditor(QWidget):
             lay.addWidget(desc)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        # Labels differ a lot in length between languages and fonts: a row that does not
+        # fit puts its field below the label instead of growing past the dialog.
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         for f in cls.config_fields:
             w = self._make_field(f)
             self.widgets[f.key] = w
@@ -156,6 +159,9 @@ class ServiceEditor(QWidget):
             combo.setEditable(True)
             combo.addItems(list(f.choices))
             combo.setCurrentText(str(val or ""))
+            # do not demand the width of the longest model name
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
             line_edit = combo.lineEdit()
             if f.placeholder and line_edit is not None:
                 line_edit.setPlaceholderText(tr(f.placeholder))
@@ -227,7 +233,7 @@ class SettingsDialog(QDialog):
         self.setObjectName("SettingsDialog")
         self.setWindowTitle(tr("Easydict 设置"))
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.resize(780, 580)
+        self.resize(840 if language() == "en" else 780, 580)   # English labels are longer
         self.original = settings
         self.s = copy.deepcopy(settings)
         self.hotkey_errors = hotkey_errors or {}

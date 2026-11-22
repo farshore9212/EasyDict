@@ -281,7 +281,9 @@ def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lan
     from easydict_win.ui.settings_dialog import SettingsDialog
     from easydict_win.ui.theme import LIGHT, stylesheet
     i18n.set_language(lang)
-    qapp.setStyleSheet(stylesheet(LIGHT, 14))
+    # Two sizes up from the default 14 px: fonts differ between machines (the first version of
+    # this test passed locally and failed by 8 px on CI), so the layout must have room to spare.
+    qapp.setStyleSheet(stylesheet(LIGHT, 16))
     try:
         dlg = SettingsDialog(store.settings)
         qtbot.addWidget(dlg)
@@ -291,12 +293,13 @@ def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lan
         overflow = {}
         for index in range(tabs.count()):
             tabs.setCurrentIndex(index)
-            rows = range(dlg.service_list.count()) if tabs.widget(index) is dlg.service_list.window() else [0]
-            for row in (range(dlg.service_list.count()) if index == 2 else rows):
-                if index == 2:
+            services_tab = index == 2
+            for row in (range(dlg.service_list.count()) if services_tab else [0]):
+                if services_tab:
                     dlg.service_list.setCurrentRow(row)
                 qapp.processEvents()
-                for area in tabs.currentWidget().findChildren(QScrollArea) + [tabs.currentWidget()]:
+                page = tabs.currentWidget()
+                for area in [page, *page.findChildren(QScrollArea)]:
                     if isinstance(area, QScrollArea) and area.isVisible() and area.horizontalScrollBar().maximum() > 0:
                         overflow[(tabs.tabText(index), row)] = area.horizontalScrollBar().maximum()
         assert not overflow, f"too wide by (px): {overflow}"
