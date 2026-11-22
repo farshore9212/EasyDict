@@ -64,12 +64,23 @@ def build_prompt(req: QueryRequest, dict_mode: bool) -> tuple[str, str]:
     return template.format(src=src, tgt=tgt), req.text
 
 
-def supports_temperature(model: str) -> bool:
-    """Models that reject a non-default temperature: OpenAI reasoning models (o1/o3/o4,
-    gpt-5*), DeepSeek reasoner, and current Claude models (when reached through an
-    OpenAI-compatible relay)."""
+_GPT_RE = re.compile(r"gpt-(\d+)")
+
+
+def is_reasoning_model(model: str) -> bool:
+    """OpenAI reasoning models: o1/o3/o4 and GPT-5 or later (``gpt-6-luna``, ``openai/gpt-5``...)."""
     m = model.lower().rsplit("/", 1)[-1]
-    return not (m.startswith(("o1", "o3", "o4", "gpt-5", "claude")) or "reasoner" in m)
+    if m.startswith(("o1", "o3", "o4")):
+        return True
+    gpt = _GPT_RE.match(m)
+    return gpt is not None and int(gpt.group(1)) >= 5
+
+
+def supports_temperature(model: str) -> bool:
+    """Models that reject a non-default temperature: OpenAI reasoning models, DeepSeek
+    reasoner, and current Claude models (when reached through an OpenAI-compatible relay)."""
+    m = model.lower().rsplit("/", 1)[-1]
+    return not (is_reasoning_model(model) or m.startswith("claude") or "reasoner" in m)
 
 
 _THINK_RE = re.compile(r"^\s*<(think|thinking)>(.*?)(</\1>|$)", re.S | re.I)
@@ -141,20 +152,33 @@ class OpenAICompatService(LLMService):
     name = "OpenAI"
     description = "OpenAI Chat Completions 接口。"
     default_base = "https://api.openai.com/v1"
-    default_model = "gpt-4.1-mini"
-    model_choices: tuple[str, ...] = ("gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-5-mini")
+    # Model names checked against the providers' docs in 2026-11; the field is editable.
+    default_model = "gpt-6-luna"
+    model_choices: tuple[str, ...] = ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4-mini")
     key_required = True
     send_temperature = True
+    # Reasoning models think at "medium" by default, which is slow for a translation.
+    extra_fields: tuple[ConfigField, ...] = (
+        ConfigField("reasoning_effort", "推理强度", kind="choice", default="low",
+                    choices=("none", "low", "medium", "high"),
+                    help="仅对推理模型（GPT-5 及之后、o 系列）生效；越低越快，翻译用 low 即可"),
+    )
 
     @classmethod
     def make_fields(cls) -> list[ConfigField]:
         return [
             ConfigField("api_key", "API Key", kind="secret", required=cls.key_required),
             ConfigField("base_url", "API 地址", default=cls.default_base, placeholder=cls.default_base,
-                        help="填写到 /v1 为止，程序会自动拼接 /chat/completions"),
+                        help="程序会自动拼接 /chat/completions"),
             ConfigField("model", "模型", kind="choice", default=cls.default_model, choices=cls.model_choices),
+            *cls.extra_fields,
             *_COMMON_FIELDS,
         ]
+
+    def extra_body(self, model: str) -> dict[str, Any]:
+        """Provider-specific request parameters."""
+        effort = self.option("reasoning_effort")
+        return {"reasoning_effort": effort} if effort and is_reasoning_model(model) else {}
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -179,6 +203,7 @@ class OpenAICompatService(LLMService):
         }
         if self.send_temperature and supports_temperature(model):
             body["temperature"] = 0.2
+        body.update(self.extra_body(model))
         with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=LLM_TIMEOUT) as resp:
             raise_for_status(resp)
             for chunk in iter_sse(resp, ctx):
@@ -198,9 +223,17 @@ class DeepSeekService(OpenAICompatService):
     id = "deepseek"
     name = "DeepSeek"
     description = "DeepSeek 开放平台（platform.deepseek.com）。"
-    default_base = "https://api.deepseek.com/v1"
-    default_model = "deepseek-chat"
-    model_choices = ("deepseek-chat", "deepseek-reasoner")
+    default_base = "https://api.deepseek.com"
+    # deepseek-chat / deepseek-reasoner were retired on 2026-07-24; thinking is now a
+    # request parameter and is on by default.
+    default_model = "deepseek-flash"
+    model_choices = ("deepseek-flash", "deepseek-v4-pro")
+    extra_fields = (
+        ConfigField("thinking", "深度思考（更慢，适合难句和长文）", kind="bool", default=False),
+    )
+
+    def extra_body(self, model: str) -> dict[str, Any]:
+        return {"thinking": {"type": "enabled" if self.option("thinking") else "disabled"}}
 
 
 class OllamaService(OpenAICompatService):
@@ -211,6 +244,10 @@ class OllamaService(OpenAICompatService):
     default_model = "qwen2.5"
     model_choices = ("qwen2.5", "qwen3", "llama3.2", "gemma3")
     key_required = False
+    extra_fields = ()
+
+    def extra_body(self, model: str) -> dict[str, Any]:
+        return {}
 
 
 class CustomOpenAIService(OpenAICompatService):
@@ -221,6 +258,15 @@ class CustomOpenAIService(OpenAICompatService):
     default_model = ""
     model_choices = ()
     key_required = False
+    extra_fields = (
+        ConfigField("reasoning_effort", "推理强度（可选）", kind="choice", default="",
+                    choices=("", "none", "low", "medium", "high"),
+                    help="留空则不发送 reasoning_effort 参数"),
+    )
+
+    def extra_body(self, model: str) -> dict[str, Any]:
+        effort = self.option("reasoning_effort")
+        return {"reasoning_effort": effort} if effort else {}
 
     def is_configured(self) -> bool:
         return bool(self.option("model")) and self.option("base_url") != self.default_base
@@ -232,8 +278,9 @@ class GeminiService(LLMService):
     description = "Google Gemini API（aistudio.google.com 获取 Key）。"
     config_fields = [
         ConfigField("api_key", "API Key", kind="secret", required=True),
-        ConfigField("model", "模型", kind="choice", default="gemini-2.5-flash",
-                    choices=("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro")),
+        # The 2.5 models are shut down from 2026-12-01 (requests are routed to these).
+        ConfigField("model", "模型", kind="choice", default="gemini-3.5-flash-lite",
+                    choices=("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon")),
         ConfigField("base_url", "API 地址", default="https://generativelanguage.googleapis.com"),
         *_COMMON_FIELDS,
     ]
@@ -242,10 +289,11 @@ class GeminiService(LLMService):
         base = self.option("base_url").rstrip("/")
         model = self.option("model")
         url = f"{base}/v1beta/models/{model}:streamGenerateContent"
+        # No temperature: Google recommends the default for Gemini 3 and later (lower
+        # values can cause looping).
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"temperature": 0.2},
         }
         with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=LLM_TIMEOUT,
                              headers={"x-goog-api-key": self.option("api_key")}) as resp:

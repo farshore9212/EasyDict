@@ -185,12 +185,13 @@ def test_ollama_needs_no_key_and_custom_base():
 
 @respx.mock
 def test_gemini_streaming():
-    route = respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent").mock(
+    route = respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent").mock(
         return_value=httpx.Response(200, text=sse([
             {"candidates": [{"content": {"parts": [{"text": "你"}]}}]},
             {"candidates": [{"content": {"parts": [{"text": "好"}]}}]}])))
     assert make("gemini", api_key="g").run(SENT, ctx()).translation == "你好"
     assert route.calls[0].request.headers["x-goog-api-key"] == "g"
+    assert "generationConfig" not in json.loads(route.calls[0].request.content)  # default temperature
 
 
 def test_claude_streaming_via_sdk(monkeypatch):
@@ -242,8 +243,43 @@ def test_llm_dict_mode_prompt():
 def test_reasoning_models_get_no_temperature():
     from easydict_win.services.llm import supports_temperature
     assert supports_temperature("gpt-4.1-mini") and supports_temperature("qwen2.5")
-    for m in ("gpt-5-mini", "o3-mini", "o4-mini", "deepseek-reasoner", "openai/gpt-5"):
+    for m in ("gpt-5-mini", "o3-mini", "o4-mini", "deepseek-reasoner", "openai/gpt-5", "gpt-6-luna", "gpt-6.2-sol"):
         assert not supports_temperature(m)
+
+
+@respx.mock
+def test_reasoning_effort_only_for_reasoning_models():
+    route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("openai", api_key="k").run(SENT, ctx())  # default model is a reasoning model
+    body = json.loads(route.calls[0].request.content)
+    assert body["model"] == "gpt-6-luna" and body["reasoning_effort"] == "low" and "temperature" not in body
+    make("openai", api_key="k", model="gpt-4.1-mini").run(SENT, ctx())
+    body = json.loads(route.calls[1].request.content)
+    assert "reasoning_effort" not in body and body["temperature"] == 0.2
+    # custom endpoints: only when the user asked for it, whatever the model is called
+    custom = respx.post("https://my.host/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("custom_openai", base_url="https://my.host/v1", model="gpt-6-luna").run(SENT, ctx())
+    assert "reasoning_effort" not in json.loads(custom.calls[0].request.content)
+    make("custom_openai", base_url="https://my.host/v1", model="m", reasoning_effort="high").run(SENT, ctx())
+    assert json.loads(custom.calls[1].request.content)["reasoning_effort"] == "high"
+
+
+@respx.mock
+def test_deepseek_thinking_is_off_unless_enabled():
+    route = respx.post("https://api.deepseek.com/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("deepseek", api_key="k").run(SENT, ctx())
+    body = json.loads(route.calls[0].request.content)
+    assert body["model"] == "deepseek-flash" and body["thinking"] == {"type": "disabled"}
+    make("deepseek", api_key="k", thinking=True).run(SENT, ctx())
+    assert json.loads(route.calls[1].request.content)["thinking"] == {"type": "enabled"}
+    ollama = respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
+    make("ollama").run(SENT, ctx())
+    sent = json.loads(ollama.calls[0].request.content)
+    assert "thinking" not in sent and "reasoning_effort" not in sent
 
 
 @respx.mock
