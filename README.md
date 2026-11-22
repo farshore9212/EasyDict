@@ -27,7 +27,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 📚 单词查询显示**音标、发音、词性释义、词形变化、考试标签**（有道词典，免费）
 - 🤖 大模型翻译**流式输出**；单词可使用“词典模式”给出音标、释义和例句
 - 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
-- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网），可选 RapidOCR
+- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网）；从源码运行时可选 RapidOCR
 - 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
 - 🧾 AI 结果按 Markdown 渲染；单个服务失败可单独重试；窗口高度随结果自动伸缩；Windows 11 原生圆角与阴影
@@ -98,7 +98,7 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
 
 - **Windows OCR 语言**：Windows OCR 使用系统已安装的 OCR 语言包。若识别中文失败，请在
   *设置 → 时间和语言 → 语言和区域* 中添加“中文(简体)”并确认安装了“光学字符识别”组件；
-  或在 Easydict 设置中把 OCR 引擎切换为 RapidOCR。
+  从源码运行时也可安装 RapidOCR 并在设置中切换（安装包/便携版不含 RapidOCR）。
 - **默认快捷键**：macOS 版用 `⌥ + A/S/D`，但在 Windows 上 `Alt + 字母` 会抢占菜单和常用快捷键（如浏览器 `Alt+D`、微信截图 `Alt+A`），
   因此默认改为 `Ctrl + Alt + 字母`。使用德语/波兰语等键盘布局时 `Ctrl+Alt` 等同于 `AltGr`（如 `AltGr+E` 输入 €），请按需修改。
 - **快捷键冲突**：若某个快捷键已被其他程序占用，启动时会在托盘气泡中提示，可在 *设置 → 快捷键* 中修改。

@@ -269,7 +269,13 @@ class SettingsDialog(QDialog):
         form.addRow("字号", self.font_size)
         self.tts = _choice_combo([("youdao", "有道在线发音（英文）+ 系统语音"), ("system", "仅系统语音")], s.tts_engine)
         form.addRow("发音", self.tts)
-        self.ocr = _choice_combo([("auto", "自动"), ("windows", "Windows OCR"), ("rapidocr", "RapidOCR（需安装）")],
+        from ..platform.ocr import rapidocr_installed
+        ocr_engines = [("auto", "自动"), ("windows", "Windows OCR")]
+        # RapidOCR is an optional pip package: only offered where it can actually be loaded
+        # (running from source with it installed), not in the packaged app.
+        if rapidocr_installed() or s.ocr_engine == "rapidocr":
+            ocr_engines.append(("rapidocr", "RapidOCR" if rapidocr_installed() else "RapidOCR（未安装）"))
+        self.ocr = _choice_combo(ocr_engines,
                                  s.ocr_engine)
         form.addRow("OCR 引擎", self.ocr)
         self.proxy = QLineEdit(s.proxy)

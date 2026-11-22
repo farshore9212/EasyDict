@@ -332,3 +332,23 @@ def test_claude_invalid_proxy_is_reported_as_proxy_error(monkeypatch):
     svc.settings.proxy = "socks9://bad"
     with pytest.raises(ServiceError, match="代理设置无效"):
         svc.run(SENT, ctx())
+
+
+def test_strip_reasoning():
+    from easydict_win.services.llm import strip_reasoning
+    assert strip_reasoning("<think>\nlet me see...\n</think>\n\n你好") == "你好"
+    assert strip_reasoning("<think>still thinking") == ""              # streaming: block not closed yet
+    assert strip_reasoning("<THINKING>x</THINKING>ok") == "ok"
+    assert strip_reasoning("你好 <think> 不在开头的保持原样") == "你好 <think> 不在开头的保持原样"
+    assert strip_reasoning("plain") == "plain"
+
+
+@respx.mock
+def test_local_model_think_block_is_hidden():
+    chunks = ["<think>", "The user wants", " a translation.</think>", "\n\n你今天", "好吗？"]
+    respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": c}}]} for c in chunks])))
+    partials = []
+    r = make("ollama").run(SENT, ctx(partials))
+    assert r.translation == "你今天好吗？"
+    assert partials == ["你今天", "你今天好吗？"]                         # nothing shown while thinking

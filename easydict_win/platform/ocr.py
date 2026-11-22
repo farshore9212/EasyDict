@@ -131,6 +131,16 @@ def windows_ocr_languages() -> list[str]:  # pragma: no cover - Windows only
 _rapid_engine = None
 
 
+def rapidocr_installed() -> bool:
+    """Cheap check without importing the (heavy) package; False in the packaged app,
+    which cannot load extra pip packages."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def rapidocr_available() -> bool:
     try:
         import rapidocr_onnxruntime  # noqa: F401

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -71,6 +72,20 @@ def supports_temperature(model: str) -> bool:
     return not (m.startswith(("o1", "o3", "o4", "gpt-5", "claude")) or "reasoner" in m)
 
 
+_THINK_RE = re.compile(r"^\s*<(think|thinking)>(.*?)(</\1>|$)", re.S | re.I)
+
+
+def strip_reasoning(text: str) -> str:
+    """Drop a leading ``<think>...</think>`` block.
+
+    Reasoning models served through OpenAI-compatible endpoints (Ollama, LM Studio and
+    some relays with qwen3, deepseek-r1...) put their chain of thought in the content.
+    While the block is still open (streaming) nothing is shown yet.
+    """
+    m = _THINK_RE.match(text)
+    return text[m.end():].lstrip() if m else text
+
+
 def _error_text(error: Any) -> str:
     """``{"error": {"message": ...}}`` or a relay's plain ``{"error": "..."}``."""
     if isinstance(error, dict):
@@ -107,15 +122,18 @@ class LLMService(BaseService):
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
-        text = ""
+        raw = ""
         for delta in self.stream(system, user, ctx):
             ctx.check()
             if delta:
-                text += delta
-                ctx.partial(text)
-        if not text.strip():
+                raw += delta
+                visible = strip_reasoning(raw)
+                if visible:
+                    ctx.partial(visible)
+        text = strip_reasoning(raw).strip()
+        if not text:
             raise ServiceError("模型没有返回内容")
-        return QueryResult(self.id, translation=text.strip())
+        return QueryResult(self.id, translation=text)
 
 
 class OpenAICompatService(LLMService):

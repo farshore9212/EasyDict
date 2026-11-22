@@ -476,3 +476,15 @@ def test_redetected_language_updates_label_without_requery(store, qtbot):
     assert w._last_request.detected == "en" and ctrl.current_request.detected == "en"
     assert "没问题" in w.cards["google"].content.text()
     ctrl.shutdown()
+
+
+def test_rapidocr_only_offered_when_installed(store, qtbot, monkeypatch):
+    from easydict_win.platform import ocr
+    monkeypatch.setattr(ocr, "rapidocr_installed", lambda: False)      # like the packaged app
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    assert dlg.ocr.findData("rapidocr") == -1
+    monkeypatch.setattr(ocr, "rapidocr_installed", lambda: True)
+    dlg2 = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg2)
+    assert dlg2.ocr.findData("rapidocr") != -1
