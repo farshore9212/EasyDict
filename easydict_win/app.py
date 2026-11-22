@@ -403,6 +403,11 @@ class EasydictApp(QObject):
         if self.popup.isVisible() and not self.popup.contains_global(pos):
             self.popup.hide()
         w = self.window
+        # While the window is active, losing activation is what hides it (changeEvent): a click
+        # that does not take the focus away -- an IME candidate list, the on-screen keyboard --
+        # must not. This hook path only covers a window that was shown without becoming active.
+        if w.isActiveWindow():
+            return
         # Clicks on our own windows (combo-box lists, menus, dialogs) are not "outside".
         ours = (QApplication.widgetAt(pos) is not None or QApplication.activePopupWidget() is not None
                 or self.tray.geometry().contains(pos))  # tray clicks are handled by _on_tray_activated

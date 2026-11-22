@@ -235,3 +235,19 @@ def test_autostart_sync_rewrites_stale_command(monkeypatch):
     state["cmd"] = None
     autostart.sync(False)
     assert calls == [True, False]
+
+
+def test_click_on_non_activating_surface_keeps_active_window(app, qtbot, qapp, monkeypatch):
+    """Picking an IME candidate with the mouse (a no-activate window outside ours) must not hide
+    the query window; an inactive window is still hidden by an outside click."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor
+    app.input_translate()
+    qtbot.waitUntil(app.window.isActiveWindow, timeout=2000)
+    outside = app.window.frameGeometry().bottomRight() + QPoint(40, 40)
+    monkeypatch.setattr(QCursor, "pos", staticmethod(lambda: outside))
+    app.on_mouse_pressed(outside.x(), outside.y())
+    assert app.window.isVisible()                       # still typing: focus was not taken away
+    monkeypatch.setattr(app.window, "isActiveWindow", lambda: False)
+    app.on_mouse_pressed(outside.x(), outside.y())
+    assert not app.window.isVisible()
