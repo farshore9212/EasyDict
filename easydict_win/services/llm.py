@@ -407,7 +407,7 @@ class ClaudeService(LLMService):
         base_url = self.option("base_url") or None
         try:
             client = self._client()
-        except (ValueError, ImportError) as e:  # bad proxy URL / SOCKS support missing
+        except Exception as e:  # bad proxy URL (ValueError, httpx2.InvalidURL) / missing SOCKS support
             raise ServiceError(tr("代理设置无效：{e}").format(e=e)) from e
         kwargs = dict(
             model=self.option("model"),

@@ -180,17 +180,22 @@ class BaseService:
                 return False
         return True
 
+    def display_name(self) -> str:
+        """User-facing name (uses the custom name option for custom OpenAI instances)."""
+        custom = str(self.settings.service_option(self.id, "name") or "").strip()
+        return custom if custom and any(f.key == "name" for f in self.config_fields) else tr(self.name)
+
     # -------------------------------------------------------------- languages
     def lang(self, code: str) -> str:
         if code == AUTO:
             if self.auto_code is None:
-                raise UnsupportedLanguage(tr("{name} 不支持自动检测语言").format(name=tr(self.name)))
+                raise UnsupportedLanguage(tr("{name} 不支持自动检测语言").format(name=self.display_name()))
             return self.auto_code
         if not self.language_map:
             return code
         mapped = self.language_map.get(code)
         if mapped is None:
-            raise UnsupportedLanguage(tr("{name} 不支持该语言：{code}").format(name=tr(self.name), code=code))
+            raise UnsupportedLanguage(tr("{name} 不支持该语言：{code}").format(name=self.display_name(), code=code))
         return mapped
 
     def supports(self, req: QueryRequest) -> bool:
@@ -225,9 +230,9 @@ class BaseService:
     def run(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         """Validate and execute; maps transport errors to ServiceError."""
         if not self.is_configured():
-            raise NotConfigured(tr("{name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息").format(name=tr(self.name)))
+            raise NotConfigured(tr("{name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息").format(name=self.display_name()))
         if not self.supports(req):
-            raise UnsupportedLanguage(tr("{name} 不支持此语言组合").format(name=tr(self.name)))
+            raise UnsupportedLanguage(tr("{name} 不支持此语言组合").format(name=self.display_name()))
         try:
             return self.query(req, ctx)
         except (ServiceError, Cancelled):

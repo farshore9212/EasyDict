@@ -155,10 +155,11 @@ class YoudaoService(BaseService):
             raise ServiceError(tr("有道翻译错误码 {code}").format(code=js.get('errorCode')))
         result = QueryResult(self.id, translation="\n".join(js.get("translation", [])))
         basic = js.get("basic") or {}
+        word = req.text.strip()
         if basic.get("uk-phonetic"):
-            result.phonetics.append(Phonetic(tr("英"), f"/{basic['uk-phonetic']}/", voice_url(req.text.strip(), 1)))
+            result.phonetics.append(Phonetic(tr("英"), f"/{basic['uk-phonetic']}/", voice_url(word, 1), speak_text=word))
         if basic.get("us-phonetic"):
-            result.phonetics.append(Phonetic(tr("美"), f"/{basic['us-phonetic']}/", voice_url(req.text.strip(), 2)))
+            result.phonetics.append(Phonetic(tr("美"), f"/{basic['us-phonetic']}/", voice_url(word, 2), speak_text=word))
         for ex in basic.get("explains", []) or []:
             m = _POS_RE.match(ex)
             result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", ex))

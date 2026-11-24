@@ -54,3 +54,12 @@ def test_short_english_words_stay_english(word):
 @pytest.mark.parametrize("text,lang", [("café", "fr"), ("Straße", "de"), ("¿Qué?", "es")])
 def test_diacritics_still_count_for_single_words(text, lang):
     assert detect(text) == lang
+
+
+@pytest.mark.parametrize("word", ["hijack", "Beijing", "Fiji", "marijuana", "Dijkstra"])
+def test_english_words_with_ij_stay_english(word):
+    assert detect(word) == "en"
+
+
+def test_dutch_sentence_still_detected():
+    assert detect("Ik weet het niet, hij is bij mij") == "nl"

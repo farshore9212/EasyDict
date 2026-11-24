@@ -299,3 +299,26 @@ def test_custom_instances_are_queried_side_by_side(store, qtbot):
     assert started == [["custom_openai", "custom_openai:2"]]
     assert finished == {"custom_openai": "first", "custom_openai:2": "second"}
     ctrl.shutdown()
+
+
+@respx.mock
+def test_redetect_redispatches_when_accepted_services_change(store, qtbot):
+    """If a trusted detector corrects the source language with the same target and a
+    previously skipped service (such as the English-only Youdao dictionary) now applies,
+    the controller re-dispatches so that service actually runs."""
+    store.settings.enabled_services = ["youdao_dict", "google"]
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(
+        return_value=httpx.Response(200, json={"sentences": [{"trans": "咖啡馆"}], "src": "en"}))
+    respx.get("https://dict.youdao.com/jsonapi").mock(
+        return_value=httpx.Response(200, json={"ec": {"word": [{"trs": [{"tr": [{"l": {"i": ["n. 咖啡馆"]}}]}]}]}}))
+    ctrl = QueryController(store)
+    started, finished = [], {}
+    ctrl.started.connect(lambda qid, req, sids, deferred: started.append((req.detected, sids)))
+    ctrl.finished.connect(lambda qid, sid, r: finished.__setitem__(sid, r))
+    # "no problem man" is guessed Spanish offline -> youdao_dict skips es; Google corrects to en -> same target zh-Hans
+    ctrl.query("no problem man")
+    qtbot.waitUntil(lambda: "youdao_dict" in finished and len(started) == 2, timeout=5000)
+    assert started[0] == ("es", ["google"])
+    assert started[1] == ("en", ["youdao_dict", "google"])
+    assert ctrl.redispatched is True
+    ctrl.shutdown()

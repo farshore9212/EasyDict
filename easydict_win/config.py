@@ -139,13 +139,20 @@ class Settings:
                 s.hotkeys = hk
                 continue
             default = getattr(s, key)
-            if default is not None and not isinstance(value, type(default)):
-                # tolerate int/float mixups, ignore other bad types
-                if isinstance(default, float) and isinstance(value, int):
-                    value = float(value)
-                else:
-                    log.warning("ignoring bad config value %s=%r", key, value)
-                    continue
+            if default is not None:
+                if isinstance(default, bool):
+                    if not isinstance(value, bool):
+                        log.warning("ignoring bad config value %s=%r", key, value)
+                        continue
+                elif isinstance(value, bool) or not isinstance(value, type(default)):
+                    # tolerate int/float mixups (excluding bool, which subclasses int), ignore other bad types
+                    if isinstance(default, float) and isinstance(value, int) and not isinstance(value, bool):
+                        value = float(value)
+                    else:
+                        log.warning("ignoring bad config value %s=%r", key, value)
+                        continue
+                elif isinstance(default, list):
+                    value = [x for x in value if isinstance(x, str)]
             setattr(s, key, value)
         # make sure newly added services show up in the order list
         for sid in DEFAULT_SERVICE_ORDER:

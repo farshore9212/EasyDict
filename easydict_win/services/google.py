@@ -66,7 +66,11 @@ class GoogleService(BaseService):
         else:
             resp = ctx.http.get(url, params=params)
         raise_for_status(resp)
-        return self.parse(resp.json())
+        result = self.parse(resp.json())
+        source = result.detected_source or req.from_lang
+        for ph in result.phonetics:  # the transliteration is of the source text
+            ph.speak_text, ph.lang = req.text.strip(), source
+        return result
 
     def parse(self, data: dict) -> QueryResult:
         result = QueryResult(self.id)

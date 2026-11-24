@@ -466,3 +466,36 @@ def test_editor_stores_only_what_differs_from_the_defaults(qtbot):
     editor.apply()
     assert s.service_options["openai"] == {"api_key": "sk-1"}
     assert service_class("openai")(s).option("model") == "gpt-6-luna"
+
+
+@respx.mock
+def test_google_and_youdao_phonetics_have_speak_text():
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
+        200, json={"sentences": [{"trans": "Hello"}, {"src_translit": "Nǐ hǎo"}], "src": "zh-CN"}))
+    g_res = make("google").run(QueryRequest("你好", "auto", "en", "zh-Hans"), ctx())
+    assert len(g_res.phonetics) == 1
+    assert g_res.phonetics[0].speak_text == "你好" and g_res.phonetics[0].lang == "zh-Hans"
+
+    respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={
+        "errorCode": "0", "translation": ["你好"],
+        "basic": {"uk-phonetic": "həˈləʊ", "us-phonetic": "həˈloʊ", "explains": ["int. 你好"]},
+    }))
+    y_res = make("youdao", app_key="id", app_secret="sec").run(QueryRequest("hello", "en", "zh-Hans", "en"), ctx())
+    assert [p.speak_text for p in y_res.phonetics] == ["hello", "hello"]
+
+
+def test_claude_invalid_proxy_url_raises_service_error():
+    from easydict_win.services.base import ServiceError
+    s = Settings(proxy="http://127.0.0.1:abc")
+    s.set_service_option("claude", "api_key", "sk-ant")
+    with pytest.raises(ServiceError, match="代理"):
+        SERVICE_CLASSES["claude"](s).run(SENT, ctx())
+
+
+def test_custom_service_errors_use_custom_name():
+    from easydict_win.services import service_class
+    from easydict_win.services.base import NotConfigured
+    s = Settings()
+    s.service_options["custom_openai:2"] = {"name": "Groq"}
+    with pytest.raises(NotConfigured, match="Groq"):
+        service_class("custom_openai:2")(s).run(SENT, ctx())

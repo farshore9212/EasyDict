@@ -193,6 +193,8 @@ class QueryController(QObject):
         self.current_id = 0
         self.current_request: QueryRequest | None = None
         self._redetected = False
+        #: the current query was dispatched again by language re-detection (same text)
+        self.redispatched = False
         self._target_auto = True
         self._ran: set[str] = set()  # services started for the current query
         self._warned_http_key: tuple | None = None
@@ -245,7 +247,18 @@ class QueryController(QObject):
         req = self.make_request(text, source, target)
         self._target_auto = target == AUTO
         self._redetected = False
+        self.redispatched = False
         return self._dispatch(req)
+
+    def _accepted_services(self, req: QueryRequest) -> dict[str, type[BaseService]]:
+        """Enabled services (in display order) that apply to ``req``."""
+        s = self.store.settings
+        classes: dict[str, type[BaseService]] = {}
+        for sid in s.ordered_enabled_services():
+            cls = service_class(sid)
+            if cls is not None and cls(s).accepts(req):
+                classes[sid] = cls
+        return classes
 
     def _dispatch(self, req: QueryRequest) -> int:
         # Jobs of the previous query that have not started yet are dropped outright,
@@ -258,11 +271,7 @@ class QueryController(QObject):
         self._ran = set()
         s = self.store.settings
         collapsed = set(s.collapsed_services) if s.skip_collapsed_services else set()
-        classes: dict[str, type[BaseService]] = {}
-        for sid in s.ordered_enabled_services():
-            cls = service_class(sid)
-            if cls is not None and cls(s).accepts(req):
-                classes[sid] = cls
+        classes = self._accepted_services(req)
         shown = list(classes)
         deferred = [sid for sid in shown if sid in collapsed]
         self.warm_up()  # settings (proxy) may have changed since the last query
@@ -305,7 +314,8 @@ class QueryController(QObject):
 
     def _maybe_redetect(self, qid: int, sid: str, result: QueryResult) -> None:
         """If a reliable service detected a different source language and the
-        auto target would change, query again once with the corrected language."""
+        auto target (or the set of applicable services) would change, query again
+        once with the corrected language."""
         req = self.current_request
         if (qid != self.current_id or req is None or self._redetected or req.source != AUTO
                 or sid not in _TRUSTED_DETECTORS or not result.detected_source
@@ -317,11 +327,20 @@ class QueryController(QObject):
         if self._target_auto and new_target != req.target:
             log.info("re-query: detected %s (was %s)", result.detected_source, req.detected)
             self.cancel()
+            self.redispatched = True
             self._dispatch(QueryRequest(req.text, AUTO, new_target, result.detected_source))
+            return
+        updated = dataclasses.replace(req, detected=result.detected_source)
+        if list(self._accepted_services(updated)) != list(self._accepted_services(req)):
+            # e.g. an English-only dictionary applies now that "hijack" is known to be English
+            log.info("re-query: detected %s (was %s), services changed", result.detected_source, req.detected)
+            self.cancel()
+            self.redispatched = True
+            self._dispatch(updated)
             return
         # Same target: keep the results, but correct the detected language (shown in the
         # window, used for the TTS voice and for services started later: retry / expand).
-        self.current_request = dataclasses.replace(req, detected=result.detected_source)
+        self.current_request = updated
         self.redetected.emit(qid, self.current_request)
 
     def shutdown(self) -> None:

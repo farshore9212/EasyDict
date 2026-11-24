@@ -35,6 +35,9 @@ _LATIN_HINTS: list[tuple[str, re.Pattern[str], set[str]]] = [
 ]
 
 _EN_WORDS = {"the", "a", "an", "is", "are", "and", "of", "to", "in", "it", "you", "that", "this", "for", "with", "i", "be", "on", "not", "have", "what", "how"}
+# Hints that are plain ASCII letter sequences (Dutch "ij": hijack, Beijing, Fiji) rather than
+# real diacritics: they only count together with stop-word context (3+ words).
+_CONTEXT_ONLY_HINTS = {"nl"}
 
 
 def _script_of(ch: str) -> str | None:
@@ -89,7 +92,8 @@ def _detect_latin(text: str) -> str:
     best, best_score = "en", (sum(1 for w in words if w in _EN_WORDS) * 1.0 if use_stopwords else 0.0)
     for code, diacritics, stopwords in _LATIN_HINTS:
         score = sum(1 for w in words if w in stopwords) * 1.0 if use_stopwords else 0.0
-        score += len(diacritics.findall(lower)) * 0.8
+        if use_stopwords or code not in _CONTEXT_ONLY_HINTS:
+            score += len(diacritics.findall(lower)) * 0.8
         if score > best_score:
             best, best_score = code, score
     return best

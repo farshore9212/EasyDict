@@ -225,3 +225,23 @@ def test_stored_defaults_of_older_versions_are_dropped_on_load(tmp_path):
     assert service_class("deepseek")(s).option("model") == "deepseek-flash"
     assert service_class("deepseek")(s).endpoint() == "https://api.deepseek.com/chat/completions"
     assert service_class("gemini")(s).option("model") == "gemini-3.5-flash-lite"
+
+
+def test_from_dict_rejects_bool_for_numbers_and_non_strings_in_lists():
+    defaults = Settings()
+    s = Settings.from_dict({
+        "font_size": True,
+        "timeout": False,
+        "window_width": True,
+        "history_enabled": 1,
+        "enabled_services": ["google", 123, None, "deepl"],
+        "collapsed_services": [42, "openai"],
+        "service_order": ["google", 99],
+    })
+    assert s.font_size == defaults.font_size and type(s.font_size) is int
+    assert s.timeout == defaults.timeout and type(s.timeout) is float
+    assert s.window_width == defaults.window_width
+    assert s.history_enabled is defaults.history_enabled
+    assert s.enabled_services == ["google", "deepl"]
+    assert s.collapsed_services == ["openai"]
+    assert all(isinstance(x, str) for x in s.service_order)
