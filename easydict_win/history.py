@@ -110,6 +110,10 @@ class HistoryStore:
             self._db.execute("UPDATE history SET result = ?, service = ? WHERE id = ?",
                              (result.strip()[:MAX_RESULT_LENGTH], service, entry_id))
 
+    def set_source(self, entry_id: int, source: str) -> None:
+        with self._db:
+            self._db.execute("UPDATE history SET source = ? WHERE id = ?", (source, entry_id))
+
     def set_favorite(self, entry_id: int, favorite: bool) -> None:
         with self._db:
             self._db.execute("UPDATE history SET favorite = ? WHERE id = ?", (int(favorite), entry_id))
@@ -187,18 +191,28 @@ class HistoryRecorder(QObject):
 
     def __init__(self, store, history: HistoryStore, controller, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self.store, self.history = store, history
+        self.store, self.history, self.controller = store, history, controller
         self._qid = 0
         self._entry_id: int | None = None
         self._text = ""
+        self._target = ""
         self._fresh = False           # the entry was created by the current query
         self._has_result = False
         controller.started.connect(self._on_started)
         controller.finished.connect(self._on_finished)
+        controller.redetected.connect(self._on_redetected)
 
     def _on_started(self, qid: int, req: QueryRequest, _shown: list, _deferred: list) -> None:
+        if (getattr(self.controller, "redispatched", False) and self._entry_id is not None
+                and (req.text, req.target) == (self._text, self._target)):
+            # Re-dispatched with the same target (the applicable services changed after
+            # re-detection): same history row, the query was not asked again.
+            self._qid = qid
+            self._set_source(req)
+            return
         previous = self._entry_id if self._fresh and not self._has_result and self._text == req.text else None
-        self._qid, self._entry_id, self._text, self._fresh, self._has_result = qid, None, req.text, False, False
+        self._qid, self._entry_id, self._text, self._target = qid, None, req.text, req.target
+        self._fresh, self._has_result = False, False
         s = self.store.settings
         if not s.history_enabled:
             return
@@ -215,6 +229,20 @@ class HistoryRecorder(QObject):
             self.history.prune(s.history_limit)
         except sqlite3.Error:
             log.exception("could not record the query")
+        self.changed.emit()
+
+    def _on_redetected(self, qid: int, req: QueryRequest) -> None:
+        if qid == self._qid:
+            self._set_source(req)
+
+    def _set_source(self, req: QueryRequest) -> None:
+        if self._entry_id is None:
+            return
+        try:
+            self.history.set_source(self._entry_id, req.from_lang)
+        except sqlite3.Error:
+            log.exception("could not record the detected language")
+            return
         self.changed.emit()
 
     def _on_finished(self, qid: int, sid: str, result: QueryResult) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -43,6 +44,7 @@ class HistoryWindow(QWidget):
     """Lists recorded queries: search, re-query (double click / Enter), star, delete, export."""
 
     requery = Signal(str)
+    changed = Signal()  # entries were starred, unstarred or deleted here
 
     def __init__(self, history: HistoryStore, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -175,23 +177,32 @@ class HistoryWindow(QWidget):
     def _on_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         if column == 0:  # the star column toggles directly
             entry: HistoryEntry = item.data(0, Qt.ItemDataRole.UserRole)
-            self.history.set_favorite(entry.id, not entry.favorite)
-            self.refresh()
+            self._mutate(lambda: self.history.set_favorite(entry.id, not entry.favorite))
 
     def toggle_favorite_selected(self) -> None:
         entries = self.selected_entries()
         if not entries:
             return
         favorite = not all(e.favorite for e in entries)   # mixed selection: star them all
-        for e in entries:
-            self.history.set_favorite(e.id, favorite)
-        self.refresh()
+
+        def apply() -> None:
+            for e in entries:
+                self.history.set_favorite(e.id, favorite)
+        self._mutate(apply)
 
     def delete_selected(self) -> None:
         entries = self.selected_entries()
         if entries:
-            self.history.delete([e.id for e in entries])
-            self.refresh()
+            self._mutate(lambda: self.history.delete([e.id for e in entries]))
+
+    def _mutate(self, change: Callable[[], object]) -> None:
+        """Run a database change, refresh, and tell the app (the query window's star may follow)."""
+        try:
+            change()
+        except sqlite3.Error:
+            log.exception("could not change the history")
+        self.refresh()
+        self.changed.emit()
 
     def export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, tr("导出查询历史"), "easydict-history.csv", "CSV (*.csv)")
@@ -199,7 +210,7 @@ class HistoryWindow(QWidget):
             return
         try:
             n = self.history.export_csv(path)
-        except OSError as e:
+        except (OSError, sqlite3.Error) as e:
             QMessageBox.warning(self, tr("导出失败"), str(e))
             return
         self.status.setText(tr("已导出 {n} 条到 {path}").format(n=n, path=path))
@@ -207,5 +218,4 @@ class HistoryWindow(QWidget):
     def clear(self) -> None:
         answer = QMessageBox.question(self, tr("清空查询历史"), tr("删除全部历史记录？收藏的条目会保留。"))
         if answer == QMessageBox.StandardButton.Yes:
-            self.history.clear(keep_favorites=True)
-            self.refresh()
+            self._mutate(lambda: self.history.clear(keep_favorites=True))

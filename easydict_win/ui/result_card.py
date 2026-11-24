@@ -41,11 +41,35 @@ class _Header(QFrame):
         super().mouseReleaseEvent(e)
 
 
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LIST_RE = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
-_CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
+# CommonMark code span: opening and closing backtick runs must have the exact same length.
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # "<" that could open an HTML tag/comment (but not an autolink such as <https://...>)
 _HTML_OPEN_RE = re.compile(r"<(?!https?://)(?=[A-Za-z/!?])")
+# Ensure an odd number of backslashes before "![", so "\![" does not become "\\![" (active image).
+_IMAGE_OPEN_RE = re.compile(r"(\\*)(!\[)")
+
+
+def _fence_open(line: str) -> tuple[str, int] | None:
+    """If ``line`` opens a CommonMark fenced code block, return ``(char, length)``."""
+    m = _FENCE_OPEN_RE.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2)
+    # Backtick fence info strings may not contain backticks (so ```inline``` is a code span).
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker)
+
+
+def _fence_close(line: str, char: str, length: int) -> bool:
+    """CommonMark closing fence: up to 3 spaces, >= opening fence chars, then only whitespace."""
+    stripped = line.lstrip(" ")
+    if len(line) - len(stripped) > 3:
+        return False
+    rest = stripped.rstrip(" \t")
+    return len(rest) >= length and set(rest) == {char}
 
 
 def _neutralize_markup(line: str) -> str:
@@ -56,7 +80,9 @@ def _neutralize_markup(line: str) -> str:
     Translations of code/HTML snippets must show these characters as they are.
     """
     def fix(text: str) -> str:
-        return _HTML_OPEN_RE.sub("&lt;", text).replace("![", "\\![")
+        text = _HTML_OPEN_RE.sub("&lt;", text)
+        return _IMAGE_OPEN_RE.sub(
+            lambda m: m.group(0) if len(m.group(1)) % 2 else m.group(1) + "\\" + m.group(2), text)
 
     out, pos = [], 0
     for m in _CODE_SPAN_RE.finditer(line):
@@ -83,10 +109,18 @@ def markdown_with_line_breaks(text: str) -> str:
     """
     lines = text.split("\n")
     out: list[str] = []
-    in_code = in_list = False
+    fence: tuple[str, int] | None = None
+    in_list = False
     for i, line in enumerate(lines):
-        if _FENCE_RE.match(line):
-            in_code = not in_code
+        if fence is not None:
+            if _fence_close(line, *fence):
+                fence = None
+            out.append(line)
+            continue
+        opened = _fence_open(line)
+        if opened is not None:
+            fence = opened
+            in_list = False
             out.append(line)
             continue
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
@@ -98,9 +132,9 @@ def markdown_with_line_breaks(text: str) -> str:
             in_list = False
         # an indented code block (outside lists) is literal already; entities would show as-is there
         indented_code = not in_list and (line.startswith("    ") or line.startswith("\t"))
-        if not in_code and not indented_code:
+        if not indented_code:
             line = _neutralize_markup(line)
-        if in_code or not line.strip() or not nxt.strip() or _FENCE_RE.match(nxt) or line.lstrip().startswith("|"):
+        if not line.strip() or not nxt.strip() or _fence_open(nxt) is not None or line.lstrip().startswith("|"):
             out.append(line)
         elif in_list:
             out.append(line)
@@ -310,11 +344,12 @@ class ResultCard(QFrame):
                 lbl = QLabel(f"{html.escape(ph.label)} {html.escape(ph.text)}")
                 lbl.setObjectName("Phonetic")
                 lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                btn = _tool("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
-                speak_text = ph.speak_text or result.word
-                btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
                 self.word_layout.addWidget(lbl)
-                self.word_layout.addWidget(btn)
+                speak_text = ph.speak_text or result.word
+                if speak_text:  # nothing to say: no (dead) speaker button
+                    btn = _tool("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
+                    btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
+                    self.word_layout.addWidget(btn)
             self.word_layout.addStretch(1)
             self.word_row.show()
         if result.is_empty():
@@ -325,7 +360,7 @@ class ResultCard(QFrame):
             self._set_rich(render_result_html(result, p))
         has_text = bool(result.translation.strip())
         self.speak_btn.setVisible(has_text)
-        self.copy_btn.setVisible(not result.is_empty())
+        self.copy_btn.setVisible(bool(result.copy_text()))
         self.link_btn.setVisible(bool(result.link))
         self.retry_btn.hide()
 

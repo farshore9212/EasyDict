@@ -62,7 +62,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     up = _asset("chevron-up", p.secondary)
     return f"""
     * {{ font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: {font_size}px; color: {p.text}; }}
-    #QueryWindow, #SettingsDialog, QDialog {{ background: {p.window}; }}
+    #QueryWindow, #SettingsDialog, #HistoryWindow, QDialog {{ background: {p.window}; }}
     #QueryRoot {{ background: {p.window}; border: 1px solid {p.border}; border-radius: 10px; }}
     #QueryRoot[nativeFrame="true"] {{ border: none; border-radius: 0; }}
     #TitleBar QLabel#Title {{ color: {p.secondary}; font-weight: 600; font-size: {font_size - 1}px; }}
@@ -100,6 +100,10 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QListWidget {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; outline: none; }}
     QListWidget::item {{ padding: 5px; border-radius: 4px; }}
     QListWidget::item:selected {{ background: {p.badge}; color: {p.text}; }}
+    QTreeWidget {{ background: {p.input}; alternate-background-color: {p.window}; border: 1px solid {p.border}; border-radius: 6px; outline: none; }}
+    QTreeWidget::item {{ padding: 3px; }}
+    QTreeWidget::item:selected {{ background: {p.badge}; color: {p.text}; }}
+    QHeaderView, QHeaderView::section {{ background: {p.card}; color: {p.secondary}; border: none; border-bottom: 1px solid {p.border}; padding: 4px 6px; }}
     QCheckBox {{ spacing: 8px; }}
     QMenu {{ background: {p.card}; border: 1px solid {p.border}; padding: 4px; }}
     QMenu::item {{ padding: 5px 24px; border-radius: 4px; }}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import threading
 
 from PySide6.QtCore import QLocale, QObject, Qt, Signal
@@ -103,7 +104,7 @@ class ServiceEditor(QWidget):
         self.widgets: dict[str, QWidget] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
-        self.title = QLabel(f"<b>{service_name(cls.id, settings)}</b>")
+        self.title = QLabel(f"<b>{html.escape(service_name(cls.id, settings))}</b>")
         lay.addWidget(self.title)
         if cls.description:
             desc = QLabel(tr(cls.description))
@@ -136,13 +137,14 @@ class ServiceEditor(QWidget):
         self.test_btn = QPushButton(tr("测试"))
         self.test_btn.clicked.connect(self.run_test)
         self.test_result = QLabel("")
+        self.test_result.setTextFormat(Qt.TextFormat.PlainText)
         self.test_result.setWordWrap(True)
         self.test_result.setObjectName("Secondary")
         row.addWidget(self.test_btn)
         row.addWidget(self.test_result, 1)
         lay.addLayout(row)
         lay.addStretch(1)
-        self._bridge = _TestBridge()
+        self._bridge = _TestBridge(self)
         self._bridge.done.connect(self._test_done)
 
     def _value(self, f: ConfigField):
@@ -215,23 +217,32 @@ class ServiceEditor(QWidget):
             self.test_result.setText(tr("✘ 代理设置无效：{e}").format(e=e))
             return
 
+        bridge = self._bridge
+
         def work():
             try:
                 res = service.run(req, QueryContext(http))
                 msg = res.copy_text()[:120] or tr("（成功，但结果为空）")
-                self._bridge.done.emit(f"✔ {msg}", True)
+                out = (f"✔ {msg}", True)
             except ServiceError as e:
-                self._bridge.done.emit(f"✘ {e}", False)
+                out = (f"✘ {e}", False)
             except Exception as e:  # pragma: no cover
-                self._bridge.done.emit(f"✘ {e!r}", False)
+                out = (f"✘ {e!r}", False)
             finally:
                 http.close()
+            try:
+                bridge.done.emit(*out)
+            except RuntimeError:  # dialog or custom service editor was closed/deleted while testing
+                pass
 
         threading.Thread(target=work, daemon=True).start()
 
     def _test_done(self, msg: str, ok: bool) -> None:
-        self.test_btn.setEnabled(True)
-        self.test_result.setText(msg)
+        try:
+            self.test_btn.setEnabled(True)
+            self.test_result.setText(msg)
+        except RuntimeError:  # widget already destroyed
+            pass
 
 
 class SettingsDialog(QDialog):
@@ -247,12 +258,12 @@ class SettingsDialog(QDialog):
         self.hotkey_errors = hotkey_errors or {}
 
         lay = QVBoxLayout(self)
-        tabs = QTabWidget()
-        tabs.addTab(self._general_tab(), tr("通用"))
-        tabs.addTab(self._hotkey_tab(), tr("快捷键"))
-        tabs.addTab(self._services_tab(), tr("服务"))
-        tabs.addTab(self._about_tab(), tr("关于"))
-        lay.addWidget(tabs)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._general_tab(), tr("通用"))
+        self.tabs.addTab(self._hotkey_tab(), tr("快捷键"))
+        self.tabs.addTab(self._services_tab(), tr("服务"))
+        self.tabs.addTab(self._about_tab(), tr("关于"))
+        lay.addWidget(self.tabs)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = QPushButton(tr("取消"))
@@ -474,9 +485,10 @@ class SettingsDialog(QDialog):
             fallback = tr(cls.name)
 
             def renamed(text: str, item=item, editor=editor, fallback=fallback) -> None:
-                item.setText(text.strip() or fallback)
-                item.setToolTip(item.text())
-                editor.title.setText(f"<b>{text.strip() or fallback}</b>")
+                label = text.strip() or fallback
+                item.setText(label)
+                item.setToolTip(label)
+                editor.title.setText(f"<b>{html.escape(label)}</b>")
 
             name_edit.textChanged.connect(renamed)
         scroll = QScrollArea()
@@ -542,7 +554,7 @@ class SettingsDialog(QDialog):
             tr("简洁优雅的查词翻译工具：输入翻译、划词翻译、截图 OCR 翻译，多服务同时查询。"), "",
             tr("Windows 版源码：{link}").format(link=f"<a href='{REPO_URL}'>{REPO_URL}</a>"),
             tr("灵感与设计来自 macOS 版 {link}（GPL-3.0）。").format(link=f"<a href='{UPSTREAM_URL}'>tisfeng/Easydict</a>"),
-            "", tr("配置文件位置：{path}").format(path=f"<code>{self._config_path()}</code>")]))
+            "", tr("配置文件位置：{path}").format(path=f"<code>{html.escape(self._config_path())}</code>")]))
         text.setWordWrap(True)
         text.setOpenExternalLinks(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -575,20 +587,22 @@ class SettingsDialog(QDialog):
         s.timeout = float(self.timeout.value())
 
         hk = Hotkeys()
-        seen: dict[str, str] = {}
+        seen: dict[tuple[int, int], str] = {}
         for key, edit in self.hotkey_edits.items():
             seq = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
             if seq:
                 try:
-                    parse_hotkey(seq)
+                    parsed = parse_hotkey(seq)
                 except HotkeyParseError as e:
                     self.hotkey_status.setText(tr("{label}：{seq} 无效（{e}）").format(label=tr(HOTKEY_LABELS[key]), seq=seq, e=e))
+                    self.tabs.setCurrentIndex(1)
                     return None
-                if seq in seen:
+                if parsed in seen:
                     self.hotkey_status.setText(tr("{seq} 同时用于“{first}”和“{second}”").format(
-                        seq=seq, first=tr(HOTKEY_LABELS[seen[seq]]), second=tr(HOTKEY_LABELS[key])))
+                        seq=seq, first=tr(HOTKEY_LABELS[seen[parsed]]), second=tr(HOTKEY_LABELS[key])))
+                    self.tabs.setCurrentIndex(1)
                     return None
-                seen[seq] = key
+                seen[parsed] = key
             setattr(hk, key, seq)
         s.hotkeys = hk
 

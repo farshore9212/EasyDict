@@ -605,3 +605,124 @@ def test_query_window_star_and_history_shortcut(qtbot, store):
     qtbot.keyClick(win.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)   # Ctrl+D: unstar
     assert not win.favorite and not history.find("hello", req.target).favorite
     ctrl.shutdown()
+
+
+def test_stylesheet_styles_history_window_and_tree():
+    from easydict_win.ui.theme import stylesheet
+    qss = stylesheet(DARK)
+    assert "#HistoryWindow" in qss
+    assert "QTreeWidget {" in qss and "alternate-background-color" in qss
+    assert "QHeaderView::section" in qss
+
+
+def test_tts_system_mode_never_uses_online_audio_url_and_sync_error_falls_back(settings, monkeypatch):
+    sp = Speaker(settings)
+    played, spoken = [], []
+    settings.tts_engine = "system"
+    monkeypatch.setattr(sp, "play_url", lambda url: played.append(url) or True)
+    monkeypatch.setattr(sp, "speak_system", lambda text, lang: spoken.append((text, lang)))
+    sp.speak("hello", "en", audio_url="https://dict.youdao.com/dictvoice?audio=hello")
+    assert played == [] and spoken == [("hello", "en")]
+
+    # Synchronous error inside play_url must still fall back to system voice
+    settings.tts_engine = "youdao"
+    spoken.clear()
+
+    def sync_fail(url):
+        sp._on_media_error()
+        return True
+
+    monkeypatch.setattr(sp, "play_url", sync_fail)
+    sp.speak("hello", "en")
+    assert spoken == [("hello", "en")]
+
+
+def test_hidden_window_skips_auto_copy_and_auto_play(store, qtbot, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from easydict_win.services import Definition, Phonetic
+    store.settings.auto_copy_first_result = True
+    store.settings.auto_play_word_audio = True
+    w, ctrl = make_window(store, qtbot)
+    spoken = []
+    monkeypatch.setattr(w.speaker, "speak", lambda *a: spoken.append(a))
+    QGuiApplication.clipboard().setText("keep-me")
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    w._on_started(1, req, ["youdao_dict"], [])
+    w.hide()
+    res = QueryResult("youdao_dict", word="hello",
+                      phonetics=[Phonetic("美", "/həˈloʊ/", "https://example.com/a.mp3", speak_text="hello")],
+                      definitions=[Definition("int.", "你好")])
+    w._on_finished(1, "youdao_dict", res)
+    assert QGuiApplication.clipboard().text() == "keep-me" and spoken == []
+
+    # When visible, even a definitions-only result (no translation) is auto-copied
+    w.show()
+    w._on_finished(1, "youdao_dict", res)
+    assert QGuiApplication.clipboard().text() == "int. 你好" and len(spoken) == 1
+    ctrl.shutdown()
+
+
+def test_phonetics_only_card_and_size_grip_drag_cap(store, qtbot):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QResizeEvent
+
+    from easydict_win.services import Phonetic
+    w, ctrl = make_window(store, qtbot)
+    w.show()
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    w._on_started(1, req, ["youdao_dict", "google"], [])
+    w._on_finished(1, "youdao_dict", QueryResult("youdao_dict", phonetics=[Phonetic("音标", "/həˈloʊ/")]))
+    assert not w.cards["youdao_dict"].copy_btn.isVisible()
+    w._on_finished(1, "google", QueryResult("google", translation="你好"))
+    assert w.first_result_text() == "你好"
+
+    # A size-grip drag updates _height_cap even while a LayoutRequest (_fit_pending) is queued
+    w._fit_pending = True
+    w._grip_held = True
+    w.resize(w.width(), 420)
+    w.resizeEvent(QResizeEvent(QSize(w.width(), 420), QSize(w.width(), 300)))
+    assert w._height_cap == 420
+    w._grip_held = False
+    ctrl.shutdown()
+
+
+def test_markdown_hardened_fences_code_spans_and_images(qapp):
+    # Inline triple-backtick code span at start of line must not open a fence
+    text = "```inline```\n<script>alert(1)</script> visible"
+    assert "<script>alert(1)</script> visible" in _md_text(text)
+    # 4-backtick outer fence is not closed by inner 3-backtick or ~~~ fences
+    nested = "````markdown\n```\n<tag>\n```\n~~~\n````\n<after>"
+    rendered = _md_text(nested)
+    assert "<tag>" in rendered and "<after>" in rendered
+    # Unclosed 2-backtick span must not pair with a single backtick and skip HTML escaping
+    assert "<input>" in _md_text("``<input>` tail")
+    # Already-escaped image syntax stays escaped (no local image load / object replacement char)
+    assert "￼" not in _md_text(r"\![x](file:///etc/passwd) and \\![y](file:///etc/hosts)")
+
+
+def test_settings_hotkey_tab_switch_dedup_html_escape_and_deleted_editor(qtbot, store):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeySequence
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    dlg.tabs.setCurrentIndex(0)
+    # Equivalent hotkeys (Ctrl+Shift+1 vs Ctrl+Shift+!) fail validation and jump to Hotkeys tab
+    dlg.hotkey_edits["input_translate"].setKeySequence(QKeySequence("Ctrl+Shift+1"))
+    dlg.hotkey_edits["select_translate"].setKeySequence(QKeySequence("Ctrl+Shift+!"))
+    assert dlg.collect() is None
+    assert dlg.tabs.currentIndex() == 1
+    assert dlg.hotkey_status.text()
+
+    # Custom service names are HTML-escaped; test_result is PlainText; _test_done survives deletion
+    sid = dlg.add_custom_service("<b>Groq</b>", "https://api.groq.com/openai/v1")
+    editor = dlg.editors[sid]
+    assert "&lt;b&gt;Groq&lt;/b&gt;" in editor.title.text()
+    assert editor.test_result.textFormat() == Qt.TextFormat.PlainText
+    editor.widgets["name"].setText("A < B")
+    assert "A &lt; B" in editor.title.text()
+    editor.deleteLater()
+    qtbot.wait(10)
+    editor._test_done("ok", True)  # must not raise RuntimeError

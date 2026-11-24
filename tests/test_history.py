@@ -228,3 +228,43 @@ def test_a_broken_database_does_not_break_the_query_window(qtbot, store):
     win.toggle_favorite()
     assert not win.favorite
     ctrl.shutdown()
+
+
+def test_recorder_updates_source_on_redetection_and_same_target_redispatch(store):
+    ctrl, history, rec = _recorder(store)
+    req = QueryRequest("no problem at all", "auto", "zh-Hans", "es")
+    ctrl.started.emit(1, req, ["google"], [])
+    assert history.find("no problem at all", "zh-Hans").source == "es"
+    ctrl.redetected.emit(1, QueryRequest("no problem at all", "auto", "zh-Hans", "en"))
+    entry = history.find("no problem at all", "zh-Hans")
+    assert entry.source == "en" and entry.count == 1
+    # Same-target re-dispatch reuses the current row without double-counting
+    ctrl.redispatched = True
+    ctrl.started.emit(2, QueryRequest("no problem at all", "auto", "zh-Hans", "fr"), ["google"], [])
+    entry = history.find("no problem at all", "zh-Hans")
+    assert entry.source == "fr" and entry.count == 1
+    ctrl.shutdown()
+
+
+def test_history_window_emits_changed_and_survives_sqlite_errors(qtbot, monkeypatch, tmp_path):
+    h = HistoryStore(None)
+    h.add("hello", "en", "zh-Hans")
+    win = HistoryWindow(h)
+    qtbot.addWidget(win)
+    emitted = []
+    win.changed.connect(lambda: emitted.append(1))
+    win._on_item_clicked(win.tree.topLevelItem(0), 0)
+    assert len(emitted) == 1
+    win.tree.topLevelItem(0).setSelected(True)
+    win.toggle_favorite_selected()
+    assert len(emitted) == 2
+    # Closed database: mutations and export must not raise unhandled sqlite3.Error
+    h.close()
+    win.tree.topLevelItem(0).setSelected(True)
+    win.delete_selected()
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    warnings = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "out.csv"), "CSV"))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    win.export()
+    assert len(warnings) == 1

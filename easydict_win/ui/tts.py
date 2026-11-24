@@ -77,14 +77,20 @@ class Speaker(QObject):
         if not text:
             return
         self.stop()
-        if audio_url and self.play_url(audio_url):
-            self._fallback = (text, lang)
+        online = self.settings.tts_engine == "youdao"  # "system": never request online audio
+        if online and not audio_url and lang == "en" and len(text) <= 300:
+            audio_url = voice_url(text, 2)
+        if online and audio_url and self._play_with_fallback(audio_url, text, lang):
             return
-        if self.settings.tts_engine == "youdao" and lang == "en" and len(text) <= 300:
-            if self.play_url(voice_url(text, 2)):
-                self._fallback = (text, lang)
-                return
         self.speak_system(text, lang)
+
+    def _play_with_fallback(self, url: str, text: str, lang: str) -> bool:
+        # armed before playing: an unreachable source may be reported from inside setSource()
+        self._fallback = (text, lang)
+        if self.play_url(url):
+            return True
+        self._fallback = None
+        return False
 
     def speak_system(self, text: str, lang: str) -> None:
         tts = self._engine()

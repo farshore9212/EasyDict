@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     QTranslator,
     Signal,
 )
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage, QPainter
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -74,13 +74,22 @@ OCR_MAX_DIMENSION = 8000    # Windows OCR rejects images larger than 10000 px on
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
 
 
-def image_to_png(img: QImage) -> bytes:
+def image_to_png(img: QImage, max_dim: int = OCR_MAX_DIMENSION) -> bytes:
+    if img.hasAlphaChannel():
+        # OCR engines drop the alpha channel: dark text on a transparent background would turn
+        # into dark text on black. Flatten onto white (pixel rect: ignores the device pixel ratio).
+        flat = QImage(img.width(), img.height(), QImage.Format.Format_RGB32)
+        flat.fill(Qt.GlobalColor.white)
+        painter = QPainter(flat)
+        painter.drawImage(flat.rect(), img)
+        painter.end()
+        img = flat
     # OCR engines struggle with tiny text: upscale small captures.
     if img.height() < 80 or img.width() < 120:
         img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
                          Qt.TransformationMode.SmoothTransformation)
-    if max(img.width(), img.height()) > OCR_MAX_DIMENSION:   # a huge clipboard image, a very wide strip
-        img = img.scaled(OCR_MAX_DIMENSION, OCR_MAX_DIMENSION, Qt.AspectRatioMode.KeepAspectRatio,
+    if max(img.width(), img.height()) > max_dim:   # a huge clipboard image, a very wide strip
+        img = img.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio,
                          Qt.TransformationMode.SmoothTransformation)
     data = QByteArray()
     buf = QBuffer(data)
@@ -116,6 +125,11 @@ class EasydictApp(QObject):
         self.window.font_size_step.connect(self.step_font_size)
         self.popup = PopupButton(self.palette)
         self.popup.triggered.connect(lambda: self.select_translate(from_popup=True))
+        # a short delay lets the selection settle; cancellable, see _hide_popup
+        self._popup_timer = QTimer(self)
+        self._popup_timer.setSingleShot(True)
+        self._popup_timer.setInterval(60)
+        self._popup_timer.timeout.connect(self._show_popup)
 
         self.hotkeys = HotkeyManager(self)
         self.hotkeys.activated.connect(self.on_hotkey)
@@ -237,7 +251,7 @@ class EasydictApp(QObject):
             self.watcher.start()
         else:
             self.watcher.stop()
-            self.popup.hide()
+            self._hide_popup()
         self.popup.hover_mode = s.popup_query_on_hover
         if hasattr(self, "mouse_action"):
             self.mouse_action.blockSignals(True)
@@ -287,7 +301,7 @@ class EasydictApp(QObject):
                 self.apply_settings()
                 if old.get("ui_language") != self.store.settings.ui_language:
                     self.notify(tr("界面语言将在重新启动 Easydict 后生效。"))
-                if self._query_settings_changed(old, self.store.settings.to_dict()):
+                if self._query_settings_changed(old, self.store.settings.to_dict()) and self.window.isVisible():
                     self.window.requery()
         finally:
             self._settings_open = False
@@ -300,9 +314,10 @@ class EasydictApp(QObject):
             win = HistoryWindow(self.history)
             win.setWindowIcon(app_icon())
             win.requery.connect(self._show_for_history)
+            win.changed.connect(self.window.refresh_favorite)
             self.recorder.changed.connect(win.refresh_if_visible)
             self.history_window = win
-        self.popup.hide()
+        self._hide_popup()
         win = self.history_window
         win.show()
         win.raise_()
@@ -331,7 +346,7 @@ class EasydictApp(QObject):
         }.get(action, lambda: None)()
 
     def input_translate(self) -> None:
-        self.popup.hide()
+        self._hide_popup()
         if self.store.settings.clear_input_on_show:
             self.window.clear()
         self.window.show_at(None)
@@ -352,6 +367,7 @@ class EasydictApp(QObject):
             self.window.focus_input()
 
     def _show_for_text(self, text: str, query: bool = True) -> None:
+        self._hide_popup()
         if self.store.settings.window_follows_cursor and not self.window.pinned:
             self.window.show_near_cursor()
         else:
@@ -380,14 +396,14 @@ class EasydictApp(QObject):
         if image.isNull():
             self.input_translate()
         else:
-            self.popup.hide()
+            self._hide_popup()
             self._ocr_image(image, silent=False)
 
     def select_translate(self, from_popup: bool = False) -> None:
         if self._capturing:
             return
         self._capturing = True
-        self.popup.hide()
+        self._hide_popup()
         restore = self.store.settings.restore_clipboard
 
         def done(text) -> None:
@@ -403,7 +419,7 @@ class EasydictApp(QObject):
     def snip_translate(self, silent: bool = False) -> None:
         if self._snip is not None:
             return
-        self.popup.hide()
+        self._hide_popup()
         was_visible = self.window.isVisible()
         self.window.suppress_auto_hide = True
         self.window.hide()
@@ -429,9 +445,10 @@ class EasydictApp(QObject):
         QTimer.singleShot(150 if was_visible else 10, session.start)
 
     def _ocr_image(self, img: QImage, silent: bool) -> None:
-        png = image_to_png(img)
         s = self.store.settings
         ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
+        max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION))
+        png = image_to_png(img, max_dim=max_dim)
         # The user's languages pick the recognizer (a CJK one wins: it also reads Latin) unless
         # one is chosen in the settings; falls back to the Windows profile language.
         engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
@@ -467,12 +484,25 @@ class EasydictApp(QObject):
         pos = QCursor.pos()
         if self.window.isVisible() and self.window.frameGeometry().contains(pos):
             return
-        QTimer.singleShot(60, self.popup.popup)
+        self._popup_timer.start()
+
+    def _popup_allowed(self) -> bool:
+        return (self.store.settings.mouse_select_translate and self._snip is None and not self._capturing
+                and not self._settings_open)
+
+    def _show_popup(self) -> None:
+        if self._popup_allowed():  # anything may have happened during the delay
+            self.popup.popup()
+
+    def _hide_popup(self) -> None:
+        self._popup_timer.stop()
+        self.popup.hide()
 
     def on_mouse_pressed(self, _x: int, _y: int) -> None:
+        self._popup_timer.stop()  # e.g. the second click of a double click
         pos = QCursor.pos()
         if self.popup.isVisible() and not self.popup.contains_global(pos):
-            self.popup.hide()
+            self._hide_popup()
         w = self.window
         # While the window is active, losing activation is what hides it (changeEvent): a click
         # that does not take the focus away -- an IME candidate list, the on-screen keyboard --
@@ -491,6 +521,7 @@ class EasydictApp(QObject):
         log.info("message from another instance: %s", message.split(":", 1)[0])
         if message.startswith("query:"):
             text = message[6:]
+            self._hide_popup()
             self.window.show_at(None)
             self.window.query(text)
         elif message == "ocr":
@@ -501,6 +532,8 @@ class EasydictApp(QObject):
             self.input_translate()
 
     def quit(self) -> None:
+        self._hide_popup()
+        self.window.save_size()  # hideEvent does this too, but a visible (pinned) window never gets one
         self.hotkeys.stop()
         self.watcher.stop()
         self.controller.shutdown()
@@ -558,6 +591,40 @@ def send_to_running_instance(message: str) -> bool:
     if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
         sock.waitForDisconnected(1000)
     return True
+
+
+def _accept_messages(server: QLocalServer, handle: Callable[[str], None]) -> None:
+    """Read each pending connection's message (one per connection, complete on disconnect)."""
+    while (sock := server.nextPendingConnection()) is not None:
+        _read_message(sock, handle)
+
+
+def _read_message(sock: QLocalSocket, handle: Callable[[str], None]) -> None:
+    chunks: list[bytes] = []
+    done = False
+
+    def read() -> None:
+        chunks.append(bytes(sock.readAll().data()))
+
+    def finished() -> None:
+        nonlocal done
+        if done:
+            return
+        done = True
+        read()
+        data = b"".join(chunks).decode("utf-8", "replace")
+        sock.deleteLater()
+        if data:
+            handle(data)
+
+    sock.readyRead.connect(read)
+    sock.disconnected.connect(finished)
+    # The client writes and disconnects right away: both may have happened already,
+    # and then no signal would ever arrive for this socket.
+    if sock.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+        finished()
+    elif sock.bytesAvailable():
+        read()
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -646,21 +713,7 @@ def main(argv: list[str] | None = None) -> int:
     install_qt_translation(qapp)
     app = EasydictApp(qapp, store, background=args.background or bool(args.text) or args.ocr)
 
-    def on_connection():
-        sock = server.nextPendingConnection()
-        if sock is None:
-            return
-        chunks: list[bytes] = []
-        sock.readyRead.connect(lambda: chunks.append(bytes(sock.readAll().data())))
-
-        def finished():
-            chunks.append(bytes(sock.readAll().data()))
-            data = b"".join(chunks).decode("utf-8", "replace")
-            if data:
-                app.handle_message(data)
-            sock.deleteLater()
-        sock.disconnected.connect(finished)
-    server.newConnection.connect(on_connection)
+    server.newConnection.connect(lambda: _accept_messages(server, app.handle_message))
 
     if args.text:
         QTimer.singleShot(0, lambda: app.handle_message(f"query:{args.text}"))

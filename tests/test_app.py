@@ -380,3 +380,119 @@ def test_system_ui_language_prefers_the_display_language(monkeypatch):
 
     monkeypatch.setattr(QLocale, "system", staticmethod(lambda: NoList()))
     assert i18n.resolve("system", app_module.system_ui_language()) == "en"
+
+
+def test_image_to_png_flattens_alpha_onto_white_and_respects_max_dim():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+    img = QImage(200, 100, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.fillRect(0, 0, 20, 20, QColor(0, 0, 0, 255))
+    p.end()
+    png = image_to_png(img, max_dim=150)
+    out = QImage.fromData(png)
+    assert out.width() == 150
+    # Transparent background became white (not black), while opaque black stayed dark
+    assert out.pixelColor(out.width() - 1, out.height() - 1) == QColor(255, 255, 255)
+    assert out.pixelColor(5, 5).red() < 32
+
+
+def test_popup_timer_cancelled_by_actions_and_mouse_press(app):
+    app.store.settings.mouse_select_translate = True
+    app.store.settings.popup_require_text_cursor = False
+    app.on_gesture(10, 10, True)
+    assert app._popup_timer.isActive()
+    app.on_mouse_pressed(10, 10)
+    assert not app._popup_timer.isActive()
+    app.on_gesture(10, 10, True)
+    assert app._popup_timer.isActive()
+    app.input_translate()
+    assert not app._popup_timer.isActive()
+
+
+def test_history_window_star_syncs_query_window(app):
+    from easydict_win.services import QueryRequest
+    req = QueryRequest("hello", "auto", "zh-Hans", "en")
+    app.controller.started.emit(1, req, ["google"], [])
+    assert not app.window.favorite
+    app.open_history()
+    win = app.history_window
+    assert win is not None
+    win._on_item_clicked(win.tree.topLevelItem(0), 0)
+    assert app.window.favorite
+    win._on_item_clicked(win.tree.topLevelItem(0), 0)
+    assert not app.window.favorite
+    win.close()
+
+
+def test_saving_settings_while_hidden_does_not_requery(app, monkeypatch):
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    app.window.set_text("hello")
+    app.window.hide()
+    queried = []
+    monkeypatch.setattr(app.window, "requery", lambda: queried.append(1))
+    monkeypatch.setattr(SettingsDialog, "exec", lambda self: True)
+
+    def changed_settings(self):
+        s = self.s
+        s.timeout = s.timeout + 1.0
+        return s
+
+    monkeypatch.setattr(SettingsDialog, "result_settings", changed_settings)
+    app.open_settings()
+    assert queried == []
+    app.window.show()
+    app.open_settings()
+    assert queried == [1]
+
+
+def test_quit_saves_visible_window_size(app, monkeypatch):
+    monkeypatch.setattr(app.qapp, "quit", lambda: None)
+    app.window.show()
+    app.store.settings.window_auto_height = False
+    app.window.resize(555, 666)
+    app.quit()
+    assert (app.store.settings.window_width, app.store.settings.window_height) == (555, 666)
+
+
+def test_read_message_handles_already_disconnected_socket():
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtNetwork import QLocalSocket
+
+    from easydict_win.app import _read_message
+
+    class FakeSignal:
+        def __init__(self):
+            self.slots = []
+
+        def connect(self, fn):
+            self.slots.append(fn)
+
+    class AlreadyClosedSocket:
+        def __init__(self):
+            self.readyRead = FakeSignal()
+            self.disconnected = FakeSignal()
+            self._buf = b"query:fast"
+            self.deleted = False
+
+        def state(self):
+            return QLocalSocket.LocalSocketState.UnconnectedState
+
+        def bytesAvailable(self):  # noqa: N802
+            return len(self._buf)
+
+        def readAll(self):  # noqa: N802
+            data, self._buf = self._buf, b""
+            return QByteArray(data)
+
+        def deleteLater(self):  # noqa: N802
+            self.deleted = True
+
+    sock = AlreadyClosedSocket()
+    received = []
+    _read_message(sock, received.append)
+    # Even if disconnected fires later too, the message is delivered exactly once
+    for fn in sock.disconnected.slots:
+        fn()
+    assert received == ["query:fast"] and sock.deleted

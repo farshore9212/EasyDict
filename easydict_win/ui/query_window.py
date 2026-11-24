@@ -167,6 +167,7 @@ class QueryWindow(QWidget):
         self._height_cap = s.window_height
         self._auto_resizing = False
         self._fit_pending = False
+        self._grip_held = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -260,7 +261,9 @@ class QueryWindow(QWidget):
         grip_row = QHBoxLayout()
         grip_row.setContentsMargins(0, 0, 0, 0)
         grip_row.addStretch(1)
-        grip_row.addWidget(QSizeGrip(self.root), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        self.size_grip = QSizeGrip(self.root)
+        self.size_grip.installEventFilter(self)
+        grip_row.addWidget(self.size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         lay.addLayout(grip_row)
 
         # Card updates, collapses and input growth all post LayoutRequest events.
@@ -399,6 +402,8 @@ class QueryWindow(QWidget):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.LayoutRequest:
             self.schedule_fit()
+        elif obj is self.size_grip and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            self._grip_held = event.type() == QEvent.Type.MouseButtonPress
         return super().eventFilter(obj, event)
 
     def schedule_fit(self) -> None:
@@ -448,18 +453,23 @@ class QueryWindow(QWidget):
     def resizeEvent(self, e) -> None:  # noqa: N802
         # Only a user drag that changes the *height* sets the cap: widening a window that
         # auto-height has shrunk must not turn the shrunk height into the new maximum.
-        if (self.isVisible() and not self._auto_resizing and not self._fit_pending
+        # A size-grip drag also posts a LayoutRequest (_fit_pending) before the resize,
+        # so while the grip is held the resize is the user's regardless.
+        if (self.isVisible() and not self._auto_resizing and (self._grip_held or not self._fit_pending)
                 and e.oldSize().isValid() and e.size().height() != e.oldSize().height()):
             self._height_cap = self.height()
         super().resizeEvent(e)
 
-    def hideEvent(self, e) -> None:  # noqa: N802
+    def save_size(self) -> None:
         s = self.store.settings
         height = self._height_cap if s.window_auto_height else self.height()
         if (self.width(), height) != (s.window_width, s.window_height):
             s.window_width, s.window_height = self.width(), height
             self._height_cap = height
             self.store.save()
+
+    def hideEvent(self, e) -> None:  # noqa: N802
+        self.save_size()
         self.speaker.stop()
         self.hidden.emit()
         super().hideEvent(e)
@@ -574,9 +584,12 @@ class QueryWindow(QWidget):
         req = self.controller.current_request
         self.cards[sid].set_result(result, req.target if req else "en")
         s = self.store.settings
-        if s.auto_copy_first_result and self._copied_for != qid and result.translation.strip():
+        if not self.isVisible():  # hidden mid-query (Esc): no clipboard change or sound behind the user's back
+            return
+        copy_text = result.copy_text()
+        if s.auto_copy_first_result and self._copied_for != qid and copy_text:
             self._copied_for = qid
-            QGuiApplication.clipboard().setText(result.copy_text())
+            QGuiApplication.clipboard().setText(copy_text)
         if s.auto_play_word_audio and self._played_for != qid and result.phonetics:
             audio = next((p for p in reversed(result.phonetics) if p.audio_url), None)
             if audio is not None:
@@ -622,7 +635,7 @@ class QueryWindow(QWidget):
         for i in range(self.results_layout.count()):
             item = self.results_layout.itemAt(i)
             card = item.widget() if item is not None else None
-            if isinstance(card, ResultCard) and card.result is not None and not card.result.is_empty():
+            if isinstance(card, ResultCard) and card.result is not None and card.result.copy_text():
                 return card.result.copy_text()
         return ""
 
@@ -646,6 +659,11 @@ class QueryWindow(QWidget):
         if self.recorder is None or req is None or self.input.toPlainText().strip() != req.text:
             return
         self._show_favorite(self.recorder.toggle_favorite(req))
+
+    def refresh_favorite(self) -> None:
+        """Re-read the star of the query on screen (it may have been changed in the history window)."""
+        req = self._last_request
+        self._show_favorite(self.recorder is not None and req is not None and self.recorder.is_favorite(req))
 
     def _show_favorite(self, favorite: bool) -> None:
         self.favorite = favorite
