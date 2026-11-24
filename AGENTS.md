@@ -231,3 +231,15 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
+- `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
+  view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
+  the OS theme.
+- Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
+  first (`app.image_to_png`), and Windows OCR rejects sides over `OcrEngine.max_image_dimension` (4096 on
+  older Win10 builds).
+- `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
+  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
+  `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
+- `installer.iss` `[UninstallRun]` passes `{app}` via `WorkingDir: "{app}"` and reads
+  `(Get-Location).ProviderPath` in PowerShell instead of interpolating `{app}` into `-Command` or using
+  `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).

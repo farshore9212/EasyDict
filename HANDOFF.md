@@ -7,26 +7,42 @@ long log. Durable rules and pitfalls belong in `AGENTS.md`.
 ## Current Status
 
 - **Version**: `0.2.0` (`easydict_win/__init__.py`; not yet tagged for GitHub Release)
-- **Active branch**: `claude/keen-mccarthy-czy855` (future work may use any branch name — CI now runs on all branches)
-- **Recent baseline**:
-  - `a06d340`: fixed review findings, locked dependencies in `constraints.txt`, switched to split `PySide6-Essentials` + `PySide6-Addons` wheels.
-  - Cross-AI handoff infrastructure added: `AGENTS.md` (single source of truth), thin pointers `CLAUDE.md` & `GEMINI.md`, `HANDOFF.md`, branch-agnostic CI trigger in `.github/workflows/ci.yml`, and AI tool local directories added to `.gitignore`.
+- **Active branch**: `claude/keen-mccarthy-czy855` (CI runs on all branches)
+- **Recent work**:
+  - Completed a full codebase audit and fixed 18 latent bugs (High 1–6, Medium 7–12, Low 13–18) with
+    regression tests across core, services, platform/Win32, UI, and packaging.
+  - Organized fixes into clean logical commits by module and updated durable gotchas in `AGENTS.md`.
 
 ## In Progress / Next Steps
 
-- No feature or bugfix is currently mid-flight; repository is ready for the next task.
+- No bugfix or feature is currently mid-flight; monitor the Windows CI run triggered by the latest push
+  (including Notepad/SendInput E2E, PyInstaller DLL closure check, packaged selftest, and Inno Setup
+  install/uninstall round-trip).
 - When ready to cut `v0.2.0`, push a `v0.2.0` tag only when explicitly requested by the user.
 
 ## Key Decisions & Rejected Approaches
 
-- **Single source of truth via thin pointers (no symlinks)**: `AGENTS.md` holds all instructions; `CLAUDE.md` and `GEMINI.md` only reference it. Avoided git symlinks because Windows checkouts without Developer Mode materialize them as plain text files.
-- **Branch-agnostic CI**: `.github/workflows/ci.yml` triggers `push` on `branches: ["**"]` instead of `["main", "claude/**"]`, keeping `concurrency` cancellation on non-tag refs so switching AI tools/branch conventions never skips Windows E2E verification.
+- **Same-target language re-detection**: Re-dispatch only when the set of accepted services changes (e.g.
+  `youdao_dict` becomes eligible after `es/nl -> en`); otherwise keep updating in place via `redetected`
+  so `HistoryRecorder` updates `source` without double-counting and existing services aren't re-queried.
+- **Windows OCR max dimension**: Respect `OcrEngine.max_image_dimension` at PNG preparation time in Qt
+  (`app.image_to_png`) rather than decoding/re-transforming in WinRT, and close WinRT `IClosable` handles
+  in `finally`.
+- **Installer PowerShell safety**: Pass `{app}` via Inno Setup `WorkingDir: "{app}"` and read
+  `(Get-Location).ProviderPath` in `[UninstallRun]` instead of interpolating `{app}` into `-Command`
+  (avoids PowerShell `-Command` argument-joining, apostrophe, `$`, and `-like` wildcard issues).
+- **QueryWindow height cap**: Keep `_fit_pending` protection for layout-driven resizes while tracking
+  `QSizeGrip` press state (`_grip_held`) so diagonal size-grip drags always update `_height_cap`.
 
 ## Verification Status
 
-- **Linux lint (`ruff`)**: `ruff check easydict_win tests scripts` passed.
-- **Linux `mypy` / `pytest` & Windows CI**: not yet run locally in this container (runtime deps not installed); push to trigger `.github/workflows/ci.yml` (`lint-test` + `windows` selftest/E2E/packaging).
+- **Linux lint (`ruff check easydict_win tests scripts`)**: passed (0 issues).
+- **Linux typecheck (`mypy easydict_win`)**: passed (0 errors across 40 source files).
+- **Linux unit tests (`QT_QPA_PLATFORM=offscreen python -m pytest -q`)**: passed (246 passed, 1 skipped).
+- **Windows CI (`.github/workflows/ci.yml`)**: triggered on push (check latest run on `claude/keen-mccarthy-czy855`).
 
 ## Open Questions / Risks
 
-- None currently.
+- Windows-only code paths (`win32.in_client_area`, `selection.py` `GetClipboardFormatNameW`/bounded
+  `wstring_at`, `ocr._windows_recognize` `close()`, `installer.iss` `WorkingDir` uninstall) rely on the
+  Windows CI job for runtime verification.
