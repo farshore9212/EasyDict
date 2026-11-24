@@ -14,7 +14,7 @@ Chinese UI text is left unmarked. The language is chosen once at startup
 from __future__ import annotations
 
 # Imported here, not lazily in tr(): services call tr() on worker threads, and a module's
-# first import must never happen there (see CLAUDE.md).
+# first import must never happen there (see AGENTS.md).
 from .locale_en import EN
 
 LANGUAGES = ("zh", "en")

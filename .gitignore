@@ -12,3 +12,11 @@ selftest*.json
 coverage.xml
 .mypy_cache/
 .ruff_cache/
+
+# AI coding tools (local state, caches, personal settings)
+.claude/
+.codex/
+.gemini/
+.cursor/
+.windsurf/
+.aider*
