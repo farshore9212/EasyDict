@@ -17,9 +17,34 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   2. Update `HANDOFF.md` concisely: current goal/progress, key decisions & rejected approaches,
      verification status, and next steps or open risks. Replace outdated status instead of letting
      the file grow unbounded.
-  3. Record durable lessons/gotchas in `AGENTS.md`, not only in `HANDOFF.md`.
+  3. Record durable lessons/gotchas, behaviour rules and the owner's decisions in `AGENTS.md`, not only
+     in `HANDOFF.md` (which is replaced over time).
   4. Never commit tool-specific local state directories (`.claude/`, `.codex/`, `.gemini/`,
      `.cursor/`, etc.; ignored via `.gitignore`).
+
+## Working Agreements (repository owner's standing instructions)
+
+- **Language**: talk to the owner in Simplified Chinese (technical terms may stay English). Code,
+  comments, commit messages and these agent files are English; UI source strings, `README.md` and
+  `CHANGELOG.md` are Chinese.
+- **Branches**: develop and push on `claude/keen-mccarthy-czy855`. `main` is only fast-forwarded to it
+  when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
+- **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
+  without the owner's explicit confirmation.
+- **Changelog**: a change in user-visible behaviour gets a line in `CHANGELOG.md` under the version that
+  is not released yet, in the same commit.
+- **Scope decided by the owner** (do not re-propose unless asked): MDict dictionary support -- not now;
+  code signing of the exe/installer -- not now.
+- **Approaches already rejected or shelved**:
+  - Bing's free web translation needs its anti-abuse token scraped: not used; Microsoft's official Azure
+    Translator API is supported instead.
+  - Switching Qt Multimedia to the Windows Media Foundation backend would drop FFmpeg and
+    Qt6Quick/Qt6Qml (~35 MB), but playback of the online pronunciation cannot be verified on CI (no
+    audio device): shelved, FFmpeg stays.
+  - The `PySide6` meta package pulls the WebEngine/PDF wheels: depend on `PySide6-Essentials` +
+    `PySide6-Addons` only.
+  - The installer wizard is English only (Inno Setup ships no official Simplified Chinese translation),
+    and changing the UI language takes effect after a restart (windows are not re-translated live).
 
 ## Project
 
@@ -89,6 +114,17 @@ installer artifacts and an installer round trip (release on `v*` tags).
 After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
 lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
 
+Reading CI results: with the GitHub CLI, `gh run list --branch <branch> --limit 5`, then
+`gh run view <run-id> --log-failed` (or `--log` for everything; `gh run watch <run-id>` waits for it).
+Tools with a GitHub MCP server use its Actions tools instead (list workflow runs / jobs, get job logs).
+A human can open the repository's **Actions** tab. A run takes about 7 minutes; do not report Windows
+behaviour as verified before the `windows` job of the pushed commit is green.
+
+Not covered by CI, i.e. still unverified unless someone checks by hand: Chinese OCR (the runner has no
+Chinese OCR language pack; a manual `workflow_dispatch` with `install_zh_ocr` installs it, 10+ min), real
+responses of services that need an API key, multi-monitor / mixed-DPI setups, the look of the Windows 11
+rounded frame, and audible playback (the runner has no audio device).
+
 ## Architecture
 
 - **`app.py` (`EasydictApp`)** wires everything: tray, `HotkeyManager`, `MouseSelectionWatcher`,
@@ -101,11 +137,14 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   `_Job` on `WorkerPool` (daemon Python threads). Results come back via `started/partial/finished/failed` signals
   tagged with a query id; the UI drops results whose id is not `current_id`. Cancellation is a
   `threading.Event` checked by streaming services. If a trusted service (Google, DeepL, …) detects a
-  different source language that changes the auto target, the query is re-dispatched once.
+  different source language, the query is re-dispatched once when that changes the auto target **or**
+  the set of services that accept the request (`_maybe_redetect`); otherwise the detected language is
+  corrected in place (`redetected` signal).
 - **Services (`services/`)**: subclass `BaseService` (`base.py`), set `id`, `name`, `kind`
   (`translate|dict|ai`), `config_fields` (rendered automatically by the settings dialog),
   `language_map` (internal code → service code; empty = pass-through), implement `query(req, ctx)`.
-  `run()` wraps it and maps httpx errors to `ServiceError` (user-facing Chinese message). Use
+  `run()` wraps it and maps httpx errors to `ServiceError` (user-facing message, built with `tr()` so
+  it follows the UI language). Use
   `ctx.http` (shared httpx client with the configured proxy) and `ctx.partial(text)` for streaming.
   Register new services in `services/__init__.py:SERVICE_CLASSES` **and** `config.py:DEFAULT_SERVICE_ORDER`.
   Look classes up with `services.service_class(id)` and names with `service_name(id, settings)`, not
@@ -135,49 +174,10 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
 
 ## Gotchas learned the hard way
 
-- Don't name Qt dynamic properties after built-in ones: `setProperty("iconSize", …)` on a button
-  collided with `QAbstractButton.iconSize` and crashed startup. Custom ones use the `ed` prefix.
-- `anthropic` ≥1 is built on **`httpx2`**: it cannot share the app's `httpx` client, and `respx` does not
-  see its traffic. `ClaudeService` builds its own `anthropic.DefaultHttpxClient`; tests inject
-  `httpx2.MockTransport` via `ClaudeService.transport`.
-- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
-  which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
-- The `WH_MOUSE_LL` callback must stay fast and must not send cross-process messages; it always calls
-  `CallNextHookEx`. Gestures are judged against the window under the cursor (`root_window_at`), not the
-  foreground window, and presses outside the client area (title bar/borders) are ignored.
-- Selection capture = back up clipboard → simulate Ctrl+C → wait for the clipboard sequence number →
-  read → restore. If the backup fails or is too large, `backup_clipboard()` returns `None` and the
-  clipboard must not be restored (restoring would wipe user data).
-- Default hotkeys are `Ctrl+Alt+…`, not macOS-style `Alt+letter` (which steals Alt+D/Alt+F/WeChat Alt+A).
-- Offline language detection ignores stop words for texts shorter than 3 words, so single English words
-  aren't classified as other languages (that would disable the English-only Youdao dictionary).
-- Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
-  stream (see `setup_logging`, `selftest`, `e2e_windows.py`).
-- PySide6 stubs are wrong in places: `QImage.save(device, "PNG")` needs a `str` format at runtime although
-  the stub says `bytes` (kept with a commented `type: ignore`). Verify such "fixes" by running them.
-- AI results render as Markdown (`ResultCard(markdown=True)`); `markdown_with_line_breaks` adds hard
-  breaks so line-oriented answers survive, but never inside lists: Qt turns a hard break in a list item
-  into a separately numbered block. Inline `<br>` is worse (Qt drops text after it).
-- `WA_TranslucentBackground` can't be toggled after the native window exists, so `QueryWindow` decides
-  painted vs. native (Win11 DWM) frame in `__init__` via `win32.supports_native_corners()`.
-- Auto window height is driven by `LayoutRequest` events (event filter on the result list and root);
-  only user drags (not `_resize_programmatically`) change `_height_cap`, which is what gets saved.
-- `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
-  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
-- In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
-- `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
-  Code inside a function that runs at import time (`make_fields()` via `__init_subclass__`) needs `N_`,
-  not `tr`: the language is not chosen yet.
-- Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
-  (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
-  the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
-- Qt's offscreen platform has no real fonts on Windows (text is far wider than on screen), and the default
-  font differs between Linux machines: assertions about text width or layout overflow run two font sizes up
-  on Linux and on the real desktop in e2e (`settings_pages_fit_in_both_languages`), not in Windows unit tests.
-- English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
-  hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
-- `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
-  parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
+Grouped by area; add new ones to the matching group.
+
+### Threads and the query pipeline
+
 - **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
@@ -190,56 +190,124 @@ lines and selftest prints a JSON report. Add an e2e scenario for new interactive
   against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
 - Query jobs run on `query.WorkerPool` (plain Python threads), not `QThreadPool`/`QRunnable`;
   emitting Qt signals from those threads is fine (queued to the GUI thread).
-- e2e input that starts a native modal loop (e.g. `QWindow.startSystemMove()` from the title bar) must be
-  sent from a helper thread (`drag_from_thread`): the loop runs inside `processEvents()` and waits for
-  the button release. Each e2e scenario has a 90 s faulthandler watchdog that dumps stacks on a hang.
-- Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
-  then run them): several "passing" checks here originally could not fail.
-- OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
-  recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
+- `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
+  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
+- `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped. A
+  trusted service's corrected source language re-dispatches the query only if the target or the set of
+  accepting services changes (e.g. `youdao_dict` becomes eligible once "es" is corrected to "en");
+  otherwise it is applied in place (`redetected`), so services are not queried twice and
+  `HistoryRecorder` updates the row's `source` without counting the query again.
+- Offline language detection ignores stop words for texts shorter than 3 words, so single English words
+  aren't classified as other languages (that would disable the English-only Youdao dictionary).
+
+### Qt and UI
+
+- Don't name Qt dynamic properties after built-in ones: `setProperty("iconSize", …)` on a button
+  collided with `QAbstractButton.iconSize` and crashed startup. Custom ones use the `ed` prefix.
+- PySide6 stubs are wrong in places: `QImage.save(device, "PNG")` needs a `str` format at runtime although
+  the stub says `bytes` (kept with a commented `type: ignore`). Verify such "fixes" by running them.
+- AI results render as Markdown (`ResultCard(markdown=True)`); `markdown_with_line_breaks` adds hard
+  breaks so line-oriented answers survive, but never inside lists: Qt turns a hard break in a list item
+  into a separately numbered block. Inline `<br>` is worse (Qt drops text after it).
 - Qt's Markdown importer interprets raw HTML: `<input>` / `List<String>` in model output vanished and
   swallowed the rest of the text. `result_card._neutralize_markup` escapes `<` (and `![`) outside code
   spans/fences before rendering; keep that in front of any new Markdown path.
-- HTTP libraries log every request URL at INFO, and GET-based services carry the user's text in the URL:
-  `app.quiet_network_loggers()` keeps `httpx/httpx2/httpcore*/anthropic` at WARNING unless `--verbose`.
-  Never put secrets in URLs (Google's official API key goes in the `X-goog-api-key` header).
-- `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped; a
-  trusted service's detected language that does not change the target is applied in place
-  (`redetected` signal) instead of re-querying.
-- `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
-  `winreg.CreateKeyEx`, not `OpenKey`.
-- The packaged app must not contain dev tools: PyInstaller follows optional imports from the build
-  environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
+- `WA_TranslucentBackground` can't be toggled after the native window exists, so `QueryWindow` decides
+  painted vs. native (Win11 DWM) frame in `__init__` via `win32.supports_native_corners()`.
+- Auto window height is driven by `LayoutRequest` events (event filter on the result list and root);
+  only user drags (not `_resize_programmatically`) change `_height_cap`, which is what gets saved. The
+  size grip's press state (`_grip_held`) is tracked so a drag still counts while a layout-driven fit
+  (`_fit_pending`) is queued.
+- In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
 - An *active* query window is hidden only by losing activation; the mouse-hook "outside click" path is for
   a window shown without activation. Otherwise clicking an IME candidate list hides the window mid-typing.
-- Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
-  normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
-- OCR paragraph merging is `ocr.merge_lines` (pure, unit tested with synthetic boxes; the real recognizer
-  geometry is checked by the e2e scenario `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so gaps and
-  heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
+- `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
+  view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
+  the OS theme.
+- English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
+  hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
+
+### UI language (i18n)
+
+- `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
+  Code inside a function that runs at import time (`make_fields()` via `__init_subclass__`) needs `N_`,
+  not `tr`: the language is not chosen yet.
+- `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
+  parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
+
+### Win32 integration
+
+- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
+  which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
+- The `WH_MOUSE_LL` callback must stay fast and must not send cross-process messages; it always calls
+  `CallNextHookEx`. Gestures are judged against the window under the cursor (`root_window_at`), not the
+  foreground window, and presses outside the client area (title bar/borders) are ignored.
 - Windows silently removes a slow `WH_MOUSE_LL` hook. `mouse_hook.HookWatchdog` (cursor moved but the hook
   counted no events) reinstalls it, rate limited because the cursor also moves without hook events
   (elevated windows, `SetCursorPos`).
+- Selection capture = back up clipboard → simulate Ctrl+C → wait for the clipboard sequence number →
+  read → restore. If the backup fails or is too large, `backup_clipboard()` returns `None` and the
+  clipboard must not be restored (restoring would wipe user data).
+- `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
+  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
+  `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
+- Default hotkeys are `Ctrl+Alt+…`, not macOS-style `Alt+letter` (which steals Alt+D/Alt+F/WeChat Alt+A).
+- `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
+  `winreg.CreateKeyEx`, not `OpenKey`.
+- Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
+  stream (see `setup_logging`, `selftest`, `e2e_windows.py`).
+
+### OCR
+
+- OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
+  recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
+- OCR paragraph merging is `ocr.merge_lines` (pure, unit tested with synthetic boxes; the real recognizer
+  geometry is checked by the e2e scenario `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so gaps and
+  heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
+- Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
+  did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
+- Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
+  first (`app.image_to_png`), and Windows OCR rejects sides over `OcrEngine.max_image_dimension` (4096 on
+  older Win10 builds).
+- Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
+  normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
+
+### Services, settings and history
+
+- `anthropic` ≥1 is built on **`httpx2`**: it cannot share the app's `httpx` client, and `respx` does not
+  see its traffic. `ClaudeService` builds its own `anthropic.DefaultHttpxClient`; tests inject
+  `httpx2.MockTransport` via `ClaudeService.transport`.
+- HTTP libraries log every request URL at INFO, and GET-based services carry the user's text in the URL:
+  `app.quiet_network_loggers()` keeps `httpx/httpx2/httpcore*/anthropic` at WARNING unless `--verbose`.
+  Never put secrets in URLs (Google's official API key goes in the `X-goog-api-key` header).
 - `ServiceEditor.apply()` stores only options that differ from the field default, and
   `services.normalize_options()` drops stored values equal to a current or retired default on load
   (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add the old
   name there -- otherwise everyone who ever pressed Save keeps the dead model.
-- History rows are deleted automatically only through `HistoryStore.discard_unused()` (never a starred
-  or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
-- Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
-  did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
-- `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
-  view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
-  the OS theme.
-- Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
-  first (`app.image_to_png`), and Windows OCR rejects sides over `OcrEngine.max_image_dimension` (4096 on
-  older Win10 builds).
-- `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
-  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
-  `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
+- History rows are deleted automatically only through `HistoryStore.discard_unused()` (never a starred
+  or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+
+### Packaging and release
+
+- The packaged app must not contain dev tools: PyInstaller follows optional imports from the build
+  environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
+- Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
+  (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
+  the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
 - `installer.iss` `[UninstallRun]` passes `{app}` via `WorkingDir: "{app}"` and reads
   `(Get-Location).ProviderPath` in PowerShell instead of interpolating `{app}` into `-Command` or using
   `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).
+
+### Testing and CI
+
+- Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
+  then run them): several "passing" checks here originally could not fail.
+- Qt's offscreen platform has no real fonts on Windows (text is far wider than on screen), and the default
+  font differs between Linux machines: assertions about text width or layout overflow run two font sizes up
+  on Linux and on the real desktop in e2e (`settings_pages_fit_in_both_languages`), not in Windows unit tests.
+- e2e input that starts a native modal loop (e.g. `QWindow.startSystemMove()` from the title bar) must be
+  sent from a helper thread (`drag_from_thread`): the loop runs inside `processEvents()` and waits for
+  the button release. Each e2e scenario has a 90 s faulthandler watchdog that dumps stacks on a hang.

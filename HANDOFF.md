@@ -2,49 +2,53 @@
 
 Short-lived working state for seamless handoff between AI coding tools (ChatGPT/Codex, Claude Code,
 Antigravity/Gemini, etc.). Keep this file concise: **replace** obsolete status instead of appending a
-long log. Durable rules and pitfalls belong in `AGENTS.md`.
+long log. Durable rules, pitfalls and the owner's standing decisions belong in `AGENTS.md`.
 
 ## Current Status
 
-- **Version**: `0.2.0` (`easydict_win/__init__.py`; not yet tagged for GitHub Release)
-- **Active branch**: `claude/keen-mccarthy-czy855` (CI runs on all branches). Development continues here;
-  `main` exists and is fast-forwarded to this branch only when the user asks to sync it
-  (last synced at `0cc1811`). GitHub's default branch is still the `claude/...` branch.
+- **Version**: `0.2.0` (`easydict_win/__init__.py`), feature-complete and **not yet tagged**; `0.1.0` was
+  never released either, so `v0.2.0` will be the first GitHub release.
+- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` was created and last synced at
+  `0cc1811`; everything after that commit is on the `claude/...` branch only. GitHub's default branch
+  is still the `claude/...` branch (only the owner can change it, in the repository settings).
 - **Recent work**:
-  - Completed a full codebase audit and fixed 18 latent bugs (High 1–6, Medium 7–12, Low 13–18) with
-    regression tests across core, services, platform/Win32, UI, and packaging.
-  - Organized fixes into clean logical commits by module and updated durable gotchas in `AGENTS.md`.
+  - 0.2.0 features: query history and favourites, English UI, several custom OpenAI-compatible
+    services, OCR paragraph merging / OCR language choice / clipboard images, DPAPI-encrypted API keys,
+    mouse-hook watchdog, current default LLM models, bundle trimming and release engineering.
+  - A full codebase audit fixed 18 latent bugs with regression tests (commits `6be54dc`, `340fbab`,
+    `bff0b19`).
+  - Agent files reworked: `AGENTS.md` gained the owner's working agreements, how to read CI, grouped
+    gotchas; `CHANGELOG.md` now lists the audit's user-visible fixes.
 
 ## In Progress / Next Steps
 
-- No bugfix or feature is currently mid-flight; monitor the Windows CI run triggered by the latest push
-  (including Notepad/SendInput E2E, PyInstaller DLL closure check, packaged selftest, and Inno Setup
-  install/uninstall round-trip).
-- When ready to cut `v0.2.0`, push a `v0.2.0` tag only when explicitly requested by the user.
+- Nothing is mid-flight.
+- Waiting on the owner: (1) whether to cut the release -- then sync `main` and push the `v0.2.0` tag;
+  (2) optionally switch GitHub's default branch to `main`.
+- Candidate follow-ups, none requested yet: run CI once with the Chinese OCR language pack
+  (`workflow_dispatch`, `install_zh_ocr`); add screenshots to `README.md`.
 
-## Key Decisions & Rejected Approaches
+## Key Decisions (recent, not yet reflected elsewhere)
 
-- **Same-target language re-detection**: Re-dispatch only when the set of accepted services changes (e.g.
-  `youdao_dict` becomes eligible after `es/nl -> en`); otherwise keep updating in place via `redetected`
-  so `HistoryRecorder` updates `source` without double-counting and existing services aren't re-queried.
-- **Windows OCR max dimension**: Respect `OcrEngine.max_image_dimension` at PNG preparation time in Qt
-  (`app.image_to_png`) rather than decoding/re-transforming in WinRT, and close WinRT `IClosable` handles
-  in `finally`.
-- **Installer PowerShell safety**: Pass `{app}` via Inno Setup `WorkingDir: "{app}"` and read
-  `(Get-Location).ProviderPath` in `[UninstallRun]` instead of interpolating `{app}` into `-Command`
-  (avoids PowerShell `-Command` argument-joining, apostrophe, `$`, and `-like` wildcard issues).
-- **QueryWindow height cap**: Keep `_fit_pending` protection for layout-driven resizes while tracking
-  `QSizeGrip` press state (`_grip_held`) so diagonal size-grip drags always update `_height_cap`.
+- None pending: the decisions of the last sessions (re-detection re-dispatch rule, OCR size limit,
+  installer uninstall script, size-grip height cap, branch workflow, scope) are recorded in `AGENTS.md`.
 
 ## Verification Status
 
-- **Linux lint (`ruff check easydict_win tests scripts`)**: passed (0 issues).
-- **Linux typecheck (`mypy easydict_win`)**: passed (0 errors across 40 source files).
-- **Linux unit tests (`QT_QPA_PLATFORM=offscreen python -m pytest -q`)**: passed (246 passed, 1 skipped).
-- **Windows CI (`.github/workflows/ci.yml`)**: triggered on push (check latest run on `claude/keen-mccarthy-czy855`).
+- **Code at `0cc1811`** (all later commits change documentation only):
+  - Linux: `ruff` clean, `mypy` 0 errors (40 files), `pytest` 246 passed / 1 skipped.
+  - Windows CI: run 29 (`claude/...` branch) and run 30 (`main`) both green -- Windows unit tests,
+    source selftest, 39 e2e scenarios, PyInstaller build, bundle dependency check, packaged-exe
+    selftest, installer install/run/uninstall round trip.
+- Documentation-only commits are pushed with `[skip ci]`.
 
 ## Open Questions / Risks
 
-- Windows-only code paths (`win32.in_client_area`, `selection.py` `GetClipboardFormatNameW`/bounded
-  `wstring_at`, `ocr._windows_recognize` `close()`, `installer.iss` `WorkingDir` uninstall) rely on the
-  Windows CI job for runtime verification.
+- Never verified on real hardware or outside CI (see "Not covered by CI" in `AGENTS.md`): Chinese OCR,
+  real responses of the translation services (only the free Youdao dictionary was exercised live),
+  multi-monitor / mixed DPI, the Windows 11 frame's look, audible playback.
+- The Windows-only code changed by the audit (`win32.in_client_area`, clipboard format filtering and the
+  bounded `wstring_at` in `selection.py`, WinRT handle `close()` in `ocr._windows_recognize`, the
+  installer's `[UninstallRun]`) passed CI, but CI exercises it only through the existing e2e scenarios
+  and the installer round trip (default install path): paths with apostrophes/brackets and unusual
+  clipboard formats are covered by unit tests on Linux, not on Windows.
