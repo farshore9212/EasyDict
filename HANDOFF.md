@@ -7,7 +7,9 @@ long log. Durable rules and pitfalls belong in `AGENTS.md`.
 ## Current Status
 
 - **Version**: `0.2.0` (`easydict_win/__init__.py`; not yet tagged for GitHub Release)
-- **Active branch**: `claude/keen-mccarthy-czy855` (CI runs on all branches)
+- **Active branch**: `claude/keen-mccarthy-czy855` (CI runs on all branches). Development continues here;
+  `main` exists and is fast-forwarded to this branch only when the user asks to sync it
+  (last synced at `0cc1811`). GitHub's default branch is still the `claude/...` branch.
 - **Recent work**:
   - Completed a full codebase audit and fixed 18 latent bugs (High 1–6, Medium 7–12, Low 13–18) with
     regression tests across core, services, platform/Win32, UI, and packaging.
