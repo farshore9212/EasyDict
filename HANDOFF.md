@@ -8,9 +8,9 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 - **Version**: `0.2.0` (`easydict_win/__init__.py`), feature-complete and **not yet tagged**; `0.1.0` was
   never released either, so `v0.2.0` will be the first GitHub release.
-- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` was created and last synced at
-  `0cc1811`; everything after that commit is on the `claude/...` branch only. GitHub's default branch
-  is still the `claude/...` branch (only the owner can change it, in the repository settings).
+- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` is fast-forwarded to it when the owner
+  asks (last on 2026-11-24); `git log origin/main..HEAD` shows what it is missing. GitHub's default
+  branch is still the `claude/...` branch (only the owner can change it, in the repository settings).
 - **Recent work**:
   - 0.2.0 features: query history and favourites, English UI, several custom OpenAI-compatible
     services, OCR paragraph merging / OCR language choice / clipboard images, DPAPI-encrypted API keys,
