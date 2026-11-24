@@ -20,6 +20,12 @@ log = logging.getLogger(__name__)
 
 _MODIFIER_KEYS = (win32.VK_LSHIFT, win32.VK_RSHIFT, win32.VK_LCONTROL, win32.VK_RCONTROL,
                   win32.VK_LMENU, win32.VK_RMENU, win32.VK_LWIN, win32.VK_RWIN)
+_EXTENDED_KEYS = frozenset((win32.VK_RCONTROL, win32.VK_RMENU, win32.VK_LWIN, win32.VK_RWIN))
+# OLE / virtual-file formats: handles may carry dead process pointers, IStream/IStorage objects,
+# or trigger slow network/cloud downloads when queried via GetClipboardData.
+_UNSAFE_CLIPBOARD_FORMATS = frozenset({
+    "DataObject", "Ole Private Data", "FileContents", "FileGroupDescriptor", "FileGroupDescriptorW",
+})
 
 
 # ---------------------------------------------------------------- keyboard ----
@@ -27,7 +33,10 @@ def _key_input(vk: int, up: bool) -> win32.INPUT:
     inp = win32.INPUT()
     inp.type = win32.INPUT_KEYBOARD
     inp.ki.wVk = vk
-    inp.ki.dwFlags = win32.KEYEVENTF_KEYUP if up else 0
+    flags = win32.KEYEVENTF_KEYUP if up else 0
+    if vk in _EXTENDED_KEYS:
+        flags |= win32.KEYEVENTF_EXTENDEDKEY
+    inp.ki.dwFlags = flags
     return inp
 
 
@@ -47,6 +56,8 @@ def held_modifiers() -> list[int]:
 def wait_modifiers_released(timeout: float = 1.0) -> None:
     """Wait until the user lets go of the hotkey modifiers; release them
     synthetically if they are still held after ``timeout``."""
+    if not held_modifiers():
+        return
     deadline = time.monotonic() + timeout
     # A dummy key press stops a lone Alt/Win release from activating menus.
     send_keys([(win32.VK_DUMMY, False), (win32.VK_DUMMY, True)])
@@ -78,6 +89,24 @@ class _Clipboard:
 
 def sequence_number() -> int:
     return int(win32.user32.GetClipboardSequenceNumber()) if win32.IS_WINDOWS else 0
+
+
+def _skip_clipboard_format(fmt: int, name: str = "") -> bool:
+    """True for formats that are not plain HGLOBAL data or are unsafe to copy/restore."""
+    if fmt in win32.GDI_CLIPBOARD_FORMATS:
+        return True
+    # CF_PRIVATEFIRST..CF_PRIVATELAST (0x0200..0x02FF) and CF_GDIOBJFIRST..CF_GDIOBJLAST (0x0300..0x03FF)
+    if 0x0200 <= fmt <= 0x03FF:
+        return True
+    return name in _UNSAFE_CLIPBOARD_FORMATS
+
+
+def _clipboard_format_name(fmt: int) -> str:
+    if not win32.IS_WINDOWS or fmt < 0xC000:
+        return ""
+    buf = ctypes.create_unicode_buffer(128)
+    n = win32.user32.GetClipboardFormatNameW(fmt, buf, len(buf))
+    return buf.value if n else ""
 
 
 def _read_global(handle) -> bytes | None:
@@ -112,7 +141,7 @@ def backup_clipboard(max_bytes: int = 64 * 1024 * 1024) -> list[tuple[int, bytes
                 fmt = win32.user32.EnumClipboardFormats(fmt)
                 if not fmt:
                     break
-                if fmt in win32.GDI_CLIPBOARD_FORMATS:
+                if _skip_clipboard_format(fmt, _clipboard_format_name(fmt)):
                     continue
                 handle = win32.user32.GetClipboardData(fmt)
                 if not handle:
@@ -145,13 +174,25 @@ def _no_history_formats() -> list[int]:
     return _history_formats
 
 
+def _prepare_restore_items(
+    items: list[tuple[int, bytes]],
+    no_history_formats: list[int],
+    exclude_from_history: bool,
+) -> list[tuple[int, bytes]]:
+    """Strip any existing history-opt-in formats (e.g. CanIncludeInClipboardHistory=1 set by
+    Edge/Terminal) and replace them with 0 so restoring does not create a Win+V duplicate."""
+    if exclude_from_history and items and no_history_formats:
+        skip = set(no_history_formats)
+        zero = (0).to_bytes(4, "little")
+        return [(fmt, data) for fmt, data in items if fmt not in skip] + [(fmt, zero) for fmt in no_history_formats]
+    return list(items)
+
+
 def restore_clipboard(items: list[tuple[int, bytes]], exclude_from_history: bool = False) -> None:
     if not win32.IS_WINDOWS:
         return
     k32 = win32.kernel32
-    if exclude_from_history and items:
-        zero = (0).to_bytes(4, "little")
-        items = list(items) + [(fmt, zero) for fmt in _no_history_formats() if fmt not in dict(items)]
+    items = _prepare_restore_items(items, _no_history_formats(), exclude_from_history)
     try:
         with _Clipboard():
             win32.user32.EmptyClipboard()
@@ -181,11 +222,15 @@ def get_clipboard_text() -> str:
             handle = win32.user32.GetClipboardData(win32.CF_UNICODETEXT)
             if not handle:
                 return ""
+            size = win32.kernel32.GlobalSize(handle)
+            nchars = size // ctypes.sizeof(ctypes.c_wchar)
+            if nchars <= 0:
+                return ""
             ptr = win32.kernel32.GlobalLock(handle)
             if not ptr:
                 return ""
             try:
-                return ctypes.wstring_at(ptr)
+                return ctypes.wstring_at(ptr, nchars).split("\0", 1)[0]
             finally:
                 win32.kernel32.GlobalUnlock(handle)
     except OSError:

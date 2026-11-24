@@ -69,19 +69,27 @@ class SelectionGestureDetector:
         self.down_pos: tuple[int, int] | None = None
         self.down_rect: tuple | None = None
         self.down_ibeam = False
+        self.down_hwnd = 0
         self.last_up_time = 0.0
         self.last_up_pos = (0, 0)
+        self.last_up_hwnd = 0
         self.click_count = 0
 
-    def on_down(self, x: int, y: int, fg_rect: tuple, ibeam: bool) -> None:
+    def reset_clicks(self) -> None:
+        self.click_count = 0
+        self.last_up_hwnd = 0
+
+    def on_down(self, x: int, y: int, fg_rect: tuple, ibeam: bool, hwnd: int = 0) -> None:
         self.down_pos = (x, y)
         self.down_rect = fg_rect
         self.down_ibeam = ibeam
+        self.down_hwnd = hwnd
 
-    def on_up(self, x: int, y: int, fg_rect: tuple, now: float) -> str | None:
+    def on_up(self, x: int, y: int, fg_rect: tuple, now: float, hwnd: int = 0) -> str | None:
         """Return "drag", "multiclick" or None."""
         if self.down_pos is None:
             return None
+        target_hwnd = hwnd or self.down_hwnd
         dx, dy = x - self.down_pos[0], y - self.down_pos[1]
         dist = math.hypot(dx, dy)
         gesture = None
@@ -92,13 +100,14 @@ class SelectionGestureDetector:
             self.click_count = 0
         else:
             near = math.hypot(x - self.last_up_pos[0], y - self.last_up_pos[1]) <= CLICK_SLOP * 2
-            if now - self.last_up_time <= self.double_click_s and near:
+            same_window = (target_hwnd == self.last_up_hwnd) if (target_hwnd or self.last_up_hwnd) else True
+            if now - self.last_up_time <= self.double_click_s and near and same_window:
                 self.click_count += 1
             else:
                 self.click_count = 1
             if self.click_count >= 2:
                 gesture = "multiclick"
-        self.last_up_time, self.last_up_pos = now, (x, y)
+        self.last_up_time, self.last_up_pos, self.last_up_hwnd = now, (x, y), target_hwnd
         self.down_pos = None
         return gesture
 
@@ -194,11 +203,13 @@ class MouseSelectionWatcher(QObject):
                 # while dragging" off the window only moves after release, so the rect
                 # comparison alone cannot catch them.
                 state["client"] = win32.in_client_area(hwnd, x, y)
-                detector.on_down(x, y, rect, win32.cursor_is_ibeam())
+                detector.on_down(x, y, rect, win32.cursor_is_ibeam(), hwnd=hwnd)
             elif wparam == win32.WM_LBUTTONUP:
                 rect = win32.window_rect(state["hwnd"])  # same window: moved/resized => window drag
-                g = detector.on_up(x, y, rect, time.monotonic())
-                if g and state["pid"] != own_pid and state["client"]:
+                g = detector.on_up(x, y, rect, time.monotonic(), hwnd=state["hwnd"])
+                if state["pid"] == own_pid or not state["client"]:
+                    detector.reset_clicks()
+                elif g:
                     self.gesture.emit(x, y, detector.down_ibeam or win32.cursor_is_ibeam())
 
         events = self._events

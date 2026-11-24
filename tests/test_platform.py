@@ -247,3 +247,59 @@ def test_merge_lines_stays_fast_on_long_text_without_spaces():
     elapsed = time.perf_counter() - start
     assert merged == line * 120
     assert elapsed < 1.0, f"{elapsed:.2f}s"
+
+
+@pytest.mark.parametrize("seq,expected", [
+    ("Ctrl+Shift+?", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xBF)),
+    ("Ctrl+Shift+_", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xBD)),
+    ("Ctrl+Shift+>", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xBE)),
+    ("Ctrl+Shift+<", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xBC)),
+    ("Ctrl+Shift+:", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xBA)),
+    ('Ctrl+Shift+"', (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xDE)),
+    ("Ctrl+Shift+{", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xDB)),
+    ("Ctrl+Shift+}", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xDD)),
+    ("Ctrl+Shift+|", (win32.MOD_CONTROL | win32.MOD_SHIFT, 0xDC)),
+])
+def test_parse_hotkey_shifted_punctuation(seq, expected):
+    assert parse_hotkey(seq) == expected
+
+
+def test_selection_clipboard_filtering_and_restore_override():
+    from easydict_win.platform.selection import _prepare_restore_items, _skip_clipboard_format
+    assert _skip_clipboard_format(0x0083)                           # CF_DSPMETAFILEPICT
+    assert _skip_clipboard_format(0x0200) and _skip_clipboard_format(0x03FF)  # PRIVATE / GDIOBJ ranges
+    assert _skip_clipboard_format(0xC001, "DataObject")
+    assert _skip_clipboard_format(0xC002, "Ole Private Data")
+    assert _skip_clipboard_format(0xC003, "FileContents")
+    assert not _skip_clipboard_format(win32.CF_UNICODETEXT)
+    assert not _skip_clipboard_format(0xC010, "HTML Format")
+
+    # Existing CanIncludeInClipboardHistory=1 must be replaced with 0 when excluding from Win+V history
+    one, zero = (1).to_bytes(4, "little"), (0).to_bytes(4, "little")
+    items = [(win32.CF_UNICODETEXT, b"a\x00\x00\x00"), (0xC100, one)]
+    prepared = dict(_prepare_restore_items(items, [0xC100, 0xC101], exclude_from_history=True))
+    assert prepared[0xC100] == zero and prepared[0xC101] == zero
+
+
+def test_selection_extended_key_flag_and_skip_dummy_when_idle(monkeypatch):
+    from easydict_win.platform import selection
+    assert selection._key_input(win32.VK_RCONTROL, True).ki.dwFlags == (win32.KEYEVENTF_KEYUP | win32.KEYEVENTF_EXTENDEDKEY)
+    assert selection._key_input(win32.VK_LCONTROL, True).ki.dwFlags == win32.KEYEVENTF_KEYUP
+    sent = []
+    monkeypatch.setattr(selection, "held_modifiers", lambda: [])
+    monkeypatch.setattr(selection, "send_keys", lambda evs: sent.append(evs) or len(evs))
+    selection.wait_modifiers_released()
+    assert sent == []
+
+
+def test_gesture_different_windows_do_not_multiclick():
+    d = SelectionGestureDetector(500)
+    d.on_down(50, 50, (0, 0, 400, 400), True, hwnd=101)
+    assert d.on_up(50, 50, (0, 0, 400, 400), 1.0, hwnd=101) is None
+    d.on_down(50, 50, (0, 0, 800, 600), True, hwnd=202)
+    assert d.on_up(50, 50, (0, 0, 800, 600), 1.1, hwnd=202) is None
+    d.on_down(50, 50, (0, 0, 800, 600), True, hwnd=202)
+    assert d.on_up(50, 50, (0, 0, 800, 600), 1.2, hwnd=202) == "multiclick"
+    d.reset_clicks()
+    d.on_down(50, 50, (0, 0, 800, 600), True, hwnd=202)
+    assert d.on_up(50, 50, (0, 0, 800, 600), 1.3, hwnd=202) is None

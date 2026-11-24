@@ -51,7 +51,7 @@ HC_ACTION = 0
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 # Clipboard formats whose handles are NOT HGLOBAL memory and must be skipped
-GDI_CLIPBOARD_FORMATS = {2, 3, 9, 14, 0x0080, 0x0081, 0x0082, 0x008E}  # BITMAP, METAFILEPICT, PALETTE, ENHMETAFILE, OWNERDISPLAY, DSP*
+GDI_CLIPBOARD_FORMATS = {2, 3, 9, 14, 0x0080, 0x0081, 0x0082, 0x0083, 0x008E}  # BITMAP, METAFILEPICT, PALETTE, ENHMETAFILE, OWNERDISPLAY, DSP*
 
 IDC_IBEAM = 32513
 CURSOR_SHOWING = 0x00000001
@@ -143,6 +143,7 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(user32.IsClipboardFormatAvailable, wt.BOOL, wt.UINT)
     _sig(user32.GetClipboardSequenceNumber, wt.DWORD)
     _sig(user32.RegisterClipboardFormatW, wt.UINT, wt.LPCWSTR)
+    _sig(user32.GetClipboardFormatNameW, ctypes.c_int, wt.UINT, wt.LPWSTR, ctypes.c_int)
     _sig(user32.SetForegroundWindow, wt.BOOL, wt.HWND)
     _sig(user32.GetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int)
     _sig(user32.SetWindowLongPtrW, ctypes.c_ssize_t, wt.HWND, ctypes.c_int, ctypes.c_ssize_t)
@@ -187,10 +188,14 @@ def in_client_area(hwnd, x: int, y: int) -> bool:
     if not IS_WINDOWS or not hwnd:
         return True
     rect = wt.RECT()
-    origin = wt.POINT(0, 0)
-    if not user32.GetClientRect(hwnd, ctypes.byref(rect)) or not user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
         return True
-    return origin.x <= x < origin.x + rect.right and origin.y <= y < origin.y + rect.bottom
+    tl = wt.POINT(rect.left, rect.top)
+    br = wt.POINT(rect.right, rect.bottom)
+    if not (user32.ClientToScreen(hwnd, ctypes.byref(tl))
+            and user32.ClientToScreen(hwnd, ctypes.byref(br))):
+        return True
+    return min(tl.x, br.x) <= x < max(tl.x, br.x) and min(tl.y, br.y) <= y < max(tl.y, br.y)
 
 
 def window_rect(hwnd) -> tuple[int, int, int, int]:

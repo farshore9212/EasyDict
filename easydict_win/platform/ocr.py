@@ -15,6 +15,7 @@ import asyncio
 import logging
 import re
 import sys
+import threading
 import unicodedata
 from dataclasses import dataclass
 from itertools import pairwise
@@ -192,8 +193,13 @@ def preload(engine: str = "auto") -> None:
             import winrt.windows.storage.streams  # noqa: F401
         except Exception:  # pragma: no cover
             log.debug("winrt preload failed", exc_info=True)
-    if engine in ("auto", "rapidocr") and rapidocr_available():
-        pass  # rapidocr_available() already imported the package
+    if (engine == "rapidocr" or (engine == "auto" and not windows_ocr_available())) and rapidocr_available():
+        try:
+            # Force top-level RapidOCR dependencies (cv2, onnxruntime, numpy, yaml) to import
+            # on the GUI thread rather than lazily on the OCR worker thread.
+            from rapidocr_onnxruntime import RapidOCR  # noqa: F401
+        except Exception:  # pragma: no cover
+            log.debug("rapidocr preload failed", exc_info=True)
 
 
 def windows_ocr_available() -> bool:
@@ -204,6 +210,19 @@ def windows_ocr_available() -> bool:
         return True
     except Exception:
         return False
+
+
+def max_image_dimension(default: int = 8000) -> int:
+    """Maximum pixel side length accepted by Windows OCR (e.g. 4096 on older Windows 10
+    builds, 10000 on newer builds), falling back to ``default`` when unavailable."""
+    if sys.platform != "win32":
+        return default
+    try:
+        from winrt.windows.media.ocr import OcrEngine
+        dim = int(OcrEngine.max_image_dimension)
+        return dim if dim > 0 else default
+    except Exception:
+        return default
 
 
 # Recognizers for these scripts also read Latin text; Latin recognizers cannot read them.
@@ -247,6 +266,14 @@ def _line_box(line) -> OcrLine:  # pragma: no cover - Windows only
     return OcrLine(line.text, x, y, max(r.x + r.width for r in rects) - x, max(r.y + r.height for r in rects) - y)
 
 
+def _close_winrt(obj) -> None:  # pragma: no cover - Windows only
+    if obj is not None:
+        try:
+            obj.close()
+        except Exception:
+            pass
+
+
 async def _windows_recognize(png: bytes, langs: list[str], merge: bool = True,
                              language: str | None = None) -> str:  # pragma: no cover - Windows only
     from winrt.windows.globalization import Language
@@ -254,26 +281,34 @@ async def _windows_recognize(png: bytes, langs: list[str], merge: bool = True,
     from winrt.windows.media.ocr import OcrEngine
     from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
 
-    stream = InMemoryRandomAccessStream()
-    writer = DataWriter(stream)
-    writer.write_bytes(png)
-    await writer.store_async()
-    writer.detach_stream()
-    stream.seek(0)
-    decoder = await BitmapDecoder.create_async(stream)
-    bitmap = await decoder.get_software_bitmap_async()
+    stream = None
+    writer = None
+    bitmap = None
+    try:
+        stream = InMemoryRandomAccessStream()
+        writer = DataWriter(stream)
+        writer.write_bytes(png)
+        await writer.store_async()
+        writer.detach_stream()
+        stream.seek(0)
+        decoder = await BitmapDecoder.create_async(stream)
+        bitmap = await decoder.get_software_bitmap_async()
 
-    engine = None
-    installed = [lang.language_tag for lang in OcrEngine.available_recognizer_languages]
-    tag = resolve_ocr_tag(language, langs, installed)
-    if tag:
-        engine = OcrEngine.try_create_from_language(Language(tag))
-    if engine is None:
-        engine = OcrEngine.try_create_from_user_profile_languages()
-    if engine is None:
-        raise OCRError(tr("Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包"))
-    result = await engine.recognize_async(bitmap)
-    lines = list(result.lines)
+        engine = None
+        installed = [lang.language_tag for lang in OcrEngine.available_recognizer_languages]
+        tag = resolve_ocr_tag(language, langs, installed)
+        if tag:
+            engine = OcrEngine.try_create_from_language(Language(tag))
+        if engine is None:
+            engine = OcrEngine.try_create_from_user_profile_languages()
+        if engine is None:
+            raise OCRError(tr("Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包"))
+        result = await engine.recognize_async(bitmap)
+        lines = list(result.lines)
+    finally:
+        _close_winrt(bitmap)
+        _close_winrt(writer)
+        _close_winrt(stream)
     if merge:
         try:
             return merge_lines([_line_box(line) for line in lines])
@@ -297,6 +332,7 @@ def windows_ocr_languages() -> list[str]:  # pragma: no cover - Windows only
 
 # ----------------------------------------------------------------- RapidOCR ---
 _rapid_engine = None
+_rapid_lock = threading.Lock()
 
 
 def rapidocr_installed() -> bool:
@@ -347,9 +383,11 @@ def rapid_ocr(png: bytes, merge: bool = True) -> str:
         from rapidocr_onnxruntime import RapidOCR
     except ImportError as e:
         raise OCRError(tr("未安装 RapidOCR：pip install rapidocr_onnxruntime")) from e
-    if _rapid_engine is None:
-        _rapid_engine = RapidOCR()
-    result, _ = _rapid_engine(png)
+    with _rapid_lock:
+        if _rapid_engine is None:
+            _rapid_engine = RapidOCR()
+        engine = _rapid_engine
+    result, _ = engine(png)
     if not result:
         return ""
     lines = rapid_lines(result)

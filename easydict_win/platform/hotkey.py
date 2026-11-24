@@ -28,8 +28,11 @@ _MODIFIERS = {
 }
 
 
-# Qt records Shift+digit as the shifted symbol (US layout), e.g. "Shift+!"
-_SHIFTED_DIGITS = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
+# Qt records Shift+digit/punctuation as the shifted symbol (US layout), e.g. "Shift+!" or "Shift+?"
+_SHIFTED_KEYS = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+    "_": "-", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",", ">": ".", "?": "/",
+}
 _NUMPAD_KEYS = {"*": 0x6A, "+": 0x6B, "-": 0x6D, ".": 0x6E, "/": 0x6F, "ENTER": 0x0D}
 
 
@@ -41,7 +44,7 @@ def parse_hotkey(text: str) -> tuple[int, int]:
     """Parse a Qt-style key sequence such as ``"Alt+Shift+S"`` into
     ``(modifiers, virtual_key)`` for ``RegisterHotKey``."""
     if not text or not text.strip():
-        raise HotkeyParseError("empty hotkey")
+        raise HotkeyParseError(tr("快捷键不能为空"))
     raw = text.strip()
     # "Ctrl++" style: a trailing plus is the key itself
     parts = [p for p in raw.split("+") if p != ""]
@@ -57,13 +60,14 @@ def parse_hotkey(text: str) -> tuple[int, int]:
             numpad = True
             continue
         if vk is not None:
-            raise HotkeyParseError(f"more than one key in {text!r}")
+            raise HotkeyParseError(tr("包含多个主键：{text}").format(text=text))
         if numpad and len(token) == 1 and "0" <= token <= "9":
             vk = 0x60 + int(token)
         elif numpad and token in _NUMPAD_KEYS:
             vk = _NUMPAD_KEYS[token]
-        elif token in _SHIFTED_DIGITS and mods & win32.MOD_SHIFT:
-            vk = ord(_SHIFTED_DIGITS[token])
+        elif token in _SHIFTED_KEYS and mods & win32.MOD_SHIFT:
+            base = _SHIFTED_KEYS[token]
+            vk = ord(base) if "0" <= base <= "9" else _NAMED_KEYS[base]
         elif len(token) == 1 and ("A" <= token <= "Z" or "0" <= token <= "9"):
             vk = ord(token)
         elif token.startswith("F") and token[1:].isdigit() and 1 <= int(token[1:]) <= 24:
@@ -75,12 +79,12 @@ def parse_hotkey(text: str) -> tuple[int, int]:
         elif token in _NAMED_KEYS:
             vk = _NAMED_KEYS[token]
         else:
-            raise HotkeyParseError(f"unknown key {part!r}")
+            raise HotkeyParseError(tr("未知按键：{key}").format(key=part))
     if vk is None:
-        raise HotkeyParseError(f"no key in {text!r}")
+        raise HotkeyParseError(tr("缺少主键：{text}").format(text=text))
     is_function_key = 0x70 <= vk <= 0x87
     if mods == 0 and not is_function_key:
-        raise HotkeyParseError("a global hotkey needs at least one modifier (or an F-key)")
+        raise HotkeyParseError(tr("全局快捷键需要至少一个修饰键（或使用 F1–F24）"))
     return mods, vk
 
 

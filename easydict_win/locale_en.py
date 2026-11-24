@@ -306,4 +306,9 @@ EN: dict[str, str] = {
     "配置文件位置：{path}": "Configuration file: {path}",
     "{seq} 同时用于“{first}”和“{second}”": "{seq} is used for both “{first}” and “{second}”",
     "{label}：{seq} 无效（{e}）": "{label}: {seq} is invalid ({e})",
+    "快捷键不能为空": "empty hotkey",
+    "包含多个主键：{text}": "more than one key in {text}",
+    "未知按键：{key}": "unknown key {key}",
+    "缺少主键：{text}": "no key in {text}",
+    "全局快捷键需要至少一个修饰键（或使用 F1–F24）": "a global hotkey needs at least one modifier (or an F-key)",
 }
