@@ -6,27 +6,25 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Version**: `0.2.0` (`easydict_win/__init__.py`), feature-complete and **not yet tagged**; `0.1.0` was
-  never released either, so `v0.2.0` will be the first GitHub release.
-- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` is fast-forwarded to it when the owner
-  asks (last on 2026-11-24); `git log origin/main..HEAD` shows what it is missing. GitHub's default
-  branch is still the `claude/...` branch (only the owner can change it, in the repository settings).
-- **Recent work**:
-  - 0.2.0 features: query history and favourites, English UI, several custom OpenAI-compatible
-    services, OCR paragraph merging / OCR language choice / clipboard images, DPAPI-encrypted API keys,
-    mouse-hook watchdog, current default LLM models, bundle trimming and release engineering.
-  - A full codebase audit fixed 18 latent bugs with regression tests (commits `6be54dc`, `340fbab`,
-    `bff0b19`).
-  - Agent files reworked: `AGENTS.md` gained the owner's working agreements, how to read CI, grouped
-    gotchas; `CHANGELOG.md` now lists the audit's user-visible fixes.
+- **Version**: `0.2.0` **released** on 2026-11-26 (first GitHub release; the repository is private, so
+  only people with access can download it). Tag `v0.2.0` points at `2ab048c` and was created by the owner
+  on the web, because this cloud session's git proxy rejects tag pushes (see `AGENTS.md`). The tag's own
+  CI run (33) failed in the release-notes step (cp1252 console); the attached setup.exe / portable zip and
+  the notes come from the `workflow_dispatch` run 36 on `main` at `bb1ba10`, whose app code is identical
+  to the tag (only `ci.yml` differs).
+- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` is fast-forwarded to it only when the
+  owner asks; `git log origin/main..HEAD` shows what it is missing. GitHub's default branch is still the
+  `claude/...` branch (only the owner can change it, in the repository settings).
+- **Recent work**: the 0.2.0 features and the codebase audit (see `CHANGELOG.md`), agent files reworked,
+  release procedure for cloud sessions (owner creates the release on the web; dispatch with
+  `release_tag` attaches a build to an existing release).
 
 ## In Progress / Next Steps
 
-- Nothing is mid-flight.
-- Waiting on the owner: (1) whether to cut the release -- then sync `main` and push the `v0.2.0` tag;
-  (2) optionally switch GitHub's default branch to `main`.
-- Candidate follow-ups, none requested yet: run CI once with the Chinese OCR language pack
-  (`workflow_dispatch`, `install_zh_ocr`); add screenshots to `README.md`.
+- Nothing is mid-flight. Next version: bump `__version__`, add a `CHANGELOG.md` section, sync `main`
+  (when the owner asks), owner creates the release on the web.
+- Optional, not requested: switch GitHub's default branch to `main` (owner only); run CI once with the
+  Chinese OCR language pack (`workflow_dispatch`, `install_zh_ocr`); add screenshots to `README.md`.
 
 ## Key Decisions (recent, not yet reflected elsewhere)
 
@@ -35,11 +33,12 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
-- **Code at `0cc1811`** (all later commits change documentation only):
+- **App code unchanged since `0cc1811`** (later commits changed only docs and `ci.yml`):
   - Linux: `ruff` clean, `mypy` 0 errors (40 files), `pytest` 246 passed / 1 skipped.
-  - Windows CI: run 29 (`claude/...` branch) and run 30 (`main`) both green -- Windows unit tests,
-    source selftest, 39 e2e scenarios, PyInstaller build, bundle dependency check, packaged-exe
-    selftest, installer install/run/uninstall round trip.
+  - Windows CI green on every run since except the v0.2.0 tag run (release-notes step, fixed in
+    `bb1ba10`); latest: run 36, the release build -- Windows unit tests, source selftest, 39 e2e
+    scenarios, PyInstaller build, bundle dependency check, packaged-exe selftest, installer
+    install/run/uninstall round trip, release upload.
 - Documentation-only commits are pushed with `[skip ci]`.
 
 ## Open Questions / Risks
