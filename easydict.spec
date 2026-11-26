@@ -3,9 +3,15 @@
 import re
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
-hiddenimports = collect_submodules("winrt") + ["easydict_win.selftest"]
+# RapidOCR: its __init__ imports .main lazily (invisible to PyInstaller); only the ONNX Runtime
+# engine is used, not the optional Paddle/PyTorch/OpenVINO/TensorRT/MNN ones.
+_OTHER_ENGINES = tuple(f"rapidocr.inference_engine.{e}" for e in ("openvino", "paddle", "pytorch", "tensorrt", "mnn"))
+hiddenimports = (collect_submodules("winrt") + ["easydict_win.selftest"]
+                 + collect_submodules("rapidocr", filter=lambda name: not name.startswith(_OTHER_ENGINES)))
+# the PP-OCRv6 models (~31 MB) and rapidocr's YAML configuration
+datas = [("easydict_win/resources", "easydict_win/resources")] + collect_data_files("rapidocr")
 
 # Version resource (Explorer > Properties > Details), generated from the package version.
 VERSION = re.search(r'__version__ = "([^"]+)"', Path("easydict_win/__init__.py").read_text(encoding="utf-8")).group(1)
@@ -33,16 +39,18 @@ VERSION_FILE.write_text(
 a = Analysis(
     ["scripts/run_easydict.py"],
     pathex=["."],
-    datas=[("easydict_win/resources", "easydict_win/resources")],
+    datas=datas,
     hiddenimports=hiddenimports,
     excludes=[
         # Development tools installed in the build environment. PyInstaller follows optional
-        # imports (httpx's CLI -> rich/click/pygments -> Pillow; setuptools hooks; mypy's
-        # compiled helpers), which shipped ~25 MB of unused code inside the app.
-        "PIL", "pygments", "rich", "click", "pytest", "_pytest", "pytestqt", "pytest_cov", "coverage", "respx",
+        # imports (httpx's CLI -> rich/click/pygments; setuptools hooks; mypy's compiled
+        # helpers), which shipped ~25 MB of unused code inside the app. (Pillow, numpy, PyYAML,
+        # cv2 and onnxruntime are needed by RapidOCR.)
+        "pygments", "rich", "click", "pytest", "_pytest", "pytestqt", "pytest_cov", "coverage", "respx",
         "mypy", "mypyc", "ast_serialize", "librt", "ruff", "setuptools", "pkg_resources", "_distutils_hack", "pip",
-        "wheel", "PyInstaller", "numpy", "pandas", "scipy", "matplotlib", "yaml", "IPython",
-        "rapidocr_onnxruntime", "onnxruntime", "cv2",
+        "wheel", "PyInstaller", "pandas", "scipy", "matplotlib", "IPython",
+        # RapidOCR's optional engines and the old 1.x package, should they be installed
+        "rapidocr_onnxruntime", "openvino", "paddle", "torch", "tensorrt", "MNN",
         "tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
         "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization",
         "PySide6.QtBluetooth", "PySide6.QtPositioning", "PySide6.QtSql", "PySide6.QtDesigner",
@@ -57,7 +65,9 @@ a = Analysis(
 # plugin links against them (removing them silently broke audio playback; the selftest's
 # "media" check and scripts/check_bundle.py in CI guard this).
 _DROP_PLUGINS = ("qpdf", "qtvirtualkeyboardplugin", "qtexttospeech_mock", "qicns", "qtga", "qwbmp")
-_DROP_LIBS = ("qt6pdf", "qt6virtualkeyboard", "opengl32sw")   # opengl32sw: 20 MB software OpenGL, unused by widgets
+# opengl32sw: 20 MB software OpenGL, unused by widgets. opencv_videoio_ffmpeg: ~25 MB, video files
+# only (OpenCV loads it on demand for VideoCapture); RapidOCR decodes still images.
+_DROP_LIBS = ("qt6pdf", "qt6virtualkeyboard", "opengl32sw", "opencv_videoio_ffmpeg")
 _KEEP_TRANSLATIONS = ("qtbase_zh_", "qt_zh_", "qtmultimedia_zh_")   # the UI is Chinese or English (Qt's source)
 
 
@@ -75,7 +85,7 @@ def _keep(entry) -> bool:
 _before = len(a.binaries) + len(a.datas)
 a.binaries = [e for e in a.binaries if _keep(e)]
 a.datas = [e for e in a.datas if _keep(e)]
-print(f"easydict.spec: dropped {_before - len(a.binaries) - len(a.datas)} unused Qt files")
+print(f"easydict.spec: dropped {_before - len(a.binaries) - len(a.datas)} unused files")
 
 pyz = PYZ(a.pure)
 exe = EXE(

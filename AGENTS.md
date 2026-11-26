@@ -126,8 +126,9 @@ Tools with a GitHub MCP server use its Actions tools instead (list workflow runs
 A human can open the repository's **Actions** tab. A run takes about 7 minutes; do not report Windows
 behaviour as verified before the `windows` job of the pushed commit is green.
 
-Not covered by CI, i.e. still unverified unless someone checks by hand: Chinese OCR (the runner has no
-Chinese OCR language pack; a manual `workflow_dispatch` with `install_zh_ocr` installs it, 10+ min), real
+Not covered by CI, i.e. still unverified unless someone checks by hand: Chinese with *Windows* OCR (the
+runner has no Chinese OCR language pack; a manual `workflow_dispatch` with `install_zh_ocr` installs it,
+10+ min; Chinese with RapidOCR is tested everywhere), real
 responses of services that need an API key, multi-monitor / mixed-DPI setups, the look of the Windows 11
 rounded frame, and audible playback (the runner has no audio device).
 
@@ -266,8 +267,21 @@ Grouped by area; add new ones to the matching group.
 
 ### OCR
 
+- OCR engines: RapidOCR 3.x (bundled PP-OCRv6 "small" models, ONNX Runtime) is the default;
+  `ocr.ocr_order()` puts it first when every language the user reads is in `RAPIDOCR_LANGS` (Chinese,
+  English, Japanese, Latin-script languages -- not Korean or Cyrillic, verified by rendering samples),
+  else Windows OCR first. The other engine is the fallback when one raises.
+- RapidOCR's defaults (`Det.limit_type=min`, 736) scale the *short* side of a capture up: a wide strip
+  became ~10x larger, slow, with lines split and misread. `RAPIDOCR_PARAMS` limits the *longest* side to
+  1600 (960 lost small text in full-screen captures). When testing OCR, render samples by painting
+  (`QPainter.drawText` with measured width): a `QLabel` with stylesheet padding sized by `adjustSize()`
+  before polishing cut the text off, which looked exactly like an OCR bug.
+- RapidOCR imports ~25 modules while loading its models and decoding the first image, so
+  `ocr.warm_up_rapidocr()` runs one tiny recognition on the GUI thread before the first real one
+  (`_ocr_image`); `tests/scripts/ocr_worker_imports.py` fails if anything is imported on the worker.
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
+  It only applies to Windows OCR, whose list shows only recognizers installed on the system.
 - OCR paragraph merging is `ocr.merge_lines` (pure, unit tested with synthetic boxes; the real recognizer
   geometry is checked by the e2e scenario `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so gaps and
   heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
@@ -306,6 +320,11 @@ Grouped by area; add new ones to the matching group.
 
 - The packaged app must not contain dev tools: PyInstaller follows optional imports from the build
   environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
+- RapidOCR in the bundle: `rapidocr/__init__` imports `.main` lazily (hence `collect_submodules`, without
+  the Paddle/PyTorch/OpenVINO/TensorRT/MNN engines), the models are data files (`collect_data_files`), and
+  OpenCV's `opencv_videoio_ffmpeg` DLL (video only) is dropped. Pillow, numpy and PyYAML are runtime
+  dependencies now, not dev tools to exclude. mypy skips `rapidocr`/`numpy`/`cv2` (numpy's stubs use
+  3.12 syntax). The packaged selftest's critical `rapidocr` check reads Chinese without network.
 - Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
   (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
   the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.

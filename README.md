@@ -31,7 +31,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 📚 单词查询显示**音标、发音、词性释义、词形变化、考试标签**（有道词典，免费）
 - 🤖 大模型翻译**流式输出**；单词可使用“词典模式”给出音标、释义和例句
 - 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
-- 📸 OCR：Windows 内置 OCR（Windows 10/11，无需联网），自动把排版换行的文字**合并成段落**，可指定识别语言；从源码运行时可选 RapidOCR
+- 📸 OCR：内置离线的 **RapidOCR**（PaddleOCR 模型，中文、中英混排识别准确，无需联网），韩文、俄文等其他语言自动改用 Windows 系统 OCR；自动把排版换行的文字**合并成段落**
 - 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
 - 🕘 **查询历史与收藏**：自动记录查过的内容（只保存在本机），可搜索、收藏、重新查询、导出 CSV，也可以在设置中关闭
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
@@ -84,7 +84,7 @@ pip install -r requirements.txt
 python -m easydict_win
 ```
 
-Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中文识别效果更好，但体积较大）。
+Python 3.10+。RapidOCR（`rapidocr` + `onnxruntime`）已包含在 `requirements.txt` 中。
 
 ## 窗口内快捷键
 
@@ -103,9 +103,10 @@ Python 3.10+。可选 `pip install rapidocr_onnxruntime` 启用 RapidOCR（中�
 
 ## 使用提示
 
-- **Windows OCR 语言**：Windows OCR 使用系统已安装的 OCR 语言包。若识别中文失败，请在
-  *设置 → 时间和语言 → 语言和区域* 中添加“中文(简体)”并确认安装了“光学字符识别”组件；
-  从源码运行时也可安装 RapidOCR 并在设置中切换（安装包/便携版不含 RapidOCR）。
+- **截图识别（OCR）**：默认的“自动”引擎在第一、第二语言为中文、英文、日文或常见西欧语言时使用内置的
+  RapidOCR（离线，模型随程序安装，不依赖 Windows 语言包）；韩文、俄文、阿拉伯文等它不支持的语言改用
+  Windows 系统 OCR，后者需要在 *设置 → 时间和语言 → 语言和区域* 中安装对应语言的“光学字符识别”组件。
+  *设置 → 通用* 里也可以固定使用其中一种引擎；“OCR 语言”只对 Windows 系统 OCR 生效。
 - **默认快捷键**：macOS 版用 `⌥ + A/S/D`，但在 Windows 上 `Alt + 字母` 会抢占菜单和常用快捷键（如浏览器 `Alt+D`、微信截图 `Alt+A`），
   因此默认改为 `Ctrl + Alt + 字母`。使用德语/波兰语等键盘布局时 `Ctrl+Alt` 等同于 `AltGr`（如 `AltGr+E` 输入 €），请按需修改。
 - **快捷键冲突**：若某个快捷键已被其他程序占用，启动时会在托盘气泡中提示，可在 *设置 → 快捷键* 中修改。
@@ -164,7 +165,7 @@ easydict_win/
 │   ├── hotkey.py       #   RegisterHotKey 全局快捷键
 │   ├── selection.py    #   模拟 Ctrl+C 取词 + 剪贴板备份/恢复
 │   ├── mouse_hook.py   #   WH_MOUSE_LL 鼠标划词手势识别
-│   ├── ocr.py          #   Windows.Media.Ocr / RapidOCR
+│   ├── ocr.py          #   RapidOCR / Windows.Media.Ocr、段落合并
 │   └── autostart.py    #   开机自启
 └── ui/                 # PySide6 界面：查询窗口、结果卡片、截图选区、悬浮图标、设置
 ```

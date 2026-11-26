@@ -335,17 +335,20 @@ class SettingsDialog(QDialog):
         self.tts = _choice_combo([("youdao", tr("有道在线发音（英文）+ 系统语音")), ("system", tr("仅系统语音"))], s.tts_engine)
         form.addRow(tr("发音"), self.tts)
         from ..platform.ocr import rapidocr_installed
-        ocr_engines = [("auto", tr("自动")), ("windows", "Windows OCR")]
-        # RapidOCR is an optional pip package: only offered where it can actually be loaded
-        # (running from source with it installed), not in the packaged app.
+        ocr_engines = [("auto", tr("自动（推荐）"))]
+        # RapidOCR ships with the app; a source checkout may lack the packages.
         if rapidocr_installed() or s.ocr_engine == "rapidocr":
-            ocr_engines.append(("rapidocr", "RapidOCR" if rapidocr_installed() else tr("RapidOCR（未安装）")))
+            ocr_engines.append(("rapidocr", tr("RapidOCR（离线，中文更准）") if rapidocr_installed()
+                                else tr("RapidOCR（未安装）")))
+        ocr_engines.append(("windows", tr("Windows 系统 OCR")))
         self.ocr = _choice_combo(ocr_engines,
                                  s.ocr_engine)
         form.addRow(tr("OCR 引擎"), self.ocr)
         self.ocr_language = _choice_combo(ocr_language_choices(s.ocr_language), s.ocr_language)
         form.addRow(tr("OCR 语言"), self.ocr_language)
-        ocr_hint = QLabel(tr("仅 Windows OCR：列出系统已安装的识别语言；“自动”按第一、第二语言选择。"))
+        ocr_hint = QLabel(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
+                             "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
+                             "列出的是系统已安装识别组件的语言。"))
         ocr_hint.setWordWrap(True)
         ocr_hint.setObjectName("Secondary")
         form.addRow("", ocr_hint)

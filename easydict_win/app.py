@@ -446,12 +446,14 @@ class EasydictApp(QObject):
 
     def _ocr_image(self, img: QImage, silent: bool) -> None:
         s = self.store.settings
-        ocr.preload(s.ocr_engine)  # imports on the GUI thread, not in run_bg's worker
+        # The user's languages choose the engine (RapidOCR when its model reads them) and the
+        # Windows recognizer (a CJK one wins: it also reads Latin) unless one is chosen.
+        engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
+        ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
+        if "rapidocr" in ocr.ocr_order(engine, langs, language):
+            ocr.warm_up_rapidocr()  # loading the models imports more modules: once, here
         max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION))
         png = image_to_png(img, max_dim=max_dim)
-        # The user's languages pick the recognizer (a CJK one wins: it also reads Latin) unless
-        # one is chosen in the settings; falls back to the Windows profile language.
-        engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
         self.run_bg(lambda: ocr.recognize(png, engine, langs=langs, merge=merge, language=language),
                     lambda r: self._ocr_done(r, silent))
 

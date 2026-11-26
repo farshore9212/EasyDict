@@ -19,8 +19,12 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
   release procedure for cloud sessions (owner creates the release on the web; dispatch with
   `release_tag` attaches a build to an existing release).
 
-- **Unreleased (`CHANGELOG.md` 0.2.1, `__version__` still 0.2.0)**: readable service errors -- the
-  owner hit Google's free endpoint returning 429 with its anti-abuse HTML page, which was shown raw.
+- **Unreleased (`CHANGELOG.md` 0.2.1, `__version__` still 0.2.0)**:
+  - readable service errors (the owner hit Google's free endpoint returning 429 with its anti-abuse
+    HTML page, which was shown raw);
+  - RapidOCR 3.10 bundled and the default OCR engine (the owner found Windows OCR inaccurate and chose
+    to put it into the single installer rather than ship two variants). Accuracy and size limits were
+    measured on rendered samples; the installer size is in the CI "Bundle size" summary.
 
 ## In Progress / Next Steps
 

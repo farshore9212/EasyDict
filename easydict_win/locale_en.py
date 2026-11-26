@@ -32,13 +32,14 @@ EN: dict[str, str] = {
     "{seq} 已被其他程序占用": "{seq} is already used by another program",
     "注册失败 (错误码 {err})": "Registration failed (error {err})",
     # ---- OCR (platform/ocr.py)
-    "没有可用的 OCR 引擎。Windows 10/11 请安装 winrt 依赖；或 pip install rapidocr_onnxruntime":
-        "No OCR engine available. Install the winrt packages on Windows 10/11, or pip install rapidocr_onnxruntime",
+    "没有可用的 OCR 引擎。请安装 RapidOCR（pip install rapidocr onnxruntime），或在 Windows 10/11 上安装 winrt 依赖":
+        "No OCR engine available. Install RapidOCR (pip install rapidocr onnxruntime), or the winrt packages on "
+        "Windows 10/11",
     "Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包":
         "Windows OCR is unavailable: add a language with “Optical character recognition” in "
         "Settings → Time & language → Language",
-    "未安装 RapidOCR：pip install rapidocr_onnxruntime": "RapidOCR is not installed: pip install rapidocr_onnxruntime",
-    "Windows OCR 失败：{e}": "Windows OCR failed: {e}",
+    "RapidOCR 不可用：pip install rapidocr onnxruntime": "RapidOCR is unavailable: pip install rapidocr onnxruntime",
+    "{engine} 识别失败：{e}": "{engine} failed: {e}",
     # ---- queries (query.py, services/base.py)
     "代理设置无效：{e}": "Invalid proxy setting: {e}",
     "内部错误：{e!r}": "Internal error: {e!r}",
@@ -250,9 +251,14 @@ EN: dict[str, str] = {
     "发音": "Pronunciation",
     "OCR 引擎": "OCR engine",
     "OCR 语言": "OCR language",
-    "仅 Windows OCR：列出系统已安装的识别语言；“自动”按第一、第二语言选择。":
-        "Windows OCR only: the recognizer languages installed on this system; “Automatic” follows the "
-        "first and second language.",
+    "“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，其他语言（如韩文、俄文）用 Windows 系统 OCR。"
+    "OCR 语言只对 Windows 系统 OCR 生效，列出的是系统已安装识别组件的语言。":
+        "“Automatic” uses RapidOCR when the first and second language are Chinese, English, Japanese or common "
+        "Western European languages, and Windows OCR for others (Korean, Russian, ...). The OCR language only "
+        "applies to Windows OCR and lists the languages whose recognizer is installed.",
+    "自动（推荐）": "Automatic (recommended)",
+    "RapidOCR（离线，中文更准）": "RapidOCR (offline, better for Chinese)",
+    "Windows 系统 OCR": "Windows OCR",
     " 条": " entries",
     "历史记录上限": "History size",
     "留空使用系统代理，例如 http://127.0.0.1:7890": "Empty = system proxy; e.g. http://127.0.0.1:7890",

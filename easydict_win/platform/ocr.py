@@ -2,11 +2,14 @@
 
 Backends:
 
-* ``windows``: Windows.Media.Ocr (built into Windows 10/11, uses the OCR
-  language packs installed with the system display languages), via the
-  ``winrt-*`` projection packages.
-* ``rapidocr``: RapidOCR (ONNX, very good for Chinese). Optional:
-  ``pip install rapidocr_onnxruntime``.
+* ``rapidocr``: RapidOCR 3.x with the PaddleOCR PP-OCRv6 models bundled in the package
+  (ONNX Runtime, offline). Much better than Windows OCR for Chinese and mixed text; reads
+  Chinese, English, Japanese and Latin-script languages (see ``RAPIDOCR_LANGS``).
+* ``windows``: Windows.Media.Ocr (Windows 10/11; one recognizer per installed OCR language
+  pack), via the ``winrt-*`` projection packages. Used for the languages RapidOCR's model
+  does not read (Korean, Cyrillic, Arabic, ...) and as a fallback.
+
+``auto`` picks the order with ``ocr_order()``.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import unicodedata
 from dataclasses import dataclass
 from itertools import pairwise
 from statistics import median
+from typing import Any
 
 from ..i18n import tr
 
@@ -180,7 +184,8 @@ def merge_lines(lines: list[OcrLine]) -> str:
 
 def preload(engine: str = "auto") -> None:
     """Import the OCR engine modules on the calling (GUI) thread before recognising on
-    a worker thread: first imports on worker threads raced with the GC under PySide."""
+    a worker thread: first imports on worker threads raced with the GC under PySide.
+    (RapidOCR imports more while loading its models: see ``warm_up_rapidocr``.)"""
     if engine in ("auto", "windows") and windows_ocr_available():
         try:
             # foundation(.collections) are loaded lazily by the projection while awaiting
@@ -193,13 +198,8 @@ def preload(engine: str = "auto") -> None:
             import winrt.windows.storage.streams  # noqa: F401
         except Exception:  # pragma: no cover
             log.debug("winrt preload failed", exc_info=True)
-    if (engine == "rapidocr" or (engine == "auto" and not windows_ocr_available())) and rapidocr_available():
-        try:
-            # Force top-level RapidOCR dependencies (cv2, onnxruntime, numpy, yaml) to import
-            # on the GUI thread rather than lazily on the OCR worker thread.
-            from rapidocr_onnxruntime import RapidOCR  # noqa: F401
-        except Exception:  # pragma: no cover
-            log.debug("rapidocr preload failed", exc_info=True)
+    if engine in ("auto", "rapidocr"):
+        rapidocr_available()  # imports rapidocr, onnxruntime, cv2, numpy, PIL
 
 
 def windows_ocr_available() -> bool:
@@ -331,30 +331,104 @@ def windows_ocr_languages() -> list[str]:  # pragma: no cover - Windows only
 
 
 # ----------------------------------------------------------------- RapidOCR ---
+# Internal language codes the bundled PP-OCRv6 "small" model reads (rapidocr's
+# default_models.yaml, ppocrv6_langs). Not: Korean, Cyrillic, Greek, Arabic, Hebrew, Indic, Thai...
+RAPIDOCR_LANGS = frozenset({
+    "zh-Hans", "zh-Hant", "en", "ja", "fr", "de", "es", "it", "pt", "nl", "pl", "sv", "da", "fi", "no",
+    "cs", "hu", "ro", "tr", "id", "ms", "vi", "fil",
+})
+# Detection resizes the image so that its longest side is at most 1600 px. The library default
+# (shortest side scaled *up* to 736) blew wide, short captures up ~10x: slow, and lines were split
+# or misread; 960 lost small text in full-screen captures. Measured in the session that added this.
+RAPIDOCR_PARAMS = {
+    "Global.log_level": "error",
+    "Det.limit_type": "max",
+    "Det.limit_side_len": 1600,
+    "Global.max_side_len": 4096,
+}
 _rapid_engine = None
+_rapid_warm = False
 _rapid_lock = threading.Lock()
+_rapid_ok: bool | None = None
 
 
 def rapidocr_installed() -> bool:
-    """Cheap check without importing the (heavy) package; False in the packaged app,
-    which cannot load extra pip packages."""
+    """Cheap check without importing the (heavy) packages."""
     import importlib.util
     try:
-        return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+        return all(importlib.util.find_spec(m) is not None for m in ("rapidocr", "onnxruntime"))
     except (ImportError, ValueError):
         return False
 
 
 def rapidocr_available() -> bool:
+    """Imports RapidOCR and its runtime (once; call on the GUI thread first)."""
+    global _rapid_ok
+    if _rapid_ok is None:
+        try:
+            import onnxruntime  # noqa: F401
+            from rapidocr import RapidOCR  # noqa: F401
+            _rapid_ok = True
+        except Exception:
+            log.warning("RapidOCR is not available", exc_info=True)
+            _rapid_ok = False
+    return _rapid_ok
+
+
+def _rapid() -> Any:
+    global _rapid_engine
+    from rapidocr import RapidOCR
+    with _rapid_lock:
+        if _rapid_engine is None:
+            _rapid_engine = RapidOCR(params=dict(RAPIDOCR_PARAMS))
+        return _rapid_engine
+
+
+def warm_up_rapidocr() -> None:
+    """Load the models and recognise a tiny image once, on the calling (GUI) thread.
+
+    Loading the ONNX sessions and decoding the first image import ~25 more modules
+    (onnxruntime engine, PIL plugins, decimal, subprocess, ...); measured: after this,
+    a recognition on a worker thread imports nothing. Takes about a second, once."""
+    global _rapid_warm
+    if _rapid_warm or not rapidocr_available():
+        return
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    img = QImage(240, 64, QImage.Format.Format_RGB32)
+    img.fill(QColor("white"))
+    painter = QPainter(img)
+    font = QFont()
+    font.setPixelSize(28)
+    painter.setFont(font)
+    painter.setPen(QColor("black"))
+    painter.drawText(QRect(0, 0, 240, 64), Qt.AlignmentFlag.AlignCenter, "Easydict 1")
+    painter.end()
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")  # type: ignore[call-overload]
+    buf.close()
     try:
-        import rapidocr_onnxruntime  # noqa: F401
-        return True
-    except Exception:
-        return False
+        _run_rapid(bytes(data.data()))
+    except Exception:  # reported by the real recognition
+        log.warning("RapidOCR warm-up failed", exc_info=True)
+        return
+    _rapid_warm = True
+
+
+def _run_rapid(png: bytes) -> list[tuple[Any, str, float]]:
+    engine = _rapid()
+    with _rapid_lock:  # one recognition at a time: bounded memory, no shared-state surprises
+        out = engine(png)
+    if out.boxes is None or not out.txts:
+        return []
+    scores = out.scores or (1.0,) * len(out.txts)
+    return [(box, str(text), float(score)) for box, text, score in zip(out.boxes, out.txts, scores, strict=False)]
 
 
 def rapid_lines(result: list) -> list[OcrLine]:
-    """RapidOCR output ``[[box, text, score], ...]`` (box = four corner points) as lines:
+    """RapidOCR boxes ``[(box, text, score), ...]`` (box = four corner points) as lines:
     boxes on the same visual row are joined left to right."""
     boxes = []
     for box, text, *_ in result:
@@ -378,16 +452,9 @@ def rapid_lines(result: list) -> list[OcrLine]:
 
 
 def rapid_ocr(png: bytes, merge: bool = True) -> str:
-    global _rapid_engine
-    try:
-        from rapidocr_onnxruntime import RapidOCR
-    except ImportError as e:
-        raise OCRError(tr("未安装 RapidOCR：pip install rapidocr_onnxruntime")) from e
-    with _rapid_lock:
-        if _rapid_engine is None:
-            _rapid_engine = RapidOCR()
-        engine = _rapid_engine
-    result, _ = engine(png)
+    if not rapidocr_available():
+        raise OCRError(tr("RapidOCR 不可用：pip install rapidocr onnxruntime"))
+    result = _run_rapid(png)
     if not result:
         return ""
     lines = rapid_lines(result)
@@ -395,25 +462,52 @@ def rapid_ocr(png: bytes, merge: bool = True) -> str:
 
 
 # --------------------------------------------------------------------- API ----
+def _internal_code(tag: str) -> str:
+    """A Windows recognizer tag ("zh-Hans-CN", "zh-TW", "ko-KR") as an internal language code."""
+    low = tag.lower()
+    for code, prefixes in _TAG_PREFIXES.items():
+        if low.startswith(prefixes):
+            return code
+    return low.split("-")[0]
+
+
+def ocr_order(engine: str, langs: list[str], language: str | None = None) -> list[str]:
+    """Engines to try, in order. ``auto``: RapidOCR first when its model reads the languages
+    the user works with (the recognizer chosen for Windows OCR, else the first and second
+    language), otherwise Windows OCR first; the other one is the fallback."""
+    if engine in ("windows", "rapidocr"):
+        return [engine]
+    wanted = [_internal_code(language)] if language and language != "auto" else [c for c in langs if c]
+    rapid_first = all(code in RAPIDOCR_LANGS for code in wanted)
+    return ["rapidocr", "windows"] if rapid_first else ["windows", "rapidocr"]
+
+
 def recognize(png: bytes, engine: str = "auto", lang: str | None = None,
               langs: list[str] | None = None, *, merge: bool = True, language: str | None = None) -> str:
-    """Recognise text in a PNG image. Blocking; run in a worker thread.
+    """Recognise text in a PNG image. Blocking; run in a worker thread (after ``preload``
+    and, for RapidOCR, ``warm_up_rapidocr`` on the GUI thread).
 
-    ``langs``: the user's languages, most preferred first (see choose_ocr_language);
-    ``lang`` is shorthand for a single one. ``language``: a Windows recognizer tag chosen
-    in the settings ("auto"/None = pick from ``langs``). ``merge``: join wrapped lines
-    into paragraphs (see merge_lines)."""
+    ``langs``: the user's languages, most preferred first; ``lang`` is shorthand for a single
+    one. ``language``: a Windows recognizer tag chosen in the settings ("auto"/None = pick
+    from ``langs``). ``merge``: join wrapped lines into paragraphs (see merge_lines)."""
     preferred = list(langs or ([lang] if lang else []))
-    if engine in ("auto", "windows") and windows_ocr_available():
+    available = {"windows": windows_ocr_available, "rapidocr": rapidocr_available}
+    order = [e for e in ocr_order(engine, preferred, language) if available[e]()]
+    error: OCRError | None = None
+    for name in order:
         try:
+            if name == "rapidocr":
+                return rapid_ocr(png, merge)
             return windows_ocr(png, preferred, merge, language)
-        except OCRError:
-            if engine == "windows" or not rapidocr_available():
-                raise
+        except OCRError as e:
+            error = e
         except Exception as e:
-            log.exception("Windows OCR failed")
-            if engine == "windows" or not rapidocr_available():
-                raise OCRError(tr("Windows OCR 失败：{e}").format(e=e)) from e
-    if engine in ("auto", "rapidocr") and rapidocr_available():
-        return rapid_ocr(png, merge)
-    raise OCRError(tr("没有可用的 OCR 引擎。Windows 10/11 请安装 winrt 依赖；或 pip install rapidocr_onnxruntime"))
+            log.exception("%s OCR failed", name)
+            error = OCRError(tr("{engine} 识别失败：{e}").format(
+                engine="RapidOCR" if name == "rapidocr" else "Windows OCR", e=e))
+        if name != order[-1]:
+            log.warning("OCR engine %s failed (%s); trying the next one", name, error)
+    if error is not None:
+        raise error
+    raise OCRError(tr("没有可用的 OCR 引擎。请安装 RapidOCR（pip install rapidocr onnxruntime），"
+                      "或在 Windows 10/11 上安装 winrt 依赖"))

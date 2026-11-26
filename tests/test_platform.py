@@ -136,8 +136,8 @@ def test_rapid_lines_groups_boxes_into_rows():
     def box(x, y, w, h=14):
         return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 
-    result = [[box(210, 11, 40), "world", 0.9], [box(10, 10, 190), "hello there, this is a", 0.9],
-              [box(10, 32, 60), "new line", 0.9]]
+    result = [(box(210, 11, 40), "world", 0.9), (box(10, 10, 190), "hello there, this is a", 0.9),
+              (box(10, 32, 60), "new line", 0.9)]
     lines = rapid_lines(result)
     assert [ln.text for ln in lines] == ["hello there, this is a world", "new line"]
     assert (lines[0].x, lines[0].right) == (10, 250)
@@ -303,3 +303,120 @@ def test_gesture_different_windows_do_not_multiclick():
     d.reset_clicks()
     d.on_down(50, 50, (0, 0, 800, 600), True, hwnd=202)
     assert d.on_up(50, 50, (0, 0, 800, 600), 1.3, hwnd=202) is None
+
+
+def test_ocr_order_follows_the_languages_the_model_reads():
+    from easydict_win.platform.ocr import ocr_order
+    assert ocr_order("auto", ["zh-Hans", "en"]) == ["rapidocr", "windows"]
+    assert ocr_order("auto", ["en", "ja"]) == ["rapidocr", "windows"]
+    assert ocr_order("auto", ["zh-Hant", "fr"]) == ["rapidocr", "windows"]
+    assert ocr_order("auto", ["zh-Hans", "ko"]) == ["windows", "rapidocr"]      # Korean: not in the model
+    assert ocr_order("auto", ["ru", "en"]) == ["windows", "rapidocr"]
+    # a Windows recognizer chosen in the settings is what the user reads
+    assert ocr_order("auto", ["zh-Hans", "en"], "ko-KR") == ["windows", "rapidocr"]
+    assert ocr_order("auto", ["ko", "ru"], "zh-Hans-CN") == ["rapidocr", "windows"]
+    assert ocr_order("auto", ["ko", "ru"], "zh-TW") == ["rapidocr", "windows"]
+    assert ocr_order("auto", ["zh-Hans", "en"], "auto") == ["rapidocr", "windows"]
+    assert ocr_order("windows", ["zh-Hans"]) == ["windows"]
+    assert ocr_order("rapidocr", ["ko"]) == ["rapidocr"]
+
+
+def test_recognize_falls_back_to_the_next_engine(monkeypatch):
+    from easydict_win.platform import ocr
+    calls = []
+    monkeypatch.setattr(ocr, "windows_ocr_available", lambda: True)
+    monkeypatch.setattr(ocr, "rapidocr_available", lambda: True)
+
+    def broken_rapid(png, merge=True):
+        calls.append("rapidocr")
+        raise RuntimeError("onnx session failed")
+
+    def windows(png, langs, merge=True, language=None):
+        calls.append("windows")
+        return "from windows"
+
+    monkeypatch.setattr(ocr, "rapid_ocr", broken_rapid)
+    monkeypatch.setattr(ocr, "windows_ocr", windows)
+    assert ocr.recognize(b"png", "auto", langs=["zh-Hans", "en"]) == "from windows"
+    assert calls == ["rapidocr", "windows"]
+    calls.clear()
+    with pytest.raises(ocr.OCRError, match="RapidOCR"):              # chosen explicitly: no fallback
+        ocr.recognize(b"png", "rapidocr", langs=["zh-Hans"])
+    assert calls == ["rapidocr"]
+    monkeypatch.setattr(ocr, "windows_ocr_available", lambda: False)
+    monkeypatch.setattr(ocr, "rapidocr_available", lambda: False)
+    with pytest.raises(ocr.OCRError, match="RapidOCR"):              # nothing installed
+        ocr.recognize(b"png", "auto", langs=["zh-Hans"])
+
+
+def _render_png(text, families, px=40, width=None):
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
+
+    from easydict_win.app import image_to_png
+    font = QFont()
+    font.setFamilies(families)
+    font.setPixelSize(px)
+    fm = QFontMetrics(font)
+    flags = int(Qt.TextFlag.TextWordWrap)
+    rect = fm.boundingRect(QRect(0, 0, width or 4000, 10000), flags, text)
+    img = QImage(rect.width() + 60, rect.height() + 60, QImage.Format.Format_RGB32)
+    img.fill(QColor("white"))
+    painter = QPainter(img)
+    painter.setFont(font)
+    painter.setPen(QColor("black"))
+    painter.drawText(QRect(30, 30, rect.width() + 4, rect.height()), flags, text)
+    painter.end()
+    return image_to_png(img)
+
+
+CJK_FONTS = ["Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Micro Hei", "PingFang SC"]
+
+
+def test_rapidocr_reads_chinese_english_and_paragraphs(qapp):
+    """The real bundled models, no network (they must not be downloaded)."""
+    import socket
+
+    from PySide6.QtGui import QFontDatabase
+
+    from easydict_win.platform import ocr
+    if not any(f in QFontDatabase.families() for f in CJK_FONTS):
+        pytest.skip("no CJK font to render the test images")
+    real_connect = socket.socket.connect
+
+    def no_network(self, *args, **kwargs):
+        raise OSError("network access during OCR")
+
+    socket.socket.connect = no_network
+    try:
+        assert ocr.rapid_ocr(_render_png("简洁优雅的查词翻译工具，支持截图识别。", CJK_FONTS)) == \
+            "简洁优雅的查词翻译工具，支持截图识别。"
+        assert ocr.rapid_ocr(_render_png("在 GitHub 上把 homepage 设为 Home 页面", CJK_FONTS)) == \
+            "在 GitHub 上把 homepage 设为 Home 页面"
+        assert ocr.rapid_ocr(_render_png("The quick brown fox jumps over 13 lazy dogs.", ["DejaVu Sans", "Arial"])) \
+            == "The quick brown fox jumps over 13 lazy dogs."
+        # a wrapped paragraph comes back as one paragraph (RapidOCR boxes -> merge_lines)
+        body = ("Easydict can translate words, selected text and screenshots with many services at the same "
+                "time, and it shows every result as soon as that service has answered.")
+        merged = ocr.recognize(_render_png(body, ["DejaVu Sans", "Arial"], px=18, width=420), "rapidocr")
+        assert "\n" not in merged and merged.split() == body.split(), merged
+    finally:
+        socket.socket.connect = real_connect
+
+
+def test_rapidocr_imports_nothing_on_the_worker_thread():
+    """Fresh interpreter, the app's OCR path (preload + warm-up on the GUI thread)."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run([sys.executable, str(root / "tests" / "scripts" / "ocr_worker_imports.py")],
+                          cwd=root, capture_output=True, text=True, timeout=240,
+                          env={**os.environ, "PYTHONPATH": str(root)})
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert report["worker_imports"] == [], report["worker_imports"]
+    text = report["result"].get("text", "")
+    assert "Easydict" in text and "2026" in text, report      # the CJK part depends on the fonts installed

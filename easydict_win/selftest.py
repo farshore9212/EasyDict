@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__
 
-CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey", "history", "english_ui",
+CRITICAL = {"imports", "config", "query_window", "settings_dialog", "full_app", "query_pipeline", "hotkey", "history", "english_ui", "rapidocr",
             "clipboard"}
 # On Windows these must work too: a frozen build missing winrt or the Qt speech plugins
 # would otherwise pass silently ("no engine" / empty engine list).
@@ -42,7 +42,8 @@ def _render_text_png(text: str) -> bytes:
     img = QImage(900, 160, QImage.Format.Format_RGB32)
     img.fill(QColor("white"))
     p = QPainter(img)
-    f = QFont("Arial")
+    f = QFont()
+    f.setFamilies(["Arial", "Microsoft YaHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "PingFang SC"])
     f.setPixelSize(56)
     p.setFont(f)
     p.setPen(QColor("black"))
@@ -245,14 +246,32 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
             info["languages"] = ocr.windows_ocr_languages()
         if sys.platform == "win32" and not info["windows"]:
             raise AssertionError(f"Windows OCR unavailable (winrt missing?): {info}")
-        if not (info["windows"] or info["rapidocr"]):
-            return info | {"result": "no engine"}
-        text = ocr.recognize(_render_text_png("Hello Easydict 2026"))
+        if not info["windows"]:
+            return info | {"result": "skipped (no Windows OCR)"}
+        text = ocr.recognize(_render_text_png("Hello Easydict 2026"), "windows")
         info["result"] = text
         assert "hello" in text.lower(), text
         return info
 
     _check(results, "ocr", ocr_check)
+
+    def rapidocr_check():
+        # the bundled models must load and read Chinese and English, without any download
+        from .platform import ocr
+        assert ocr.rapidocr_available(), "RapidOCR could not be imported"
+        ocr.preload("rapidocr")
+        start = time.perf_counter()
+        ocr.warm_up_rapidocr()
+        warm_up = time.perf_counter() - start
+        start = time.perf_counter()
+        text = ocr.recognize(_render_text_png("截图翻译 Easydict 2026"), "rapidocr")
+        info = {"result": text, "warm_up_s": round(warm_up, 2), "recognize_s": round(time.perf_counter() - start, 2)}
+        assert "Easydict" in text and "2026" in text, info
+        if sys.platform == "win32":  # Microsoft YaHei is always there; Linux may lack a CJK font
+            assert "截图翻译" in text, info
+        return info
+
+    _check(results, "rapidocr", rapidocr_check)
 
     def tts():
         from PySide6.QtTextToSpeech import QTextToSpeech

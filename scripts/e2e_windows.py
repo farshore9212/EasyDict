@@ -832,6 +832,57 @@ def _():
     return info
 
 
+@scenario("app_snip_chinese_with_rapidocr")
+def _():
+    # The default engine for Chinese/English users is RapidOCR: Chinese works without any Windows
+    # OCR language pack (the runner has only en-US), through the real snip -> OCR -> query flow.
+    a = app()
+    assert store.settings.ocr_engine == "auto" and store.settings.first_language == "zh-Hans"
+    lbl = QLabel("你好世界，截图翻译 Easydict")
+    lbl.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+    f = QFont("Microsoft YaHei")
+    f.setPixelSize(40)
+    lbl.setFont(f)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    lbl.move(80, 80)
+    lbl.show()
+    pump(0.3)
+    a.snip_translate(False)
+    snip_over(lbl)
+    ok = wait_until(lambda: a.window.isVisible() and "截图翻译" in a.window.input.toPlainText(), 15)
+    info = {"input": a.window.input.toPlainText()}
+    a.window.hide()
+    lbl.close()
+    assert ok and "你好世界" in info["input"] and "Easydict" in info["input"], info
+    return info
+
+
+@scenario("rapidocr_merges_wrapped_lines")
+def _():
+    from easydict_win.app import image_to_png
+    from easydict_win.platform import ocr
+    body = ("Easydict can translate words, selected text and screenshots with many services at the same time, "
+            "and it shows every result as soon as that service has answered the request.")
+    lbl = QLabel(f"Release notes\n{body}\nFirst item\nSecond item")
+    f = QFont("Arial")
+    f.setPixelSize(28)
+    lbl.setFont(f)
+    lbl.setWordWrap(True)
+    lbl.setFixedWidth(600)
+    lbl.setStyleSheet("background: white; color: black; padding: 20px;")
+    lbl.adjustSize()
+    png = image_to_png(lbl.grab().toImage())
+    ocr.preload("rapidocr")
+    ocr.warm_up_rapidocr()
+    merged = ocr.recognize(png, "rapidocr")
+    lines = merged.split("\n")
+    info = {"merged": merged}
+    assert len(lines) == 4 and lines[1].split() == body.split(), info
+    assert lines[0] == "Release notes" and lines[2] == "First item" and lines[3] == "Second item", info
+    return info
+
+
 def click_outside_window(a) -> None:
     """Click inside Notepad at a point not covered by our query window."""
     left, top, right, bottom = window_rect(NOTEPAD["hwnd"])
