@@ -433,6 +433,7 @@ def test_rapidocr_options_struct_size():
 
 
 def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatch):
+    import sys
     import time
 
     from easydict_win.platform import ocr
@@ -450,7 +451,9 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
         assert not ocr.rapidocr_loaded(), "idle timer did not unload RapidOCR handle"
         # subsequent recognition reloads transparently
         text = ocr.recognize(_render_png("The quick brown fox", ["DejaVu Sans", "Arial"]), "rapidocr")
-        assert text in ("The quick brown fox", "")  # offscreen Qt on Windows renders blank
+        assert isinstance(text, str)
+        if sys.platform != "win32":  # Qt offscreen on Windows has no fonts (renders blank / tofu boxes)
+            assert text == "The quick brown fox"
         assert ocr.rapidocr_loaded()
         assert ocr.unload_rapidocr() is True
         assert not ocr.rapidocr_loaded()
@@ -460,6 +463,8 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
 
 
 def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
+    import sys
+
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
@@ -480,7 +485,10 @@ def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
     odd_png = image_to_png(odd)
     w, h, raw = ocr._decode_png_rgb(odd_png)
     assert (w, h, len(raw)) == (217, 91, 217 * 91 * 3)
-    assert ocr.rapid_ocr(odd_png) in ("ABC 123", "")
+    odd_text = ocr.rapid_ocr(odd_png)
+    assert isinstance(odd_text, str)
+    if sys.platform != "win32":
+        assert odd_text == "ABC 123"
 
     blank = QImage(160, 48, QImage.Format.Format_RGB32)
     blank.fill(QColor("white"))
