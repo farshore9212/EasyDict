@@ -499,3 +499,52 @@ def test_custom_service_errors_use_custom_name():
     s.service_options["custom_openai:2"] = {"name": "Groq"}
     with pytest.raises(NotConfigured, match="Groq"):
         service_class("custom_openai:2")(s).run(SENT, ctx())
+
+
+GOOGLE_SORRY = ("<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"/>"
+                "<title>Sorry...</title><style> body { font-family: verdana, arial, sans-serif; } </style></head>"
+                "<body><div><table><tr><td><b><font face=sans-serif size=10><font color=#4285f4>G</font>"
+                "</font></b></td></tr></table></div><div>Our systems have detected unusual traffic from your "
+                "computer network.</div></body></html>")
+
+
+@respx.mock
+def test_google_rate_limit_page_gives_an_explanation_not_html():
+    """Regression: the 429 error showed Google's whole "Sorry..." HTML page in the card."""
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
+        429, headers={"content-type": "text/html; charset=UTF-8"}, text=GOOGLE_SORRY))
+    with pytest.raises(ServiceError) as info:
+        make("google").run(SENT, ctx())
+    message = str(info.value)
+    assert "<" not in message and "font" not in message
+    assert "429" in message and "代理" in message and "API Key" in message
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
+        403, headers={"content-type": "text/html"}, text=GOOGLE_SORRY))
+    with pytest.raises(ServiceError, match="403") as info:
+        make("google").run(SENT, ctx())
+    assert "检查 API Key" not in str(info.value)          # the free endpoint has no key to check
+
+
+@respx.mock
+def test_error_details_are_short_and_readable():
+    from easydict_win.services.base import MAX_ERROR_DETAIL, error_detail
+    cases = [
+        (httpx.Response(502, headers={"content-type": "text/html"},
+                        text="<html><head><title>502 Bad &amp; Gateway</title></head><body>x</body></html>"),
+         "502 Bad & Gateway"),
+        (httpx.Response(500, text="<!DOCTYPE html><html><body><h1>oops</h1></body></html>"), ""),
+        (httpx.Response(400, json={"error": {"message": "model not found"}}), "model not found"),
+        (httpx.Response(400, json={"error": "quota exceeded"}), "quota exceeded"),
+        (httpx.Response(400, json={"message": "bad\n  request"}), "bad request"),
+        (httpx.Response(400, text="plain   text\nreason"), "plain text reason"),
+        (httpx.Response(400, text=""), ""),
+    ]
+    for resp, expected in cases:
+        assert error_detail(resp) == expected
+    long = error_detail(httpx.Response(400, text="x" * 1000))
+    assert len(long) == MAX_ERROR_DETAIL and long.endswith("…")
+    route = respx.post("https://api.deepl.com/v2/translate").mock(return_value=httpx.Response(
+        502, headers={"content-type": "text/html"}, text="<html><title>Bad gateway</title><body>...</body></html>"))
+    with pytest.raises(ServiceError) as info:
+        make("deepl", api_key="k").run(SENT, ctx())
+    assert route.called and str(info.value) == "HTTP 502: Bad gateway"

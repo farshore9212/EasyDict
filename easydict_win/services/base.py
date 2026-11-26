@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -120,14 +122,47 @@ class QueryContext:
             self._on_partial(text)
 
 
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+MAX_ERROR_DETAIL = 200
+
+
+def error_detail(resp: httpx.Response) -> str:
+    """A short, readable reason from an error response body.
+
+    Error pages are often HTML (Google's "Sorry..." page, a relay's or proxy's 502 page):
+    only their ``<title>`` is kept, never the markup. JSON errors give their message.
+    """
+    try:
+        body = resp.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+    if not body:
+        return ""
+    if "html" in resp.headers.get("content-type", "").lower() or body.startswith("<"):
+        title = _TITLE_RE.search(body)
+        text = html.unescape(title.group(1)) if title else ""
+    else:
+        text = body
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            err = data.get("error", data)
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("msg") or err
+            if isinstance(err, str):
+                text = err
+            elif isinstance(data.get("message"), str):
+                text = data["message"]
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_ERROR_DETAIL else text[:MAX_ERROR_DETAIL - 1] + "…"
+
+
 def raise_for_status(resp: httpx.Response) -> None:
     if resp.is_success:
         return
-    try:
-        body = resp.read().decode("utf-8", "replace")
-    except Exception:
-        body = ""
-    detail = body.strip().replace("\n", " ")[:300]
+    detail = error_detail(resp)
     if resp.status_code in (401, 403):
         raise ServiceError(tr("认证失败 (HTTP {status_code})，请检查 API Key。{detail}").format(status_code=resp.status_code, detail=detail))
     if resp.status_code == 429:

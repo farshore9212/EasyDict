@@ -18,6 +18,7 @@ from .base import (
     QueryContext,
     QueryRequest,
     QueryResult,
+    ServiceError,
     raise_for_status,
 )
 
@@ -65,6 +66,13 @@ class GoogleService(BaseService):
             resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
         else:
             resp = ctx.http.get(url, params=params)
+        if resp.status_code in (403, 429):
+            # Not a key problem (there is no key): Google's anti-abuse page, served when the
+            # network's public IP -- typically a shared proxy/VPN exit -- looks like a bot.
+            raise ServiceError(tr(
+                "Google 暂时拒绝了来自你网络的请求（HTTP {status}）。通常是代理或 VPN 节点的出口 IP "
+                "被 Google 判定为异常流量，一般过一段时间会恢复；也可以换一个节点、在设置中填写 "
+                "Cloud Translation API Key，或启用其他翻译服务。").format(status=resp.status_code))
         raise_for_status(resp)
         result = self.parse(resp.json())
         source = result.detected_source or req.from_lang

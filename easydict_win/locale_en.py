@@ -102,6 +102,11 @@ EN: dict[str, str] = {
     "使用镜像时修改此项": "Change this to use a mirror",
     "填写后改用 Google Cloud 官方 API": "When set, the official Google Cloud API is used instead",
     "音标": "IPA",
+    "Google 暂时拒绝了来自你网络的请求（HTTP {status}）。通常是代理或 VPN 节点的出口 IP 被 Google 判定为异常流量，"
+    "一般过一段时间会恢复；也可以换一个节点、在设置中填写 Cloud Translation API Key，或启用其他翻译服务。":
+        "Google is temporarily refusing requests from your network (HTTP {status}). Usually the public IP of "
+        "your proxy or VPN node was flagged as unusual traffic; it normally recovers after a while. You can "
+        "also switch nodes, enter a Cloud Translation API key in the settings, or enable other services.",
     # ---- LLM services
     "OpenAI Chat Completions 接口。": "OpenAI Chat Completions API.",
     "DeepSeek 开放平台（platform.deepseek.com）。": "DeepSeek open platform (platform.deepseek.com).",

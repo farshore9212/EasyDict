@@ -19,6 +19,9 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
   release procedure for cloud sessions (owner creates the release on the web; dispatch with
   `release_tag` attaches a build to an existing release).
 
+- **Unreleased (`CHANGELOG.md` 0.2.1, `__version__` still 0.2.0)**: readable service errors -- the
+  owner hit Google's free endpoint returning 429 with its anti-abuse HTML page, which was shown raw.
+
 ## In Progress / Next Steps
 
 - Nothing is mid-flight. Next version: bump `__version__`, add a `CHANGELOG.md` section, sync `main`

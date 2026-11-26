@@ -294,6 +294,11 @@ Grouped by area; add new ones to the matching group.
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
+- Error responses are often HTML pages (Google's "Sorry..." anti-abuse page, a relay's 502 page): build
+  messages with `base.error_detail()` (keeps only `<title>` / a JSON message, max 200 chars), never the
+  raw body. Google's free endpoint answers 429/403 with that page when the network's exit IP (often a
+  shared proxy/VPN node) looks like a bot: explain it and point to other nodes, the official API key or
+  other services -- do not route around it with other endpoints or scraped tokens.
 - History rows are deleted automatically only through `HistoryStore.discard_unused()` (never a starred
   or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
 
