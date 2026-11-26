@@ -188,10 +188,25 @@ jobs:
             selftest-*.json
             requirements-frozen.txt
 
+      - name: Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python
+        run: |
+          import os, re
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## {re.escape(version)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          if not m:
+              raise SystemExit(f"CHANGELOG.md has no '## {version}' section")
+          open("release-notes.md", "w", encoding="utf-8").write(m.group(1).strip() + "\n")
+          print(open("release-notes.md", encoding="utf-8").read())
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Easydict ${{ github.ref_name }}
+          body_path: release-notes.md
           files: |
             dist/*.zip
             dist/*-setup.exe
