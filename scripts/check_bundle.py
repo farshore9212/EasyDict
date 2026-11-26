@@ -1,5 +1,5 @@
 """Check a PyInstaller bundle after trimming (see easydict.spec): every Qt / FFmpeg / Python /
-ONNX Runtime / OpenCV DLL imported by a bundled binary must be in the bundle too. A plugin whose
+RapidOCRLite DLL imported by a bundled binary must be in the bundle too. A plugin whose
 dependency was removed would fail to load silently at run time.
 
 Usage:  python scripts/check_bundle.py dist/Easydict      (Windows; uses pefile)
@@ -11,8 +11,7 @@ import sys
 from pathlib import Path
 
 OURS = ("qt6", "pyside6", "shiboken6", "avcodec", "avformat", "avutil", "swresample", "swscale", "python3",
-        "libcrypto", "libssl", "sqlite3", "libffi", "onnxruntime", "opencv", "libopenblas", "libscipy_openblas",
-        "msvcp140", "vcruntime140", "concrt140")
+        "libcrypto", "libssl", "sqlite3", "libffi", "rapidocrlite", "msvcp140", "vcruntime140", "concrt140")
 
 
 def main(root: Path) -> int:

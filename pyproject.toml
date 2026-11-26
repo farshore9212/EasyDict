@@ -14,8 +14,6 @@ dependencies = [
     "PySide6-Addons>=6.6",       # QtMultimedia, QtTextToSpeech
     "httpx[socks]>=0.27",
     "anthropic>=1.0",
-    "rapidocr>=3.10",            # offline OCR, PP-OCRv6 models included
-    "onnxruntime>=1.20",
     "winrt-runtime>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections>=2.0; sys_platform == 'win32'",
@@ -41,7 +39,7 @@ version = { attr = "easydict_win.__version__" }
 include = ["easydict_win*"]
 
 [tool.setuptools.package-data]
-easydict_win = ["resources/*"]
+easydict_win = ["resources/*", "resources/ocr/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -63,11 +61,5 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
-module = ["winrt.*", "onnxruntime.*", "respx.*"]
+module = ["winrt.*", "respx.*"]
 ignore_missing_imports = true
-
-# RapidOCR pulls in numpy, whose stubs use Python 3.12 syntax (mypy targets 3.10): treat the
-# OCR stack as untyped instead of failing on numpy.
-[[tool.mypy.overrides]]
-module = ["rapidocr", "rapidocr.*", "numpy", "numpy.*", "cv2", "cv2.*"]
-follow_imports = "skip"

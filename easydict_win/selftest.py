@@ -256,16 +256,20 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
     _check(results, "ocr", ocr_check)
 
     def rapidocr_check():
-        # the bundled models must load and read Chinese and English, without any download
+        # the bundled native library and models must load, read Chinese/English, and unload cleanly without network
         from .platform import ocr
-        assert ocr.rapidocr_available(), "RapidOCR could not be imported"
+        assert ocr.rapidocr_available(), "RapidOCRLite native library or models missing"
         ocr.preload("rapidocr")
         start = time.perf_counter()
         ocr.warm_up_rapidocr()
-        warm_up = time.perf_counter() - start
+        load_s = time.perf_counter() - start
+        assert ocr.rapidocr_loaded(), "RapidOCR handle was not created"
         start = time.perf_counter()
         text = ocr.recognize(_render_text_png("截图翻译 Easydict 2026"), "rapidocr")
-        info = {"result": text, "warm_up_s": round(warm_up, 2), "recognize_s": round(time.perf_counter() - start, 2)}
+        rec_s = time.perf_counter() - start
+        unloaded = ocr.unload_rapidocr()
+        info = {"result": text, "load_s": round(load_s, 2), "recognize_s": round(rec_s, 2), "unloaded": unloaded}
+        assert unloaded and not ocr.rapidocr_loaded(), info
         assert "Easydict" in text and "2026" in text, info
         if sys.platform == "win32":  # Microsoft YaHei is always there; Linux may lack a CJK font
             assert "截图翻译" in text, info

@@ -44,6 +44,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 
+      - name: Cache offline OCR assets
+        uses: actions/cache@v4
+        with:
+          path: easydict_win/resources/ocr
+          key: ocr-${{ runner.os }}-${{ hashFiles('scripts/fetch_ocr_assets.py') }}
+
+      - name: Fetch offline OCR assets
+        run: python scripts/fetch_ocr_assets.py
+
       - name: Ruff
         run: ruff check easydict_win tests scripts
 
@@ -74,6 +83,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+
+      - name: Cache offline OCR assets
+        uses: actions/cache@v4
+        with:
+          path: easydict_win/resources/ocr
+          key: ocr-${{ runner.os }}-${{ hashFiles('scripts/fetch_ocr_assets.py') }}
+
+      - name: Fetch offline OCR assets
+        run: python scripts/fetch_ocr_assets.py
 
       # Opt-in: the Windows Update download usually takes longer than 10 minutes, so it only
       # runs on a manual dispatch; the Chinese OCR e2e scenario skips itself without the pack.

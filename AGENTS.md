@@ -69,10 +69,13 @@ sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon
 
 # Install runtime + dev dependencies (add -c constraints.txt to match CI/release versions)
 pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+
+# Fetch SHA256-verified RapidOCRLite native library + PP-OCRv6 models into easydict_win/resources/ocr/
+python scripts/fetch_ocr_assets.py
 ```
 
 On Windows, skip the `apt-get` step and run `pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt`
-inside a Python 3.10+ virtualenv.
+plus `python scripts/fetch_ocr_assets.py` inside a Python 3.10+ virtualenv.
 
 ### Common commands
 
@@ -89,6 +92,7 @@ mypy easydict_win                          # must stay at 0 errors (CI)
 QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win --cov-report=term
 QT_QPA_PLATFORM=offscreen python -m easydict_win --selftest report.json   # platform checks, writes JSON
 
+python scripts/fetch_ocr_assets.py          # fetch RapidOCRLite binary + PP-OCRv6 models into easydict_win/resources/ocr/
 pyinstaller --noconfirm easydict.spec      # -> dist/Easydict/Easydict.exe (entry: scripts/run_easydict.py)
 python scripts/check_bundle.py dist/Easydict   # Windows: every DLL a bundled binary imports is in the bundle
 iscc installer.iss                         # Windows installer (Inno Setup 6)
@@ -267,21 +271,32 @@ Grouped by area; add new ones to the matching group.
 
 ### OCR
 
-- OCR engines: RapidOCR 3.x (bundled PP-OCRv6 "small" models, ONNX Runtime) is the default;
+- OCR engines: native **RapidOCRLite** C ABI (`rapidocrlite.dll` 3.3 MB / `librapidocrlite.so` 4.8 MB,
+  Apache-2.0, zero Python ML deps; PNG decoded directly via Qt `QImage.Format_RGB888`) with PP-OCRv6
+  `det_tiny` (1.74 MB) + `rec_small` (20.25 MB) + `ppocrv6_dict.txt` (0.07 MB) is the default;
   `ocr.ocr_order()` puts it first when every language the user reads is in `RAPIDOCR_LANGS` (Chinese,
   English, Japanese, Latin-script languages -- not Korean or Cyrillic, verified by rendering samples),
   else Windows OCR first. The other engine is the fallback when one raises.
-- RapidOCR's defaults (`Det.limit_type=min`, 736) scale the *short* side of a capture up: a wide strip
-  became ~10x larger, slow, with lines split and misread. `RAPIDOCR_PARAMS` limits the *longest* side to
-  1600 (960 lost small text in full-screen captures). When testing OCR, render samples by painting
-  (`QPainter.drawText` with measured width): a `QLabel` with stylesheet padding sized by `adjustSize()`
-  before polishing cut the text off, which looked exactly like an OCR bug.
-- RapidOCR imports ~25 modules while loading its models and decoding the first image, so
-  `ocr.warm_up_rapidocr()` runs one tiny recognition on the GUI thread before the first real one
-  (`_ocr_image`); `tests/scripts/ocr_worker_imports.py` fails if anything is imported on the worker.
-  The classifier/recognizer only load when detection finds text, so the warm-up also runs them with
-  `use_det=False` (its sample may be blank where no font renders). RapidOCR keeps per-call
-  `use_det/use_cls/use_rec` on the engine: pass all three on every call.
+  (Do not downgrade `rec_small` to `rec_tiny`: benchmarked `rec_tiny` drops Japanese kana and degrades
+  Traditional Chinese / small symbols; `det_tiny` + `rec_small` matched `det_small` + `rec_small` 100%
+  while running faster and using less RAM.)
+- RapidOCRLite options: `det_limit_type=0` (`max`, long side) with `RAPIDOCR_DET_LIMIT_SIDE = 1600`
+  (min/736 blew wide strips up ~10x; 960 lost small text), `det_use_dilation=1`, `RAPIDOCR_TEXT_SCORE = 0.5`
+  filtering in Python (C API returns unfiltered boxes), and `use_cls = 0` (desktop screenshots are upright,
+  and the PP-OCRv4 angle classifier falsely flipped upright 14px English lines by 180°). When testing OCR,
+  render samples by painting (`QPainter.drawText` with measured width): a `QLabel` with stylesheet padding
+  sized by `adjustSize()` before polishing cut the text off, which looked exactly like an OCR bug.
+- RapidOCRLite runs purely in C++ via `ctypes` + `QImage`, so `EasydictApp._ocr_image` only calls
+  `ocr.preload()` on the GUI thread (loading the tiny C library + importing `QImage`) and lets the worker
+  thread load ONNX models lazily without blocking the UI and with **zero** first-imports on the worker
+  (`tests/scripts/ocr_worker_imports.py` audits this). Idle memory auto-unload (`RAPIDOCR_IDLE_UNLOAD_S = 300.0`)
+  destroys the C handle (`rpocr_destroy`) after 5 minutes without OCR activity and reloads transparently on
+  the next call; `app.quit()` also calls `ocr.unload_rapidocr()`.
+- RapidOCRLite's C++ loader uses `std::ifstream(const char*)` (Windows ANSI code page `mbcs`, not UTF-8):
+  `ocr._c_path()` converts non-ASCII Windows paths via `GetShortPathNameW` (8.3 ASCII short path) first,
+  then strict `mbcs`, then UTF-8 fallback.
+- OCR assets are gitignored (`easydict_win/resources/ocr/`) and fetched with SHA256 verification by
+  `python scripts/fetch_ocr_assets.py` (cached in CI with `actions/cache@v4`, required by `easydict.spec`).
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
   It only applies to Windows OCR, whose list shows only recognizers installed on the system.
@@ -321,13 +336,14 @@ Grouped by area; add new ones to the matching group.
 
 ### Packaging and release
 
-- The packaged app must not contain dev tools: PyInstaller follows optional imports from the build
-  environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see `excludes` in `easydict.spec`.
-- RapidOCR in the bundle: `rapidocr/__init__` imports `.main` lazily (hence `collect_submodules`, without
-  the Paddle/PyTorch/OpenVINO/TensorRT/MNN engines), the models are data files (`collect_data_files`), and
-  OpenCV's `opencv_videoio_ffmpeg` DLL (video only) is dropped. Pillow, numpy and PyYAML are runtime
-  dependencies now, not dev tools to exclude. mypy skips `rapidocr`/`numpy`/`cv2` (numpy's stubs use
-  3.12 syntax). The packaged selftest's critical `rapidocr` check reads Chinese without network.
+- The packaged app must not contain dev tools or Python ML stacks: PyInstaller follows optional imports
+  from the build environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see
+  `excludes` in `easydict.spec` (which excludes `PIL`, `numpy`, `yaml`, `cv2`, `onnxruntime`, `rapidocr`,
+  etc. — native RapidOCRLite needs none of them).
+- RapidOCRLite in the bundle: `easydict.spec` verifies `easydict_win/resources/ocr/` contains
+  `rapidocrlite.dll` (imports `KERNEL32.dll` only) + the 3 PP-OCRv6 model/dict files before building, and
+  bundles `easydict_win/resources` as data. The packaged selftest's critical `rapidocr` check reads Chinese
+  without network and verifies `unload_rapidocr()`.
 - Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
   (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
   the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.

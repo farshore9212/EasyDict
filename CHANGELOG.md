@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布
+
+### 改进
+
+- **更轻更快的内置离线 OCR（RapidOCRLite）**：底层改用原生 C++ 引擎 [RapidOCRLite](https://github.com/RapidAI/RapidOCRLite)
+  配合 PP-OCRv6 精简检测 + 标准识别模型，去掉 OpenCV、ONNX Runtime、NumPy、Pillow 等重量级 Python 依赖，
+  安装包与解压体积大幅缩小，CPU 识别更快，也不再误将正常水平英文小字翻转 180°。
+- **OCR 空闲自动释放内存**：5 分钟未进行截图识别时自动卸载内存中的 OCR 模型，下次截图时按需重新加载，
+  减少常驻托盘时的内存占用。
+
 ## 0.2.1
 
 ### 新功能

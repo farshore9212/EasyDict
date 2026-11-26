@@ -161,6 +161,7 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(kernel32.GlobalLock, ctypes.c_void_p, HANDLE)
     _sig(kernel32.GlobalUnlock, wt.BOOL, HANDLE)
     _sig(kernel32.GlobalSize, ctypes.c_size_t, HANDLE)
+    _sig(kernel32.GetShortPathNameW, wt.DWORD, wt.LPCWSTR, wt.LPWSTR, wt.DWORD)
 
 
 def last_error() -> int:

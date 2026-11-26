@@ -450,8 +450,6 @@ class EasydictApp(QObject):
         # Windows recognizer (a CJK one wins: it also reads Latin) unless one is chosen.
         engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
         ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
-        if "rapidocr" in ocr.ocr_order(engine, langs, language):
-            ocr.warm_up_rapidocr()  # loading the models imports more modules: once, here
         max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION))
         png = image_to_png(img, max_dim=max_dim)
         self.run_bg(lambda: ocr.recognize(png, engine, langs=langs, merge=merge, language=language),
@@ -539,6 +537,7 @@ class EasydictApp(QObject):
         self.hotkeys.stop()
         self.watcher.stop()
         self.controller.shutdown()
+        ocr.unload_rapidocr()
         if self.history_window is not None:
             self.history_window.close()
         self.history.close()

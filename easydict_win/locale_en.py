@@ -32,13 +32,15 @@ EN: dict[str, str] = {
     "{seq} 已被其他程序占用": "{seq} is already used by another program",
     "注册失败 (错误码 {err})": "Registration failed (error {err})",
     # ---- OCR (platform/ocr.py)
-    "没有可用的 OCR 引擎。请安装 RapidOCR（pip install rapidocr onnxruntime），或在 Windows 10/11 上安装 winrt 依赖":
-        "No OCR engine available. Install RapidOCR (pip install rapidocr onnxruntime), or the winrt packages on "
-        "Windows 10/11",
+    "没有可用的 OCR 引擎。请运行 python scripts/fetch_ocr_assets.py 下载离线 RapidOCR 模型，或在 Windows 10/11 上安装 winrt 依赖":
+        "No OCR engine available. Run python scripts/fetch_ocr_assets.py to fetch the offline RapidOCR models, or "
+        "install the winrt packages on Windows 10/11",
     "Windows OCR 不可用：请在 设置→时间和语言→语言 中安装带“光学字符识别”的语言包":
         "Windows OCR is unavailable: add a language with “Optical character recognition” in "
         "Settings → Time & language → Language",
-    "RapidOCR 不可用：pip install rapidocr onnxruntime": "RapidOCR is unavailable: pip install rapidocr onnxruntime",
+    "RapidOCR 不可用：请运行 python scripts/fetch_ocr_assets.py 下载离线模型":
+        "RapidOCR is unavailable: run python scripts/fetch_ocr_assets.py to fetch the offline models",
+    "无法解码图片数据": "Could not decode image data",
     "{engine} 识别失败：{e}": "{engine} failed: {e}",
     # ---- queries (query.py, services/base.py)
     "代理设置无效：{e}": "Invalid proxy setting: {e}",
