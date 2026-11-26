@@ -279,6 +279,9 @@ Grouped by area; add new ones to the matching group.
 - RapidOCR imports ~25 modules while loading its models and decoding the first image, so
   `ocr.warm_up_rapidocr()` runs one tiny recognition on the GUI thread before the first real one
   (`_ocr_image`); `tests/scripts/ocr_worker_imports.py` fails if anything is imported on the worker.
+  The classifier/recognizer only load when detection finds text, so the warm-up also runs them with
+  `use_det=False` (its sample may be blank where no font renders). RapidOCR keeps per-call
+  `use_det/use_cls/use_rec` on the engine: pass all three on every call.
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
   It only applies to Windows OCR, whose list shows only recognizers installed on the system.

@@ -390,7 +390,6 @@ def warm_up_rapidocr() -> None:
     Loading the ONNX sessions and decoding the first image import ~25 more modules
     (onnxruntime engine, PIL plugins, decimal, subprocess, ...); measured: after this,
     a recognition on a worker thread imports nothing. Takes about a second, once."""
-    global _rapid_warm
     if _rapid_warm or not rapidocr_available():
         return
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt
@@ -409,8 +408,19 @@ def warm_up_rapidocr() -> None:
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
     img.save(buf, "PNG")  # type: ignore[call-overload]
     buf.close()
+    _warm_up(bytes(data.data()))
+
+
+def _warm_up(png: bytes) -> None:
+    global _rapid_warm
     try:
-        _run_rapid(bytes(data.data()))
+        engine = _rapid()
+        with _rapid_lock:
+            engine(png, use_det=True, use_cls=True, use_rec=True)
+            # The classifier and recognizer only load once detection finds text; without a real
+            # font (Qt's offscreen platform on Windows) the sample may show none. Run them on the
+            # whole image too, so all three models are loaded whatever the sample looks like.
+            engine(png, use_det=False, use_cls=True, use_rec=True)
     except Exception:  # reported by the real recognition
         log.warning("RapidOCR warm-up failed", exc_info=True)
         return
@@ -420,7 +430,8 @@ def warm_up_rapidocr() -> None:
 def _run_rapid(png: bytes) -> list[tuple[Any, str, float]]:
     engine = _rapid()
     with _rapid_lock:  # one recognition at a time: bounded memory, no shared-state surprises
-        out = engine(png)
+        # explicit flags: RapidOCR keeps per-call flags on the engine (the warm-up turns detection off)
+        out = engine(png, use_det=True, use_cls=True, use_rec=True)
     if out.boxes is None or not out.txts:
         return []
     scores = out.scores or (1.0,) * len(out.txts)

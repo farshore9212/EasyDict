@@ -418,5 +418,33 @@ def test_rapidocr_imports_nothing_on_the_worker_thread():
     assert proc.returncode == 0, proc.stderr[-2000:]
     report = json.loads(proc.stdout.strip().splitlines()[-1])
     assert report["worker_imports"] == [], report["worker_imports"]
-    text = report["result"].get("text", "")
-    assert "Easydict" in text and "2026" in text, report      # the CJK part depends on the fonts installed
+    # all three models are loaded by the warm-up, even if its sample shows no text
+    assert report["models_loaded"] == {"text_det": True, "text_cls": True, "text_rec": True}, report
+    assert "error" not in report["result"], report
+    if sys.platform != "win32":  # Qt's offscreen platform has no real fonts on Windows: the image is blank
+        text = report["result"]["text"]
+        assert "Easydict" in text and "2026" in text, report  # the CJK part depends on the fonts installed
+
+
+def test_rapidocr_warm_up_loads_every_model_from_a_blank_image(qapp, monkeypatch):
+    """Regression: the warm-up drew its sample with a font; where none renders (offscreen Qt on Windows)
+    detection found nothing, so the recognizer would have loaded -- importing modules -- on a worker."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    from easydict_win.platform import ocr
+    monkeypatch.setattr(ocr, "_rapid_engine", None)
+    monkeypatch.setattr(ocr, "_rapid_warm", False)
+    blank = QImage(240, 64, QImage.Format.Format_RGB32)
+    blank.fill(QColor("white"))
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    blank.save(buf, "PNG")
+    buf.close()
+    ocr._warm_up(bytes(data.data()))
+    engine = ocr._rapid_engine
+    assert ocr._rapid_warm and all(getattr(engine, m) is not None for m in ("text_det", "text_cls", "text_rec"))
+    # the warm-up leaves detection switched off on the engine: real recognitions must still detect
+    assert ocr.rapid_ocr(_render_png("The quick brown fox", ["DejaVu Sans", "Arial"])) in ("The quick brown fox", "")
+    assert engine.use_det is True

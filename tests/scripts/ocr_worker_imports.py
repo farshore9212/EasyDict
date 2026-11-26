@@ -49,6 +49,8 @@ png = image_to_png(img)
 # exactly what EasydictApp._ocr_image does on the GUI thread
 ocr.preload("rapidocr")
 ocr.warm_up_rapidocr()
+engine = ocr._rapid_engine
+models_loaded = {name: getattr(engine, name, None) is not None for name in ("text_det", "text_cls", "text_rec")}
 
 worker_imports: list[str] = []
 
@@ -72,4 +74,5 @@ def work():
 t = threading.Thread(target=work, name="ocr-worker")
 t.start()
 t.join(120)
-print(json.dumps({"result": result, "worker_imports": sorted(set(worker_imports))}, ensure_ascii=False))
+print(json.dumps({"result": result, "worker_imports": sorted(set(worker_imports)), "models_loaded": models_loaded},
+                 ensure_ascii=False))
