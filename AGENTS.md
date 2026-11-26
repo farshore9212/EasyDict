@@ -31,6 +31,12 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
 - **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
   without the owner's explicit confirmation.
+- **Releasing from a Claude Code cloud session**: the session's git proxy rejects tag pushes (HTTP 403;
+  branches are fine), so after syncing `main` the owner creates the release on the web (Releases → Draft
+  a new release → new tag `vX.Y.Z`, target `main`, publish; title and notes are filled by CI). If the
+  tag's CI run fails, the tag cannot be moved from here: fix on the branch, sync `main`, then run the CI
+  workflow on `main` via `workflow_dispatch` with `release_tag=vX.Y.Z`, which builds and attaches the
+  files and notes to the existing release (the tag must match `__version__`).
 - **Changelog**: a change in user-visible behaviour gets a line in `CHANGELOG.md` under the version that
   is not released yet, in the same commit.
 - **Scope decided by the owner** (do not re-propose unless asked): MDict dictionary support -- not now;
@@ -255,7 +261,8 @@ Grouped by area; add new ones to the matching group.
 - `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
   `winreg.CreateKeyEx`, not `OpenKey`.
 - Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
-  stream (see `setup_logging`, `selftest`, `e2e_windows.py`).
+  stream (see `setup_logging`, `selftest`, `e2e_windows.py`). This includes inline `shell: python` steps
+  in `ci.yml` on the Windows runner: printing the Chinese release notes failed the first v0.2.0 release.
 
 ### OCR
 

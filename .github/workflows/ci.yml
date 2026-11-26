@@ -11,6 +11,10 @@ on:
         description: "Install the Chinese OCR language pack first (Windows Update download, 10+ min) to run the Chinese OCR e2e scenario"
         type: boolean
         default: false
+      release_tag:
+        description: "Attach this build to an existing release (e.g. v0.2.0 created on the web); the tag must match the version"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -189,11 +193,17 @@ jobs:
             requirements-frozen.txt
 
       - name: Release notes from CHANGELOG.md
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          import os, re
-          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          import os, re, sys
+          sys.stdout.reconfigure(encoding="utf-8")  # the Windows console is cp1252: Chinese would raise
+          tag = os.environ["RELEASE_TAG"]
+          version = tag.removeprefix("v")
+          if version != os.environ["VERSION"]:
+              raise SystemExit(f"tag {tag} does not match the package version {os.environ['VERSION']}")
           text = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf"^## {re.escape(version)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
           if not m:
@@ -202,11 +212,13 @@ jobs:
           print(open("release-notes.md", encoding="utf-8").read())
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
-          name: Easydict ${{ github.ref_name }}
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: Easydict ${{ inputs.release_tag || github.ref_name }}
           body_path: release-notes.md
+          fail_on_unmatched_files: true
           files: |
             dist/*.zip
             dist/*-setup.exe
