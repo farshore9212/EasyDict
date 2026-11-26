@@ -6,10 +6,10 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Version**: `0.2.1` (bumped for release on 2026-11-26; the owner asked to release it once CI passed).
-  Contents (`CHANGELOG.md` 0.2.1): RapidOCR 3.10 bundled as the default OCR engine; readable service
-  errors (Google's 429 anti-abuse page). The release is created by the owner on the web (tag `v0.2.1`,
-  target `main`); the tag's CI run builds and attaches the files and notes.
+- **Version**: `0.2.1` **released** 2026-11-26: tag `v0.2.1` on `006c1d2` (created by the owner on the
+  web), tag run 42 green, CI attached `Easydict-0.2.1-setup.exe` (108 MB) and
+  `Easydict-0.2.1-win-x64-portable.zip` (150 MB) plus the CHANGELOG notes. Contents: RapidOCR bundled as
+  the default OCR engine; readable service errors (Google's 429 anti-abuse page).
 - **Previous release**: `v0.2.0` (tag on `2ab048c`, files from dispatch run 36).
 - **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is fast-forwarded to it only when the
   owner asks (also as part of a release); GitHub's default branch is still the `claude/...` branch.
@@ -20,7 +20,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Waiting for the owner to publish `v0.2.1` on the web, then check the tag run and the release assets.
+- Nothing is mid-flight. Next version: bump `__version__`, add a `CHANGELOG.md` section, sync `main`,
+  owner creates the release on the web.
 - Optional, not requested: switch GitHub's default branch to `main` (owner only); trim Pillow plugins.
 
 ## Key Decisions (recent, not yet reflected elsewhere)
