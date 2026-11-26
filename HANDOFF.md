@@ -6,32 +6,22 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Version**: `0.2.0` **released** on 2026-11-26 (first GitHub release; the repository is private, so
-  only people with access can download it). Tag `v0.2.0` points at `2ab048c` and was created by the owner
-  on the web, because this cloud session's git proxy rejects tag pushes (see `AGENTS.md`). The tag's own
-  CI run (33) failed in the release-notes step (cp1252 console); the attached setup.exe / portable zip and
-  the notes come from the `workflow_dispatch` run 36 on `main` at `bb1ba10`, whose app code is identical
-  to the tag (only `ci.yml` differs).
-- **Branches**: work is on `claude/keen-mccarthy-czy855`. `main` is fast-forwarded to it only when the
-  owner asks; `git log origin/main..HEAD` shows what it is missing. GitHub's default branch is still the
-  `claude/...` branch (only the owner can change it, in the repository settings).
-- **Recent work**: the 0.2.0 features and the codebase audit (see `CHANGELOG.md`), agent files reworked,
-  release procedure for cloud sessions (owner creates the release on the web; dispatch with
-  `release_tag` attaches a build to an existing release).
-
-- **Unreleased (`CHANGELOG.md` 0.2.1, `__version__` still 0.2.0)**:
-  - readable service errors (the owner hit Google's free endpoint returning 429 with its anti-abuse
-    HTML page, which was shown raw);
-  - RapidOCR 3.10 bundled and the default OCR engine (the owner found Windows OCR inaccurate and chose
-    to put it into the single installer rather than ship two variants). Accuracy and size limits were
-    measured on rendered samples; the installer size is in the CI "Bundle size" summary.
+- **Version**: `0.2.1` (bumped for release on 2026-11-26; the owner asked to release it once CI passed).
+  Contents (`CHANGELOG.md` 0.2.1): RapidOCR 3.10 bundled as the default OCR engine; readable service
+  errors (Google's 429 anti-abuse page). The release is created by the owner on the web (tag `v0.2.1`,
+  target `main`); the tag's CI run builds and attaches the files and notes.
+- **Previous release**: `v0.2.0` (tag on `2ab048c`, files from dispatch run 36).
+- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is fast-forwarded to it only when the
+  owner asks (also as part of a release); GitHub's default branch is still the `claude/...` branch.
+- **RapidOCR numbers (CI run 39, `f66f4b4`)**: packaged selftest warm-up 0.37 s, recognition 0.15 s;
+  the app folder grew from ~129 MB to ~338 MB (cv2.pyd 86 MB, onnxruntime ~44 MB, models 30 MB, numpy
+  OpenBLAS 20 MB); the CI artifact with setup.exe + portable zip is ~258 MB. Possible further trimming:
+  Pillow's AVIF plugin (7.5 MB), not done.
 
 ## In Progress / Next Steps
 
-- Nothing is mid-flight. Next version: bump `__version__`, add a `CHANGELOG.md` section, sync `main`
-  (when the owner asks), owner creates the release on the web.
-- Optional, not requested: switch GitHub's default branch to `main` (owner only); run CI once with the
-  Chinese OCR language pack (`workflow_dispatch`, `install_zh_ocr`); add screenshots to `README.md`.
+- Waiting for the owner to publish `v0.2.1` on the web, then check the tag run and the release assets.
+- Optional, not requested: switch GitHub's default branch to `main` (owner only); trim Pillow plugins.
 
 ## Key Decisions (recent, not yet reflected elsewhere)
 
@@ -40,12 +30,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
-- **App code unchanged since `0cc1811`** (later commits changed only docs and `ci.yml`):
-  - Linux: `ruff` clean, `mypy` 0 errors (40 files), `pytest` 246 passed / 1 skipped.
-  - Windows CI green on every run since except the v0.2.0 tag run (release-notes step, fixed in
-    `bb1ba10`); latest: run 36, the release build -- Windows unit tests, source selftest, 39 e2e
-    scenarios, PyInstaller build, bundle dependency check, packaged-exe selftest, installer
-    install/run/uninstall round trip, release upload.
+- **Latest verified code: `f66f4b4`** (the release commit only bumps the version):
+  - Linux: `ruff` clean, `mypy` 0 errors (40 files), `pytest` 253 passed / 1 skipped.
+  - Windows CI run 39 green: Windows unit tests, source selftest, 41 e2e scenarios (incl. a Chinese
+    snip through the app with RapidOCR and the worker-import audit), PyInstaller build, bundle
+    dependency check, packaged-exe selftest, installer install/run/uninstall round trip.
 - Documentation-only commits are pushed with `[skip ci]`.
 
 ## Open Questions / Risks
