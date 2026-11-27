@@ -6,7 +6,7 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Unreleased work on `claude/keen-mccarthy-czy855`** (HEAD `b10ad76`, after `v0.2.1` release `006c1d2`):
+- **Version**: `0.2.2` (bumped on 2026-11-26 and synced to `main`, ready to tag/publish `v0.2.2`).
   - Replaced the heavy Python RapidOCR stack (`rapidocr`, `onnxruntime`, `opencv-python-headless`,
     `numpy`, `Pillow`, `Shapely`, etc.) with the official native **RapidOCRLite** C ABI
     (`v5.0.0a16`, Apache-2.0, `rapidocrlite.dll` 3.3 MB / `librapidocrlite.so` 4.8 MB) + PP-OCRv6
@@ -21,13 +21,12 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
   - `setup.exe`: **61.30 MB** vs 108.41 MB (`v0.2.1`, **-47.11 MB / -43.5%**) vs 41.53 MB (`v0.2.0`, only +19.77 MB).
   - `portable.zip`: **77.80 MB** vs 150.36 MB (`v0.2.1`, **-72.56 MB / -48.3%**) vs 57.15 MB (`v0.2.0`, only +20.65 MB).
   - Packaged exe selftest OCR: load **0.15 s** (was 0.37 s), recognize **0.08 s** (was 0.15 s), `unloaded: true`.
-- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is still at `v0.2.1` (`006c1d2`) until
-  the owner asks to sync/release. `__version__` is still `0.2.1` (unreleased notes under `## 未发布` in `CHANGELOG.md`).
+- **Branches**: `claude/keen-mccarthy-czy855` and `main` are synced at the `Release 0.2.2` commit.
 
 ## In Progress / Next Steps
 
-- Nothing mid-flight; ready for the owner's review or next release (`v0.2.2`: bump `__version__`,
-  rename `## 未发布` in `CHANGELOG.md` to `## 0.2.2`, sync `main`, owner creates release tag on web).
+- Ready to publish `v0.2.2` release (tag `v0.2.2` on `main`; CI will build and attach `setup.exe`,
+  `portable.zip`, and the `CHANGELOG.md` release notes automatically).
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
