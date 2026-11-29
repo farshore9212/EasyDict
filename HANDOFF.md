@@ -6,33 +6,26 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Version**: `0.2.2` **released** 2026-11-27: tag `v0.2.2` on `43678cb` (created by the owner on the
-  web), tag CI run `45952843890` green, CI attached `Easydict-0.2.2-setup.exe` (61.3 MB) and
-  `Easydict-0.2.2-win-x64-portable.zip` (77.8 MB) plus the `CHANGELOG.md` notes.
-  - Replaced the heavy Python RapidOCR stack (`rapidocr`, `onnxruntime`, `opencv-python-headless`,
-    `numpy`, `Pillow`, `Shapely`, etc.) with native **RapidOCRLite** C ABI (`v5.0.0a16`, Apache-2.0)
-    + PP-OCRv6 `det_tiny` (1.74 MB) + `rec_small` (20.25 MB) + `ppocrv6_dict.txt` (0.07 MB), fetched
-    with SHA256 verification by `scripts/fetch_ocr_assets.py` into gitignored `easydict_win/resources/ocr/`.
-  - Decodes PNG directly via Qt `QImage.Format_RGB888`, disables `use_cls`, handles Windows non-ASCII
-    paths via `GetShortPathNameW` → `mbcs` → UTF-8, loads lazily on the worker thread with zero Python
-    imports, and unloads the C handle after 5 min idle (`RAPIDOCR_IDLE_UNLOAD_S = 300.0`) or on quit.
-- **Measured `v0.2.2` numbers vs `v0.2.1` (`006c1d2`) & `v0.2.0` (`2ab048c`)**:
-  - Unpacked `dist/Easydict`: **154.2 MB** (178 files) vs 337.9 MB (`v0.2.1`, **-54.4%**) vs 128.8 MB (`v0.2.0`).
-  - `setup.exe`: **61.3 MB** vs 108.4 MB (`v0.2.1`, **-43.5%**) vs 41.5 MB (`v0.2.0`).
-  - `portable.zip`: **77.8 MB** vs 150.4 MB (`v0.2.1`, **-48.3%**) vs 57.2 MB (`v0.2.0`).
-  - Packaged exe selftest OCR: load **0.15 s** (was 0.37 s), recognize **0.08 s** (was 0.15 s), `unloaded: true`.
-- **Previous releases**: `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
-- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is at `43678cb` (`v0.2.2`).
+- **Version `0.2.3` ready, awaiting the owner's release on the web**: `__version__` and `installer.iss`
+  bumped (`963c0a9`), `main` fast-forwarded to `a6e7ccc` (CI run 50, `46264404292`, green: Linux +
+  Windows tests, e2e, build, packaged selftest, installer round trip). The owner creates tag `v0.2.3`
+  (target `main`) under Releases; the tag's CI run attaches setup.exe + portable zip + notes.
+  - Contents: lines that continue a sentence are joined before translating (`ocr.continues_sentence` /
+    `ocr.join_soft_breaks`): OCR paragraph merging (not verse) and selected / clipboard text (not
+    code-like text). Owner's report: a web headline "Singapore, meet / your bridge to the / future of
+    money" was translated line by line. Typed input is left alone.
+  - CI: run 49 hit "Artifact storage quota has been hit" in upload-artifact (all tests had passed);
+    uploads are now `continue-on-error` with `retention-days` 7/14 (see `AGENTS.md`). Old artifacts
+    still count until they expire or are deleted in the Actions tab.
+- **Previous release**: `v0.2.2` (`43678cb`): native RapidOCRLite replaced the Python RapidOCR stack
+  (setup.exe 61.3 MB, portable zip 77.8 MB; details in `AGENTS.md` OCR section and `CHANGELOG.md`).
+- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is at `a6e7ccc`.
 
 ## In Progress / Next Steps
 
-- Unreleased (`CHANGELOG.md` `## 0.2.3`, `__version__` still `0.2.2`): lines that continue a sentence
-  are joined before translating (`ocr.continues_sentence` / `ocr.join_soft_breaks`): OCR paragraph
-  merging (not for verse) and selected / clipboard text (not for code-like text). Owner's report: a
-  web headline "Singapore, meet / your bridge to the / future of money" was translated line by line.
-  Rule: previous line ends with a letter (>= 2 words) or a comma/hyphen, next line starts lowercase,
-  not a list item. Typed input is left alone.
-- Next version: update `CHANGELOG.md`, bump `__version__` & `installer.iss`, sync `main`, tag on web.
+- Owner: publish `v0.2.3` on the web. Then check the tag's CI run; if it fails, fix on the branch, sync
+  `main`, and dispatch CI on `main` with `release_tag=v0.2.3` (see `AGENTS.md`).
+- After the release, set this file's status to "released" with the run id and file sizes.
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
@@ -45,12 +38,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
-- **Latest verified code: `43678cb` (`v0.2.2`)** (tag CI run `45952843890`, both jobs green):
-  - Linux (`1m27s`): `ruff` clean, `mypy` 0 errors (40 files), `pytest` 256 passed / 1 skipped.
-  - Windows (`5m57s`): `fetch_ocr_assets.py` OK, Windows `pytest` 254 passed / 3 skipped, source selftest
-    OK, 41/41 e2e scenarios passed (incl. `app_snip_chinese_with_rapidocr`, `rapidocr_merges_wrapped_lines`,
-    `no_first_imports_on_worker_threads`), PyInstaller build + `check_bundle.py` (135 binaries) OK,
-    packaged-exe selftest OK, installer silent install/run/uninstall round trip OK, release notes + assets published.
+- **Latest verified code: `a6e7ccc`** (= `main`, CI run 50 `46264404292`, both jobs green; run 49 on
+  `963c0a9` passed every test/build step and failed only on the artifact quota).
+  - Linux (this session): `ruff` clean, `mypy` 0 errors (40 files), `pytest` 258 passed / 1 skipped.
+  - Windows: unit tests, source selftest, e2e, PyInstaller build, bundle check, packaged selftest,
+    installer round trip all green.
 - Documentation-only commits are pushed with `[skip ci]`.
 
 ## Open Questions / Risks
