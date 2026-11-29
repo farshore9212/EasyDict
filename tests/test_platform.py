@@ -103,7 +103,7 @@ def test_merge_lines_keeps_real_line_breaks():
     unchanged(["File", "Edit", "Selection mode options", "View"])            # a menu: short labels
     unchanged(["Roses are red, and the sky is,", "Violets are blue, said the man.",
                "Sugar is sweet, as you know,", "And so are you."])           # verse: lines end with punctuation
-    unchanged(["Easydict for Windows version two", ("a small translator", 7)])   # centred title lines
+    unchanged(["Easydict for Windows version two", ("A small translator", 7)])   # centred title lines
     # a short last line ends the paragraph; list items start their own line
     steps = ["Steps to reproduce the problem on a new machine:", "1. Open the application and wait for the tray icon",
              "to appear in the notification area of the taskbar.", "2. Press the hotkey."]
@@ -128,6 +128,36 @@ def test_merge_lines_paragraph_gaps_and_rows():
     # fragments on one visual row (table cells) stay on one line
     row = [OcrLine("Name", 10, 10, 40, 14), OcrLine("Value", 200, 11, 50, 14), OcrLine("next", 10, 40, 40, 14)]
     assert merge_lines(row) == "Name Value\nnext"
+
+
+def test_merge_lines_joins_short_lines_that_continue_a_sentence():
+    from easydict_win.platform.ocr import merge_lines
+    # a headline wrapped into short ragged lines, then a subtitle (from a user's screenshot)
+    banner = ["Singapore, meet", "your bridge to the", "future of money", "One platform for crypto trading & investing."]
+    assert merge_lines(_layout(banner)) == ("Singapore, meet your bridge to the future of money\n"
+                                            "One platform for crypto trading & investing.")
+    centred = ["Easydict for Windows is", ("a small translator", 3)]
+    assert merge_lines(_layout(centred)) == "Easydict for Windows is a small translator"
+    # word lists, verse and paragraph gaps keep their breaks
+    assert merge_lines(_layout(["apple", "banana", "cherry"])) == "apple\nbanana\ncherry"
+    verse = ["The woods are lovely, dark and deep,", "but I have promises to keep,", "and miles to go before I sleep."]
+    assert merge_lines(_layout(verse)) == "\n".join(verse)
+    assert merge_lines(_layout(["A heading of the page", "body text starts here and", "goes on"], gaps={1})) == (
+        "A heading of the page\n\nbody text starts here and goes on")
+
+
+def test_join_soft_breaks():
+    from easydict_win.platform.ocr import join_soft_breaks as join
+    assert join("Singapore, meet\nyour bridge to the\nfuture of money\nOne platform for crypto trading.") == (
+        "Singapore, meet your bridge to the future of money\nOne platform for crypto trading.")
+    # PDF text: hyphenated words, commas, paragraphs; Cyrillic has letter case too
+    assert join("a long transla-\ntion of the text,\nwhich goes on\n\nnext paragraph") == (
+        "a long translation of the text, which goes on\n\nnext paragraph")
+    assert join("Привет тебе\nмир") == "Привет тебе мир"
+    # unchanged: new sentences, word lists, list items, Chinese, code
+    for text in ("First line.\nsecond line", "apple\nbanana", "Steps to take\n- open it\na) close it",
+                 "你好\n世界", "def f(x):\n    return x", "x = a\ny = b", "one line"):
+        assert join(text) == text
 
 
 def test_rapid_lines_groups_boxes_into_rows():

@@ -389,7 +389,7 @@ class EasydictApp(QObject):
             image = QImage(urls[0].toLocalFile())
         text = clipboard.text().strip() if image.isNull() else ""
         if text:
-            self._show_for_text(text)
+            self._show_for_text(ocr.join_soft_breaks(text))
             return
         if image.isNull() and mime is not None and mime.hasImage():
             image = clipboard.image()
@@ -412,7 +412,7 @@ class EasydictApp(QObject):
                 if not from_popup:
                     self.input_translate()  # nothing selected: fall back to input translate
                 return
-            self._show_for_text(text)
+            self._show_for_text(ocr.join_soft_breaks(text))
 
         self.run_bg(lambda: selection.get_selected_text(restore=restore), done)
 

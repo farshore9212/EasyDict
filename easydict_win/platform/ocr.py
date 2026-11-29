@@ -108,13 +108,49 @@ def _join_wrapped(a: str, b: str) -> str:
     return a + " " + b
 
 
+def continues_sentence(prev: str, cur: str) -> bool:
+    """Whether ``cur`` obviously continues the sentence of ``prev`` in a script that has
+    letter case (Latin, Greek, Cyrillic): ``prev`` stops mid-sentence, on a letter, comma or
+    hyphen, and ``cur`` starts with a lowercase letter. Short ragged lines (headlines, PDF
+    text, captions) wrap where the layout alone cannot tell a continuation from a new line.
+    A single word does not count as a sentence (word lists keep one word per line)."""
+    if not prev or not cur or not cur[0].islower() or _LIST_RE.match(cur):
+        return False
+    end = prev[:-1] if prev[-1] in ",-" else prev
+    if not end or not end[-1].isalpha() or _NOSPACE_RE.match(end[-1]):
+        return False
+    return end is not prev or len(prev.split()) >= 2
+
+
+# lines of code (indented, assignments, ending with a brace or semicolon) keep their breaks
+_CODE_RE = re.compile(r"^[ \t]+\S|[{};=]$|\s=\s", re.M)
+
+
+def join_soft_breaks(text: str) -> str:
+    """Join lines of copied text that continue the sentence of the previous line (see
+    ``continues_sentence``): text selected in PDFs and web pages often carries the visual
+    line breaks, which translation services translate as separate segments. Text that
+    looks like code is returned unchanged; empty lines (paragraphs) are kept."""
+    if "\n" not in text or _CODE_RE.search(text):
+        return text
+    out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if out and out[-1] and stripped and continues_sentence(out[-1], stripped):
+            out[-1] = _join_wrapped(out[-1], stripped)
+        else:
+            out.append(line.rstrip())
+    return "\n".join(out)
+
+
 def merge_lines(lines: list[OcrLine]) -> str:
     """Join OCR lines into paragraphs.
 
     A line continues the previous one when the layout wrapped it: the previous line
     reaches the right edge of the text (the next word would not have fit), is long
     enough to be prose, and the next line is not a list item, a new indented paragraph,
-    a centred line or separated by a larger gap. Wrapped lines are joined with a space
+    a centred line or separated by a larger gap -- or, whatever the layout, when the text
+    itself shows the sentence goes on (``continues_sentence``). Wrapped lines are joined with a space
     (nothing for Chinese/Japanese, and a trailing hyphen is removed); other lines keep
     their line break, paragraphs are separated by an empty line.
     """
@@ -150,6 +186,8 @@ def merge_lines(lines: list[OcrLine]) -> str:
                 return "para"
         elif gap > 2.0 * line_h or (gap > 1.6 * typical_gap and gap > 0.6 * line_h):
             return "para"
+        if not verse and continues_sentence(prev.text, cur.text):
+            return "wrap"                        # "meet" / "your bridge to the": language says so
         width = _units(prev.text)
         if verse or _LIST_RE.match(cur.text) or width < MIN_WRAPPED_UNITS:
             return "line"
