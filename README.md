@@ -31,7 +31,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 📚 单词查询显示**音标、发音、词性释义、词形变化、考试标签**（有道词典，免费）
 - 🤖 大模型翻译**流式输出**；单词可使用“词典模式”给出音标、释义和例句
 - 🔊 发音：有道在线真人发音（英文）+ Windows 系统语音（其他语言）
-- 📸 OCR：内置离线的 **RapidOCR**（PaddleOCR 模型，中文、中英混排识别准确，无需联网），韩文、俄文等其他语言自动改用 Windows 系统 OCR；自动把排版换行的文字**合并成段落**
+- 📸 OCR：内置离线的 **RapidOCR**（原生 RapidOCRLite 引擎 + PaddleOCR PP-OCRv6 模型，中文、中英混排和日文识别准确，无需联网，空闲 5 分钟自动释放模型内存），韩文、俄文等其他语言自动改用 Windows 系统 OCR；自动把排版换行的文字**合并成段落**
 - 🌓 浅色 / 深色主题（跟随系统），多显示器、高 DPI
 - 🕘 **查询历史与收藏**：自动记录查过的内容（只保存在本机），可搜索、收藏、重新查询、导出 CSV，也可以在设置中关闭
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
@@ -81,10 +81,11 @@ cd EasyDict
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+python scripts/fetch_ocr_assets.py   # 下载离线 RapidOCRLite 引擎与 PP-OCRv6 模型（可选；不下载则用 Windows OCR）
 python -m easydict_win
 ```
 
-Python 3.10+。RapidOCR（`rapidocr` + `onnxruntime`）已包含在 `requirements.txt` 中。
+Python 3.10+。发布版安装包和便携版已内置离线 OCR 文件，开箱即用。
 
 ## 窗口内快捷键
 
@@ -134,6 +135,7 @@ Python 3.10+。RapidOCR（`rapidocr` + `onnxruntime`）已包含在 `requirement
 
 ```powershell
 pip install -r requirements.txt -r requirements-dev.txt   # 加 -c constraints.txt 可安装与发布版完全相同的依赖版本
+python scripts/fetch_ocr_assets.py        # 下载离线 RapidOCRLite 引擎与 PP-OCRv6 模型（打包前必需）
 python -m pytest -q                       # 单元测试（Linux 上设置 QT_QPA_PLATFORM=offscreen）
 ruff check easydict_win tests scripts      # lint
 mypy easydict_win                          # 类型检查

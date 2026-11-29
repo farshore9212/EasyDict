@@ -1,10 +1,10 @@
 """Recognise a screenshot through the app's OCR path in a fresh interpreter and print, as JSON,
 the text and every module imported for the first time on the OCR worker thread.
 
-RapidOCR imports ~25 modules lazily while loading its ONNX models and decoding the first image
-(PIL plugins, the onnxruntime engine module, decimal, subprocess...). With PySide loaded such
-imports on a worker thread raced with the GC on the GUI thread (access violation on Windows),
-so EasydictApp._ocr_image calls ocr.preload() and ocr.warm_up_rapidocr() on the GUI thread first.
+With PySide loaded, first imports on a worker thread raced with the GC on the GUI thread (access
+violation on Windows). Native RapidOCRLite runs purely in C++ via ctypes + Qt QImage, so
+EasydictApp._ocr_image only calls ocr.preload() on the GUI thread and lets the worker thread load
+the ONNX models lazily without importing any Python modules.
 Network access is blocked: the bundled models must be used, nothing downloaded.
 """
 
@@ -46,11 +46,9 @@ painter.drawText(QRect(0, 0, 720, 120), Qt.AlignmentFlag.AlignCenter, TEXT)
 painter.end()
 png = image_to_png(img)
 
-# exactly what EasydictApp._ocr_image does on the GUI thread
+# exactly what EasydictApp._ocr_image does on the GUI thread (no blocking model load)
 ocr.preload("rapidocr")
-ocr.warm_up_rapidocr()
-engine = ocr._rapid_engine
-models_loaded = {name: getattr(engine, name, None) is not None for name in ("text_det", "text_cls", "text_rec")}
+loaded_before = ocr.rapidocr_loaded()
 
 worker_imports: list[str] = []
 
@@ -74,5 +72,9 @@ def work():
 t = threading.Thread(target=work, name="ocr-worker")
 t.start()
 t.join(120)
-print(json.dumps({"result": result, "worker_imports": sorted(set(worker_imports)), "models_loaded": models_loaded},
-                 ensure_ascii=False))
+print(json.dumps({
+    "result": result,
+    "worker_imports": sorted(set(worker_imports)),
+    "loaded_before": loaded_before,
+    "loaded_after": ocr.rapidocr_loaded(),
+}, ensure_ascii=False))

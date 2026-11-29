@@ -20,3 +20,6 @@ coverage.xml
 .cursor/
 .windsurf/
 .aider*
+
+# Downloaded offline OCR native library and ONNX models (see scripts/fetch_ocr_assets.py)
+easydict_win/resources/ocr/
