@@ -6,26 +6,22 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Version `0.2.3` ready, awaiting the owner's release on the web**: `__version__` and `installer.iss`
-  bumped (`963c0a9`), `main` fast-forwarded to `a6e7ccc` (CI run 50, `46264404292`, green: Linux +
-  Windows tests, e2e, build, packaged selftest, installer round trip). The owner creates tag `v0.2.3`
-  (target `main`) under Releases; the tag's CI run attaches setup.exe + portable zip + notes.
+- **Version `0.2.3` released** 2026-11-29: tag `v0.2.3` on `a6e7ccc` (= `main`, created by the owner on
+  the web), tag CI run 52 (`46266676860`) green, CI attached `Easydict-0.2.3-setup.exe` (61.3 MB) and
+  `Easydict-0.2.3-win-x64-portable.zip` (77.8 MB) plus the `CHANGELOG.md` notes.
   - Contents: lines that continue a sentence are joined before translating (`ocr.continues_sentence` /
     `ocr.join_soft_breaks`): OCR paragraph merging (not verse) and selected / clipboard text (not
     code-like text). Owner's report: a web headline "Singapore, meet / your bridge to the / future of
     money" was translated line by line. Typed input is left alone.
-  - CI: run 49 hit "Artifact storage quota has been hit" in upload-artifact (all tests had passed);
-    uploads are now `continue-on-error` with `retention-days` 7/14 (see `AGENTS.md`). Old artifacts
-    still count until they expire or are deleted in the Actions tab.
-- **Previous release**: `v0.2.2` (`43678cb`): native RapidOCRLite replaced the Python RapidOCR stack
-  (setup.exe 61.3 MB, portable zip 77.8 MB; details in `AGENTS.md` OCR section and `CHANGELOG.md`).
-- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is at `a6e7ccc`.
+  - CI: the Actions artifact storage quota was full on 2026-11-29; uploads are `continue-on-error` with
+    `retention-days` 7/14 (see `AGENTS.md`). In run 52 the uploads succeeded again.
+- **Previous releases**: `v0.2.2` (`43678cb`, native RapidOCRLite), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
+- **Branches**: work is on `claude/keen-mccarthy-czy855`; `main` is at `a6e7ccc` (`v0.2.3`).
 
 ## In Progress / Next Steps
 
-- Owner: publish `v0.2.3` on the web. Then check the tag's CI run; if it fails, fix on the branch, sync
-  `main`, and dispatch CI on `main` with `release_tag=v0.2.3` (see `AGENTS.md`).
-- After the release, set this file's status to "released" with the run id and file sizes.
+- Nothing mid-flight. Next version: add a `## 0.2.4` section to `CHANGELOG.md` with the first
+  user-visible change, bump `__version__` & `installer.iss`, sync `main`, owner tags on the web.
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
@@ -38,7 +34,7 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
-- **Latest verified code: `a6e7ccc`** (= `main`, CI run 50 `46264404292`, both jobs green; run 49 on
+- **Latest verified code: `a6e7ccc`** (= `main` = `v0.2.3`; CI run 50 `46264404292` and tag run 52 `46266676860` green; run 49 on
   `963c0a9` passed every test/build step and failed only on the artifact quota).
   - Linux (this session): `ruff` clean, `mypy` 0 errors (40 files), `pytest` 258 passed / 1 skipped.
   - Windows: unit tests, source selftest, e2e, PyInstaller build, bundle check, packaged selftest,
