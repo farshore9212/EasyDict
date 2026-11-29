@@ -26,8 +26,13 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Nothing mid-flight. Next version: develop on `claude/keen-mccarthy-czy855`, update `CHANGELOG.md`,
-  bump `__version__` & `installer.iss`, sync `main`, and tag on web.
+- Unreleased (`CHANGELOG.md` `## 0.2.3`, `__version__` still `0.2.2`): lines that continue a sentence
+  are joined before translating (`ocr.continues_sentence` / `ocr.join_soft_breaks`): OCR paragraph
+  merging (not for verse) and selected / clipboard text (not for code-like text). Owner's report: a
+  web headline "Singapore, meet / your bridge to the / future of money" was translated line by line.
+  Rule: previous line ends with a letter (>= 2 words) or a comma/hyphen, next line starts lowercase,
+  not a list item. Typed input is left alone.
+- Next version: update `CHANGELOG.md`, bump `__version__` & `installer.iss`, sync `main`, tag on web.
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
