@@ -192,18 +192,25 @@ jobs:
           if (Test-Path "$app\Easydict.exe") { throw "files left after uninstall" }
           "installer round trip OK"
 
+      # Artifacts are a convenience (the release attaches dist/ directly): a full artifact storage
+      # quota must not fail the job and skip the release.
       - name: Upload test reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: test-reports
+          retention-days: 14
           path: |
             selftest-*.json
             e2e-report.json
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload build
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
         with:
           name: Easydict-${{ env.VERSION }}-windows
+          retention-days: 7
           path: |
             dist/*.zip
             dist/*-setup.exe

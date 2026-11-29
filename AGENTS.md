@@ -353,6 +353,11 @@ Grouped by area; add new ones to the matching group.
 
 ### Testing and CI
 
+- The repository's Actions artifact storage quota can fill up (each build artifact is ~140 MB;
+  "Artifact storage quota has been hit" on 2026-11-29). The upload steps in `ci.yml` are
+  `continue-on-error` with short `retention-days`, so a full quota does not fail the job and skip the
+  release (which attaches `dist/` directly, not the artifact).
+
 - Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
   then run them): several "passing" checks here originally could not fail.
 - Qt's offscreen platform has no real fonts on Windows (text is far wider than on screen), and the default
