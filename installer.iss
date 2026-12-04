@@ -1,6 +1,6 @@
-; Inno Setup script. Build after PyInstaller:  iscc /DAppVersion=0.2.3 installer.iss
+; Inno Setup script. Build after PyInstaller:  iscc /DAppVersion=0.2.4 installer.iss
 #ifndef AppVersion
-  #define AppVersion "0.2.3"
+  #define AppVersion "0.2.4"
 #endif
 
 [Setup]
