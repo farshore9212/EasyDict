@@ -20,8 +20,18 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Nothing mid-flight. Next version: add a `## 0.2.4` section to `CHANGELOG.md` with the first
-  user-visible change, bump `__version__` & `installer.iss`, sync `main`, owner tags on the web.
+- Unreleased (`CHANGELOG.md` `## 0.2.4`, `__version__` still `0.2.3`): mouse selection gestures read with
+  Raw Input instead of a `WH_MOUSE_LL` hook (`fd001cd`). Owner's report: after saving the settings the
+  cursor stuttered and jumped; checking services in the settings felt slow. Cause: Windows waits for the
+  hook's Python callback on every mouse event and the callback needs the GIL (held by the GUI thread while
+  re-polishing widgets). e2e `cursor_not_delayed_while_app_is_busy` (probe process, GUI thread holding the
+  GIL for 1.5 s): old code max 312 ms / avg 26.9 ms per cursor move (run `47391630231`, failed as
+  expected), new code max 0 ms / avg 0.2 ms (run `47392502119`, whole run green, 42 e2e scenarios).
+- Open: owner reported that the enabled Youdao translate service (`youdao`) "did not take effect". The
+  code path selects it for sentences and words (checked locally); waiting for the owner to say whether a
+  card appears (it is last in the order) and what error it shows. Possible improvement: readable Youdao
+  error codes (108 invalid app ID, 110 no bound service instance, 202 signature, 401 overdue, 411 rate).
+- Next version: bump `__version__` & `installer.iss`, sync `main`, owner tags on the web.
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
