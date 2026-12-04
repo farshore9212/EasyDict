@@ -34,6 +34,29 @@ def test_input_struct_size():
     assert ctypes.sizeof(win32.INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
 
 
+def test_raw_input_struct_layout():
+    import ctypes
+    # GetRawInputData / RegisterRawInputDevices check the sizes; layouts as in winuser.h
+    x64 = ctypes.sizeof(ctypes.c_void_p) == 8
+    assert ctypes.sizeof(win32.RAWINPUTDEVICE) == (16 if x64 else 12)
+    assert ctypes.sizeof(win32.RAWINPUTHEADER) == (24 if x64 else 16)
+    assert ctypes.sizeof(win32.RAWMOUSE) == 24 and win32.RAWMOUSE.usButtonFlags.offset == 4
+    assert ctypes.sizeof(win32.RAWINPUT) == (48 if x64 else 40)
+
+
+def test_raw_button_events():
+    ev = win32.raw_button_events
+    assert ev(0) == []                                        # a move
+    assert ev(win32.RI_MOUSE_LEFT_BUTTON_DOWN) == [win32.WM_LBUTTONDOWN]
+    assert ev(win32.RI_MOUSE_LEFT_BUTTON_UP) == [win32.WM_LBUTTONUP]
+    assert ev(win32.RI_MOUSE_RIGHT_BUTTON_DOWN | win32.RI_MOUSE_MIDDLE_BUTTON_DOWN) == [
+        win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN]
+    # a press and its release in one packet: the press first
+    assert ev(win32.RI_MOUSE_LEFT_BUTTON_UP | win32.RI_MOUSE_LEFT_BUTTON_DOWN) == [
+        win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP]
+    assert ev(0x0400) == []                                   # wheel (RI_MOUSE_WHEEL)
+
+
 def test_gesture_drag():
     d = SelectionGestureDetector(500)
     d.on_down(100, 100, (0, 0, 800, 600), True)

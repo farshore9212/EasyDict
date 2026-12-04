@@ -114,8 +114,8 @@ ruff, mypy, pytest + coverage summary) gates job `windows`:
 
 1. (manual dispatch with `install_zh_ocr` only) Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
 4. `scripts/e2e_windows.py` — drives real keyboard/mouse input (SendInput) against Notepad and the full
-`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures and hook
-recovery, popup focus, in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners,
+`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures, raw input
+recovery and cursor latency while busy, popup focus, in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners,
 screenshot OCR incl. paragraph merging, clipboard images, history window, settings save and layout in both
 languages, encrypted secrets, single instance), 5. PyInstaller build (prints `pip freeze`, checks the exe
 version resource), bundle dependency check and size report, `--selftest` of the packaged exe, 6. zip +
@@ -250,12 +250,17 @@ Grouped by area; add new ones to the matching group.
 
 - ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
   which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
-- The `WH_MOUSE_LL` callback must stay fast and must not send cross-process messages; it always calls
-  `CallNextHookEx`. Gestures are judged against the window under the cursor (`root_window_at`), not the
+- **Never use a `WH_MOUSE_LL` hook with a Python callback.** Windows waits for the callback on every mouse
+  event and the callback needs the GIL, so whenever the app was busy (saving the settings re-polishes every
+  widget in one C++ call that holds the GIL) the cursor stuttered and jumped. `mouse_hook` reads the
+  buttons with Raw Input (`RIDEV_INPUTSINK` on a message-only window): posted messages, so being late only
+  delays the gesture, and `MSG.pt` still says where the click was. e2e `cursor_not_delayed_while_app_is_busy`
+  measures the cursor latency from a separate process while the GUI thread holds the GIL.
+- Raw input has one target window per device class and process: a later registration silently takes the
+  mouse away. `mouse_hook.HookWatchdog` (cursor moved but no events arrived) registers again, rate limited
+  because the cursor also moves without input (`SetCursorPos`); a stopping watcher unregisters only if it
+  is still the target. Gestures are judged against the window under the cursor (`root_window_at`), not the
   foreground window, and presses outside the client area (title bar/borders) are ignored.
-- Windows silently removes a slow `WH_MOUSE_LL` hook. `mouse_hook.HookWatchdog` (cursor moved but the hook
-  counted no events) reinstalls it, rate limited because the cursor also moves without hook events
-  (elevated windows, `SetCursorPos`).
 - Selection capture = back up clipboard → simulate Ctrl+C → wait for the clipboard sequence number →
   read → restore. If the backup fails or is too large, `backup_clipboard()` returns `None` and the
   clipboard must not be restored (restoring would wipe user data).

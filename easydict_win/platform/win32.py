@@ -45,8 +45,18 @@ VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = 0xA0, 0xA1,
 VK_C = 0x43
 VK_DUMMY = 0xFF  # unassigned; used to stop a lone Alt release from opening menus
 
-WH_MOUSE_LL = 14
-HC_ACTION = 0
+# Raw Input: mouse buttons are reported asynchronously (posted messages), so a busy
+# Python process never delays the system cursor -- unlike a WH_MOUSE_LL hook, whose
+# callback Windows waits for on every mouse event.
+WM_INPUT = 0x00FF
+RID_INPUT = 0x10000003
+RIM_TYPEMOUSE = 0
+RIDEV_REMOVE = 0x00000001
+RIDEV_INPUTSINK = 0x00000100
+HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE = 0x01, 0x02
+HWND_MESSAGE = -3
+RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP = 0x0001, 0x0002
+RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN = 0x0004, 0x0010
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
@@ -86,9 +96,31 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", _DWORD), ("u", _INPUTUNION)]
 
 
-class MSLLHOOKSTRUCT(ctypes.Structure):
-    _fields_ = [("pt", wt.POINT), ("mouseData", wt.DWORD), ("flags", wt.DWORD),
-                ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+class RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [("usUsagePage", _WORD), ("usUsage", _WORD), ("dwFlags", _DWORD), ("hwndTarget", HANDLE)]
+
+
+class RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [("dwType", _DWORD), ("dwSize", _DWORD), ("hDevice", HANDLE), ("wParam", ULONG_PTR)]
+
+
+class RAWMOUSE(ctypes.Structure):
+    # ulButtons is a union with (usButtonFlags, usButtonData); spelled out flat
+    _fields_ = [("usFlags", _WORD), ("_pad", _WORD), ("usButtonFlags", _WORD), ("usButtonData", _WORD),
+                ("ulRawButtons", _DWORD), ("lLastX", _LONG), ("lLastY", _LONG), ("ulExtraInformation", _DWORD)]
+
+
+class RAWINPUT(ctypes.Structure):
+    # the union's other members (RAWKEYBOARD, RAWHID) are not read; RAWMOUSE is the largest
+    _fields_ = [("header", RAWINPUTHEADER), ("mouse", RAWMOUSE)]
+
+
+def raw_button_events(button_flags: int) -> list[int]:
+    """The WM_* button messages a RAWMOUSE ``usButtonFlags`` value stands for, in the
+    order they happened when one packet carries several (presses before the release)."""
+    table = ((RI_MOUSE_LEFT_BUTTON_DOWN, WM_LBUTTONDOWN), (RI_MOUSE_RIGHT_BUTTON_DOWN, WM_RBUTTONDOWN),
+             (RI_MOUSE_MIDDLE_BUTTON_DOWN, WM_MBUTTONDOWN), (RI_MOUSE_LEFT_BUTTON_UP, WM_LBUTTONUP))
+    return [msg for flag, msg in table if button_flags & flag]
 
 
 class CURSORINFO(ctypes.Structure):
@@ -98,7 +130,6 @@ class CURSORINFO(ctypes.Structure):
 # Win32 DLL handles; None on other platforms (callers check IS_WINDOWS first).
 user32: Any = None
 kernel32: Any = None
-LowLevelMouseProc: Any = None
 dwmapi: Any = None
 
 # Spelled out (not IS_WINDOWS) so type checkers skip this block on other platforms.
@@ -109,8 +140,6 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
         dwmapi = ctypes.WinDLL("dwmapi")
     except OSError:  # pragma: no cover - dwmapi exists on every supported Windows
         dwmapi = None
-
-    LowLevelMouseProc = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
 
     def _sig(fn, restype, *argtypes):
         fn.restype = restype
@@ -125,9 +154,13 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(user32.PostThreadMessageW, wt.BOOL, wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM)
     _sig(user32.SendInput, wt.UINT, wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
     _sig(user32.GetAsyncKeyState, wt.SHORT, ctypes.c_int)
-    _sig(user32.SetWindowsHookExW, HANDLE, ctypes.c_int, LowLevelMouseProc, wt.HINSTANCE, wt.DWORD)
-    _sig(user32.UnhookWindowsHookEx, wt.BOOL, HANDLE)
-    _sig(user32.CallNextHookEx, LRESULT, HANDLE, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+    _sig(user32.RegisterRawInputDevices, wt.BOOL, ctypes.POINTER(RAWINPUTDEVICE), wt.UINT, wt.UINT)
+    _sig(user32.GetRegisteredRawInputDevices, wt.UINT, ctypes.POINTER(RAWINPUTDEVICE),
+         ctypes.POINTER(wt.UINT), wt.UINT)
+    _sig(user32.GetRawInputData, wt.UINT, HANDLE, wt.UINT, ctypes.c_void_p, ctypes.POINTER(wt.UINT), wt.UINT)
+    _sig(user32.CreateWindowExW, wt.HWND, wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+         ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID)
+    _sig(user32.DestroyWindow, wt.BOOL, wt.HWND)
     _sig(user32.GetForegroundWindow, wt.HWND)
     _sig(user32.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
     _sig(user32.GetWindowThreadProcessId, wt.DWORD, wt.HWND, ctypes.POINTER(wt.DWORD))
@@ -171,6 +204,40 @@ def last_error() -> int:
     return 0
 
 
+def register_raw_mouse(hwnd: int) -> bool:
+    """Deliver the mouse's raw input (buttons, also while in the background) to ``hwnd``.
+    One target per device class and process: a later registration replaces this one."""
+    dev = RAWINPUTDEVICE(HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_INPUTSINK, hwnd)
+    return bool(user32.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(RAWINPUTDEVICE)))
+
+
+def raw_mouse_target() -> int:
+    """The window this process's mouse raw input goes to (0: none registered)."""
+    count = wt.UINT(8)
+    devs = (RAWINPUTDEVICE * 8)()
+    n = user32.GetRegisteredRawInputDevices(devs, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICE))
+    for dev in devs[:n if n != 0xFFFFFFFF else 0]:
+        if (dev.usUsagePage, dev.usUsage) == (HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE):
+            return int(dev.hwndTarget or 0)
+    return 0
+
+
+def unregister_raw_mouse() -> bool:
+    dev = RAWINPUTDEVICE(HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_REMOVE, None)
+    return bool(user32.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(RAWINPUTDEVICE)))
+
+
+def read_raw_mouse(lparam: int) -> int | None:
+    """``usButtonFlags`` of the WM_INPUT message's mouse packet (None: not a mouse packet)."""
+    raw = RAWINPUT()
+    size = wt.UINT(ctypes.sizeof(raw))
+    got = user32.GetRawInputData(lparam, RID_INPUT, ctypes.byref(raw), ctypes.byref(size),
+                                 ctypes.sizeof(RAWINPUTHEADER))
+    if got in (0, 0xFFFFFFFF) or raw.header.dwType != RIM_TYPEMOUSE:
+        return None
+    return int(raw.mouse.usButtonFlags)
+
+
 def root_window_at(x: int, y: int) -> tuple[int, tuple[int, int, int, int], int]:
     """(hwnd, rect, pid) of the top-level window under a screen point."""
     if not IS_WINDOWS:
@@ -184,7 +251,7 @@ def root_window_at(x: int, y: int) -> tuple[int, tuple[int, int, int, int], int]
 def in_client_area(hwnd, x: int, y: int) -> bool:
     """False for title bars, borders and the menu bar (non-client area).
 
-    Uses no window messages, so it is safe inside a low-level hook.
+    Uses no window messages (no cross-process sends from the mouse thread).
     """
     if not IS_WINDOWS or not hwnd:
         return True

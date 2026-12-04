@@ -425,9 +425,9 @@ def _():
     return info
 
 
-@scenario("mouse_hook_reinstalled_after_windows_drops_it")
+@scenario("mouse_input_reregistered_after_losing_it")
 def _():
-    # Windows removes a low-level hook whose callback was too slow, without any error.
+    # Raw input has one target per process: another registration silently takes it away.
     from easydict_win.platform.mouse_hook import MouseSelectionWatcher
     w = MouseSelectionWatcher()
     gestures = []
@@ -441,10 +441,10 @@ def _():
     mouse_move(x + 30, y)
     pump(0.2)
     false_alarm = w.check_alive()                       # moved and the hook saw it
-    removed = bool(user32.UnhookWindowsHookEx(w._hook))
+    removed = win32.unregister_raw_mouse() and win32.raw_mouse_target() == 0
     drag(x, y, x + 150, y)
     pump(0.6)
-    blind = not gestures                                # the removed hook sees nothing
+    blind = not gestures                                # nothing arrives without the registration
     reinstalled = w.check_alive()                       # cursor moved, no events: reinstall
     pump(0.6)
     drag(x, y, x + 150, y)

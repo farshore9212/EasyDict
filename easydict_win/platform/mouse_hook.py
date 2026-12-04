@@ -1,5 +1,11 @@
-"""Low-level mouse hook that recognises "text was probably selected" gestures:
-drag-select and double/triple click. Used for the floating query icon."""
+"""Recognises "text was probably selected" mouse gestures (drag-select and double/triple
+click) anywhere on the desktop. Used for the floating query icon.
+
+The mouse buttons are read with Raw Input (``RIDEV_INPUTSINK``), not a ``WH_MOUSE_LL``
+hook: Windows waits for a low-level hook's callback on every mouse event, and a Python
+callback needs the GIL, so whenever the app was busy (re-polishing every widget after the
+settings were saved...) the cursor stuttered and then jumped. Raw input is posted to this
+thread's queue instead; being late only delays the gesture, never the cursor."""
 
 from __future__ import annotations
 
@@ -26,14 +32,15 @@ REINSTALL_MAX_INTERVAL_S = 600.0
 
 
 class HookWatchdog:
-    """Detects a low-level hook that Windows removed.
+    """Detects mouse input that stopped arriving.
 
-    Windows silently drops a ``WH_MOUSE_LL`` hook whose callback was too slow (a busy
-    Python process is enough) -- no error, the callbacks just stop. Sampled periodically:
-    the cursor moved since the last sample but the hook saw no event at all => dead.
-    The cursor can also move without hook events (``SetCursorPos``, over the window of an
-    elevated program, where reinstalling does not help), so reinstalling is rate limited
-    and backs off until events are seen again.
+    Raw input has one target window per device class and process, so another registration
+    in the process (a library, a second watcher) silently takes the mouse away -- no error,
+    the messages just stop. (The former ``WH_MOUSE_LL`` hook was dropped by Windows the same
+    way when its callback was slow.) Sampled periodically: the cursor moved since the last
+    sample but no event arrived at all => dead. The cursor can also move without events
+    (``SetCursorPos``), so reinstalling is rate limited and backs off until events are seen
+    again.
     """
 
     def __init__(self, min_interval: float = REINSTALL_MIN_INTERVAL_S,
@@ -126,8 +133,7 @@ class MouseSelectionWatcher(QObject):
         super().__init__(parent)
         self._thread: threading.Thread | None = None
         self._thread_id = 0
-        self._proc = None
-        self._hook = None
+        self._hwnd = 0
         self._own_pid = os.getpid()
         self._events = [0]            # hook callbacks of any kind, counted on the hook thread
         self.reinstalls = 0
@@ -178,7 +184,7 @@ class MouseSelectionWatcher(QObject):
         pos = QCursor.pos()
         if not self._watchdog.should_reinstall((pos.x(), pos.y()), events, time.monotonic(), self.running):
             return False
-        log.warning("mouse hook stopped receiving events; reinstalling it")
+        log.warning("mouse input stopped arriving; registering for it again")
         self._remove()
         self._install()
         self.reinstalls += 1
@@ -191,10 +197,10 @@ class MouseSelectionWatcher(QObject):
 
         state = {"hwnd": 0, "pid": 0, "client": True}
 
-        def handle(wparam: int, x: int, y: int) -> None:
-            if wparam in (win32.WM_LBUTTONDOWN, win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN):
+        def handle(msg: int, x: int, y: int) -> None:
+            if msg in (win32.WM_LBUTTONDOWN, win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN):
                 self.pressed.emit(x, y)
-            if wparam == win32.WM_LBUTTONDOWN:
+            if msg == win32.WM_LBUTTONDOWN:
                 # Track the window under the cursor (not the foreground window: a click
                 # into an inactive window changes the foreground between down and up).
                 hwnd, rect, pid = win32.root_window_at(x, y)
@@ -204,7 +210,7 @@ class MouseSelectionWatcher(QObject):
                 # comparison alone cannot catch them.
                 state["client"] = win32.in_client_area(hwnd, x, y)
                 detector.on_down(x, y, rect, win32.cursor_is_ibeam(), hwnd=hwnd)
-            elif wparam == win32.WM_LBUTTONUP:
+            elif msg == win32.WM_LBUTTONUP:
                 rect = win32.window_rect(state["hwnd"])  # same window: moved/resized => window drag
                 g = detector.on_up(x, y, rect, time.monotonic(), hwnd=state["hwnd"])
                 if state["pid"] == own_pid or not state["client"]:
@@ -213,32 +219,35 @@ class MouseSelectionWatcher(QObject):
                     self.gesture.emit(x, y, detector.down_ibeam or win32.cursor_is_ibeam())
 
         events = self._events
-
-        @win32.LowLevelMouseProc
-        def proc(n_code, wparam, lparam):
-            events[0] += 1  # every event, moves included: proof of life for the watchdog
-            if n_code == win32.HC_ACTION and wparam in (win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP,
-                                                        win32.WM_RBUTTONDOWN, win32.WM_MBUTTONDOWN):
-                try:
-                    info = ctypes.cast(lparam, ctypes.POINTER(win32.MSLLHOOKSTRUCT)).contents
-                    handle(int(wparam), info.pt.x, info.pt.y)
-                except Exception:  # never break the system mouse
-                    log.exception("mouse hook error")
-            return user32.CallNextHookEx(None, n_code, wparam, lparam)
-
-        self._proc = proc  # keep alive
         msg = wt.MSG()
-        user32.PeekMessageW(ctypes.byref(msg), None, win32.WM_USER, win32.WM_USER, win32.PM_NOREMOVE)
+        # A message-only window of a predefined class: its window procedure passes WM_INPUT
+        # on to DefWindowProc, which frees the raw input handle.
+        hwnd = user32.CreateWindowExW(0, "STATIC", "Easydict mouse", 0, 0, 0, 0, 0,
+                                      wt.HWND(win32.HWND_MESSAGE), None, None, None)
         self._thread_id = win32.kernel32.GetCurrentThreadId()
-        hook = user32.SetWindowsHookExW(win32.WH_MOUSE_LL, proc, win32.kernel32.GetModuleHandleW(None), 0)
-        self._hook = hook
+        self._hwnd = int(hwnd or 0)
+        ok = bool(hwnd) and win32.register_raw_mouse(hwnd)
         ready.set()
-        if not hook:
-            log.error("SetWindowsHookEx failed: %s", win32.last_error())
+        if not ok:
+            log.error("could not register for raw mouse input: %s", win32.last_error())
+            if hwnd:
+                user32.DestroyWindow(hwnd)
             return
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == win32.WM_INPUT:
+                    events[0] += 1  # every packet, moves included: proof of life for the watchdog
+                    try:
+                        # read before dispatching: DefWindowProc frees the data
+                        flags = win32.read_raw_mouse(msg.lParam)
+                        # msg.pt: where the cursor was when the input happened, however late we are
+                        for m in win32.raw_button_events(flags or 0):
+                            handle(m, msg.pt.x, msg.pt.y)
+                    except Exception:
+                        log.exception("mouse input error")
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
-            user32.UnhookWindowsHookEx(hook)  # fails harmlessly if Windows already removed it
+            if win32.raw_mouse_target() == int(hwnd):  # not a newer watcher's registration
+                win32.unregister_raw_mouse()
+            user32.DestroyWindow(hwnd)

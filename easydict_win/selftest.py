@@ -210,7 +210,7 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         running = w.running
         w.stop()
         assert running
-        return "hook installed"
+        return "raw mouse input registered"
 
     _check(results, "mouse_hook", mouse_hook)
 
