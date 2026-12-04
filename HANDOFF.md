@@ -20,18 +20,17 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Unreleased (`CHANGELOG.md` `## 0.2.4`, `__version__` still `0.2.3`): mouse selection gestures read with
-  Raw Input instead of a `WH_MOUSE_LL` hook (`fd001cd`). Owner's report: after saving the settings the
-  cursor stuttered and jumped; checking services in the settings felt slow. Cause: Windows waits for the
-  hook's Python callback on every mouse event and the callback needs the GIL (held by the GUI thread while
-  re-polishing widgets). e2e `cursor_not_delayed_while_app_is_busy` (probe process, GUI thread holding the
-  GIL for 1.5 s): old code max 312 ms / avg 26.9 ms per cursor move (run `47391630231`, failed as
-  expected), new code max 0 ms / avg 0.2 ms (run `47392502119`, whole run green, 42 e2e scenarios).
+- **`0.2.4` ready, awaiting the owner's release on the web**: version bumped in `c1d8845`, CI run
+  `47394886433` green (Linux + Windows, e2e, build, packaged selftest, installer round trip), `main`
+  fast-forwarded to `c1d8845`. Owner: Releases → Draft a new release → tag `v0.2.4`, target `main`.
+  Contents: mouse selection gestures read with Raw Input instead of a `WH_MOUSE_LL` hook. Owner's report:
+  the cursor stuttered and jumped after saving the settings, and checking services felt slow. e2e
+  `cursor_not_delayed_while_app_is_busy`: old code max 312 ms per cursor move, new code 0 ms.
 - Open: owner reported that the enabled Youdao translate service (`youdao`) "did not take effect". The
   code path selects it for sentences and words (checked locally); waiting for the owner to say whether a
   card appears (it is last in the order) and what error it shows. Possible improvement: readable Youdao
   error codes (108 invalid app ID, 110 no bound service instance, 202 signature, 401 overdue, 411 rate).
-- Next version: bump `__version__` & `installer.iss`, sync `main`, owner tags on the web.
+- After the release: set this file's status to "released" with the tag run id and file sizes.
 
 ## Key Decisions (recent, recorded in `AGENTS.md`)
 
