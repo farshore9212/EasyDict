@@ -457,6 +457,62 @@ def _():
     return info
 
 
+# Runs in a separate process: a thread of this process would wait for the GIL too.
+# Moves the cursor with SendInput and measures how long until it really moved.
+CURSOR_PROBE = r"""
+import ctypes, json, sys, time
+from ctypes import wintypes as wt
+u = ctypes.WinDLL("user32")
+class MI(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("data", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("extra", ctypes.c_size_t)]
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("mi", MI)]   # 40 bytes on x64, like win32.INPUT
+x, y, seconds = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+pt = wt.POINT()
+lat, end, i = [], time.perf_counter() + seconds, 0
+while time.perf_counter() < end:
+    u.GetCursorPos(ctypes.byref(pt))
+    before = (pt.x, pt.y)
+    inp = INPUT(0, MI(40 if i % 2 == 0 else -40, 0, 0, 0x0001, 0, 0))   # relative move
+    t0 = time.perf_counter()
+    u.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    while time.perf_counter() - t0 < 3:
+        u.GetCursorPos(ctypes.byref(pt))
+        if (pt.x, pt.y) != before:
+            break
+    lat.append(time.perf_counter() - t0)
+    i += 1
+    time.sleep(0.02)
+print(json.dumps({"moves": len(lat), "max_ms": round(max(lat) * 1000), "avg_ms": round(sum(lat) / len(lat) * 1000, 1)}))
+"""
+
+
+@scenario("cursor_not_delayed_while_app_is_busy")
+def _():
+    # User report: after saving the settings the cursor stuttered and then jumped. The GUI
+    # thread re-polished every widget while holding the GIL, and the low-level mouse hook's
+    # Python callback (which Windows waits for on every mouse event) needed the GIL.
+    from easydict_win.platform.mouse_hook import MouseSelectionWatcher
+    w = MouseSelectionWatcher()
+    w.start()
+    focus_notepad()
+    x, y = notepad_text_point()
+    mouse_move(x, y)
+    pump(0.2)
+    probe = subprocess.Popen([sys.executable, "-c", CURSOR_PROBE, str(x), str(y), "2.5"],
+                             stdout=subprocess.PIPE, text=True)
+    time.sleep(0.5)                                   # the probe is moving the cursor by now
+    ctypes.PyDLL("kernel32").Sleep(1500)              # busy GUI thread that holds the GIL
+    out, _ = probe.communicate(timeout=30)
+    running = w.running
+    w.stop()
+    info = json.loads(out.strip().splitlines()[-1])
+    info["watcher_running"] = running
+    assert running and info["moves"] >= 10 and info["max_ms"] < 150, info
+    return info
+
+
 # ------------------------------------------------------------- full app -----
 from easydict_win.app import EasydictApp  # noqa: E402
 from easydict_win.config import ConfigStore  # noqa: E402
