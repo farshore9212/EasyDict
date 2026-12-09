@@ -267,9 +267,14 @@ Grouped by area; add new ones to the matching group.
   is still the target. Gestures are judged against the window under the cursor (`root_window_at`), not the
   foreground window, and presses outside the client area (title bar/borders) are ignored.
 - Selection capture tries Windows UI Automation first (`selection.get_selected_text_uia()` via direct
-  ctypes COM vtable calls to `IUIAutomation::GetFocusedElement` → `TextPattern.GetSelection`, skipping
-  password fields via `get_CurrentIsPassword`), which reads selected text without touching the clipboard.
-  When UIA returns nothing (apps without `TextPattern`, e.g. Electron/legacy controls), it falls back to
+  ctypes COM vtable calls to `IUIAutomation::GetFocusedElement` → `TextPattern.GetSelection`, walking up
+  to 4 `ControlViewWalker` ancestors and skipping password fields via `get_CurrentIsPassword`), which
+  reads selected text without touching the clipboard. Always create **`CLSID_CUIAutomation8`**
+  (`{E22AD333-B25F-460C-83D0-0581107395C9}`) first and fall back to `CLSID_CUIAutomation` only on failure:
+  `CLSID_CUIAutomation` uses Win7-compatible proxy behavior where classic Win32 `Edit` returns `S_OK` +
+  `NULL` for `UIA_TextPatternId`, whereas `CLSID_CUIAutomation8` exposes `TextPattern` natively (verified
+  on Windows CI against Notepad; also tries `UIA_TextPattern2Id`).
+  When UIA returns nothing (apps without `TextPattern`, e.g. legacy/custom controls), it falls back to
   back up clipboard → simulate Ctrl+C → poll the clipboard sequence number → read → restore. If the backup
   fails or is too large, `backup_clipboard()` returns `None` and the clipboard must not be restored
   (restoring would wipe user data).
