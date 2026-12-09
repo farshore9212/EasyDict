@@ -6,7 +6,7 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **Unreleased 0.2.5 optimization pass** verified green on `claude/keen-mccarthy-czy855` (`689df63`; `main` remains at `c1d8845` / `v0.2.4`; `__version__` remains `"0.2.4"` until release):
+- **Unreleased 0.2.5 optimization pass** verified green on `claude/keen-mccarthy-czy855` (`689df63`) and fast-forwarded to `main` (`e96025f`; `__version__` remains `"0.2.4"` until release):
   - Implemented all 12 agreed architecture, performance, reliability, and UX optimizations:
     1. Localhost proxy bypass (`net.loopback_bypass_mounts`).
     2. Incremental `apply_settings()`/`apply_theme()`, cached `app_icon()`, lazy `ServiceEditor` creation.
@@ -21,11 +21,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
     11. Bundled arrow SVGs (`resources/icons/`), ordered `auto_copy_first_result`, `auto_play_word_audio` TTS fallback, AI card persistent retry + `http(s)`-only `_open_link`, history target preservation, non-topmost `SettingsDialog`.
     12. Split `platform/text_layout.py` from `platform/ocr.py`, OCR request sequence ID (`_ocr_seq`), ref-counted `suppress_auto_hide`, `WorkerPool` idle thread expiry.
 - **Previous releases**: `v0.2.4` (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
-- **Branches**: develop & push on `claude/keen-mccarthy-czy855`; `main` is at `c1d8845` (`v0.2.4`).
+- **Branches**: develop & push on `claude/keen-mccarthy-czy855`; `main` synced to `e96025f` (code `689df63`).
 
 ## In Progress / Next Steps
 
-- Awaiting owner confirmation on whether to sync `main` and cut `v0.2.5` (bump `__version__` in `easydict_win/__init__.py`, sync `main`, draft release `v0.2.5` on GitHub).
+- Awaiting owner confirmation on whether to cut `v0.2.5` (bump `__version__` in `easydict_win/__init__.py`, sync `main`, draft release `v0.2.5` on GitHub).
 
 ## Key Decisions (durable rules recorded in `AGENTS.md`)
 
