@@ -194,11 +194,8 @@ def test_gemini_streaming():
     assert "generationConfig" not in json.loads(route.calls[0].request.content)  # default temperature
 
 
-def test_claude_streaming_via_sdk(monkeypatch):
-    import httpx2
-
-    from easydict_win.services.llm import ClaudeService
-
+@respx.mock
+def test_claude_streaming():
     events = [
         ("message_start", {"type": "message_start", "message": {
             "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
@@ -212,21 +209,17 @@ def test_claude_streaming_via_sdk(monkeypatch):
         ("message_stop", {"type": "message_stop"}),
     ]
     body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
-    seen = []
-
-    def handler(request):
-        seen.append(request)
-        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
-
-    monkeypatch.setattr(ClaudeService, "transport", httpx2.MockTransport(handler))
+    route = respx.post("https://api.anthropic.com/v1/messages").mock(
+        return_value=httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body))
     partials = []
     r = make("claude", api_key="sk-ant").run(SENT, ctx(partials))
     assert r.translation == "你今天好吗？"
     assert partials
-    req = seen[0]
-    assert str(req.url).startswith("https://api.anthropic.com/v1/messages")
+    req = route.calls[0].request
+    assert req.headers["x-api-key"] == "sk-ant"
+    assert req.headers["anthropic-version"] == "2023-06-01"
     sent = json.loads(req.content)
-    assert sent["model"] == "claude-opus-5-5"
+    assert sent["model"] == "claude-opus-5-5" and sent["stream"] is True
     assert sent["output_config"] == {"effort": "low"}
     assert sent["fallbacks"] == "default"
     assert "server-side-fallback-2026-07-01" in req.headers.get("anthropic-beta", "")
@@ -345,29 +338,56 @@ def test_no_temperature_for_claude_models_via_relay():
         assert not supports_temperature(m)
 
 
-def test_claude_client_uses_normalized_proxy_and_timeouts(monkeypatch):
-    import anthropic
-
-    from easydict_win.services.llm import ClaudeService
-    seen = {}
-    real = anthropic.DefaultHttpxClient
-    monkeypatch.setattr(anthropic, "DefaultHttpxClient", lambda **kw: seen.update(kw) or real(**kw))
-    monkeypatch.setattr(ClaudeService, "_clients", {})
-    svc = make("claude", api_key="k")
-    svc.settings.proxy = "127.0.0.1:7890"
-    svc.settings.timeout = 7.0
-    client = svc._client()
-    assert seen["proxy"] == "http://127.0.0.1:7890"           # same rule as the other services
-    assert client.timeout.connect == 7.0 and client.timeout.read == 180.0
+def test_build_http_client_bypasses_proxy_for_loopback():
+    from easydict_win.query import build_http_client
+    client = build_http_client("127.0.0.1:7890", 7.0)
+    try:
+        assert client.timeout.connect == 7.0
+        for url in ("http://localhost:11434/v1/chat/completions", "http://127.0.0.1:1188/translate", "http://[::1]:8080/v1"):
+            transport = client._transport_for_url(httpx.URL(url))
+            assert type(transport._pool).__name__ == "ConnectionPool"
+        ext = client._transport_for_url(httpx.URL("https://api.anthropic.com/v1/messages"))
+        assert type(ext._pool).__name__ == "HTTPProxy"
+    finally:
+        client.close()
 
 
-def test_claude_invalid_proxy_is_reported_as_proxy_error(monkeypatch):
-    from easydict_win.services.llm import ClaudeService
-    monkeypatch.setattr(ClaudeService, "_clients", {})
-    svc = make("claude", api_key="k")
-    svc.settings.proxy = "socks9://bad"
-    with pytest.raises(ServiceError, match="代理设置无效"):
-        svc.run(SENT, ctx())
+def test_build_http_client_rejects_invalid_proxy():
+    from easydict_win.query import build_http_client
+    with pytest.raises((ValueError, httpx.InvalidURL)):
+        build_http_client("socks9://bad", 5.0)
+    with pytest.raises((ValueError, httpx.InvalidURL)):
+        build_http_client("http://127.0.0.1:abc", 5.0)
+
+
+@respx.mock
+def test_claude_refusal_custom_base_and_errors():
+    # Custom base URL ending with /v1 must not duplicate /v1
+    route = respx.post("https://relay.example/v1/messages").mock(return_value=httpx.Response(
+        200, text=(
+            'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"好"}}\n\n'
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+        )))
+    assert make("claude", api_key="k", base_url="https://relay.example/v1").run(SENT, ctx()).translation == "好"
+    assert route.called
+
+    # Refusal stop_reason raises a readable error
+    respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
+        200, text='event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"refusal"}}\n\n'))
+    with pytest.raises(ServiceError, match="拒绝"):
+        make("claude", api_key="k").run(SENT, ctx())
+
+    # Streaming error event surfaces its message
+    respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
+        200, text='event: error\ndata: {"type":"error","error":{"message":"overloaded"}}\n\n'))
+    with pytest.raises(ServiceError, match="overloaded"):
+        make("claude", api_key="k").run(SENT, ctx())
+
+    # HTTP 401 goes through shared raise_for_status
+    respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
+        401, json={"error": {"message": "invalid x-api-key"}}))
+    with pytest.raises(ServiceError, match="认证失败.*invalid x-api-key"):
+        make("claude", api_key="k").run(SENT, ctx())
 
 
 def test_strip_reasoning():
@@ -484,12 +504,63 @@ def test_google_and_youdao_phonetics_have_speak_text():
     assert [p.speak_text for p in y_res.phonetics] == ["hello", "hello"]
 
 
-def test_claude_invalid_proxy_url_raises_service_error():
-    from easydict_win.services.base import ServiceError
-    s = Settings(proxy="http://127.0.0.1:abc")
-    s.set_service_option("claude", "api_key", "sk-ant")
-    with pytest.raises(ServiceError, match="代理"):
-        SERVICE_CLASSES["claude"](s).run(SENT, ctx())
+@respx.mock
+def test_youdao_errors_detected_source_and_dict_string_i():
+    # Known Youdao error code returns a human-readable message
+    respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={"errorCode": "401"}))
+    with pytest.raises(ServiceError, match="401.*欠费"):
+        make("youdao", app_key="id", app_secret="sec").run(SENT, ctx())
+
+    # Unknown Youdao error code falls back cleanly
+    respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={"errorCode": "9999"}))
+    with pytest.raises(ServiceError, match="9999"):
+        make("youdao", app_key="id", app_secret="sec").run(SENT, ctx())
+
+    # Successful Youdao API response parses detected source from "l" ("en2zh-CHS")
+    respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={
+        "errorCode": "0", "translation": ["你好"], "l": "en2zh-CHS",
+    }))
+    r = make("youdao", app_key="id", app_secret="sec").run(QueryRequest("hello", "auto", "zh-Hans", "es"), ctx())
+    assert r.detected_source == "en"
+
+    # YoudaoDictService handles string (non-list) "i" fields without iterating per character
+    parsed = make("youdao_dict").parse("apple", {
+        "ec": {"word": [{"trs": [{"tr": [{"l": {"i": "n. apple"}}]}]}]},
+    })
+    assert len(parsed.definitions) == 1 and parsed.definitions[0].meaning == "apple"
+
+
+@respx.mock
+def test_caiyun_error_and_google_host_sanitization_and_hl():
+    from easydict_win import i18n
+    respx.post("https://api.interpreter.caiyunai.com/v1/translator").mock(
+        return_value=httpx.Response(200, json={"message": "invalid token"}))
+    with pytest.raises(ServiceError, match="彩云小译错误：invalid token"):
+        make("caiyun", token="bad").run(SENT, ctx())
+
+    # Host with https:// prefix and trailing path is normalized safely
+    route = respx.get("https://mirror.example/translate_a/single").mock(
+        return_value=httpx.Response(200, json={"sentences": [{"trans": "你好"}], "src": "en"}))
+    prev = i18n.language()
+    try:
+        i18n.set_language("en")
+        r = make("google", host="https://mirror.example/extra/path").run(SENT, ctx())
+        assert r.translation == "你好"
+        assert route.calls[0].request.url.params["hl"] == "en"
+    finally:
+        i18n.set_language(prev)
+
+
+@respx.mock
+def test_split_think_tag_across_streaming_chunks_stays_hidden():
+    # Opening "<think>" split across two chunks must not prematurely disable think stripping
+    chunks = ["<", "think>", "internal reasoning</think>\n\n", "结果"]
+    respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([{"choices": [{"delta": {"content": c}}]} for c in chunks])))
+    partials = []
+    r = make("ollama").run(SENT, ctx(partials))
+    assert r.translation == "结果"
+    assert partials == ["结果"]
 
 
 def test_custom_service_errors_use_custom_name():

@@ -326,10 +326,16 @@ def test_painted_frame_fallback(store, qtbot, monkeypatch):
 
 
 def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
+    from easydict_win import query as query_mod
     from easydict_win.services.llm import ClaudeService
     seen = []
-    monkeypatch.setattr(ClaudeService, "preload", classmethod(lambda cls: None))
-    monkeypatch.setattr(ClaudeService, "prepare", lambda self: seen.append(self.settings.proxy))
+    real_build = query_mod.build_http_client
+
+    def spy_build(proxy, timeout, transport=None):
+        seen.append((proxy, timeout))
+        return real_build("", timeout, transport)
+
+    monkeypatch.setattr(query_mod, "build_http_client", spy_build)
     monkeypatch.setattr(ClaudeService, "run", lambda self, req, ctx: QueryResult("claude", translation="ok"))
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
@@ -338,7 +344,7 @@ def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
     editor.widgets["api_key"].setText("k")
     editor.run_test()
     qtbot.waitUntil(lambda: editor.test_btn.isEnabled(), timeout=3000)
-    assert seen == ["127.0.0.1:7890"] and editor.test_result.text().startswith("✔")
+    assert seen == [("127.0.0.1:7890", store.settings.timeout)] and editor.test_result.text().startswith("✔")
     assert store.settings.proxy == ""                       # the real settings are untouched
 
 
@@ -726,3 +732,123 @@ def test_settings_hotkey_tab_switch_dedup_html_escape_and_deleted_editor(qtbot, 
     editor.deleteLater()
     qtbot.wait(10)
     editor._test_done("ok", True)  # must not raise RuntimeError
+
+
+def test_markdown_indented_paragraph_continuation_escapes_html(qapp):
+    # A 4-space indented line immediately following a paragraph is a continuation, not code,
+    # so raw HTML tags on it must still be neutralized.
+    text = "First line\n    <script>x</script> kept"
+    rendered = _md_text(text)
+    assert "<script>x</script> kept" in rendered
+    # After a blank line, a 4-space indented code block stays literal (no double-escaping)
+    code_block = "Intro\n\n    List<String> x;"
+    assert "List<String> x;" in _md_text(code_block)
+
+
+def test_ai_card_keeps_retry_button_and_blocks_non_http_links(qtbot, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    from easydict_win.ui.result_card import ResultCard
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+
+    ai_card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(ai_card)
+    ai_card.set_result(QueryResult("openai", translation="你好", link="file:///etc/passwd"), "zh-Hans")
+    assert not ai_card.retry_btn.isHidden()
+    ai_card._open_link()
+    assert opened == []
+
+    ai_card.set_result(QueryResult("openai", translation="你好", link="https://example.com"), "zh-Hans")
+    ai_card._open_link()
+    assert opened == ["https://example.com"]
+
+    dict_card = ResultCard("google", "Google", LIGHT, markdown=False)
+    qtbot.addWidget(dict_card)
+    dict_card.set_result(QueryResult("google", translation="你好"), "zh-Hans")
+    assert dict_card.retry_btn.isHidden()
+
+
+def test_settings_lazy_editors_and_enable_checkbox_sync(qtbot, store):
+    from PySide6.QtCore import Qt
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    # Only the initially selected row's editor is created on open
+    assert len(dlg.editors._created) == 1
+    assert "openai" in dlg.editors
+
+    # Accessing openai creates it with enable_check matching the list item
+    ed = dlg.editors["openai"]
+    row = next(i for i in range(dlg.service_list.count())
+               if dlg.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "openai")
+    item = dlg.service_list.item(row)
+    assert ed.enable_check.isChecked() == (item.checkState() == Qt.CheckState.Checked)
+
+    # Toggling the editor checkbox updates the list item
+    ed.enable_check.setChecked(True)
+    assert item.checkState() == Qt.CheckState.Checked
+    # Toggling the list item updates the editor checkbox
+    item.setCheckState(Qt.CheckState.Unchecked)
+    assert not ed.enable_check.isChecked()
+    # WindowStaysOnTopHint is not set so users can switch to a browser for API keys
+    assert not (dlg.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+
+def test_auto_copy_follows_service_order_and_auto_play_falls_back_without_audio_url(store, qtbot, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from easydict_win.services import Phonetic
+    store.settings.auto_copy_first_result = True
+    store.settings.auto_play_word_audio = True
+    w, ctrl = make_window(store, qtbot)
+    w.show()
+    spoken = []
+    monkeypatch.setattr(w.speaker, "speak", lambda *a: spoken.append(a))
+    QGuiApplication.clipboard().setText("initial")
+    req = ctrl.make_request("hello")
+    ctrl.current_id, ctrl.current_request = 1, req
+    w._on_started(1, req, ["youdao_dict", "google"], [])
+
+    # Second service finishes first -> waits for #1 service
+    w._on_finished(1, "google", QueryResult("google", translation="谷歌结果"))
+    assert QGuiApplication.clipboard().text() == "initial"
+    # First service finishes with a phonetic that has no audio_url -> copies #1 and speaks via TTS fallback
+    w._on_finished(1, "youdao_dict", QueryResult(
+        "youdao_dict", word="hello", translation="有道结果",
+        phonetics=[Phonetic("音标", "/həˈloʊ/", "", lang="en", speak_text="hello")]))
+    assert QGuiApplication.clipboard().text() == "有道结果"
+    assert spoken == [("hello", "en", "")]
+
+    # If #1 fails, #2 is copied automatically
+    ctrl.current_id = 2
+    QGuiApplication.clipboard().setText("initial2")
+    w._on_started(2, req, ["youdao_dict", "google"], [])
+    w._on_finished(2, "google", QueryResult("google", translation="备选结果"))
+    assert QGuiApplication.clipboard().text() == "initial2"
+    w._on_failed(2, "youdao_dict", "err")
+    assert QGuiApplication.clipboard().text() == "备选结果"
+    ctrl.shutdown()
+
+
+def test_popup_button_and_query_window_clamp_near_screen_edges(store, qtbot, qapp, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor
+
+    from easydict_win.ui.popup_button import SIZE, PopupButton
+    area = qapp.primaryScreen().availableGeometry()
+    popup = PopupButton(LIGHT)
+    qtbot.addWidget(popup)
+    # Cursor near bottom-right corner: popup stays inside availableGeometry
+    monkeypatch.setattr(QCursor, "pos", staticmethod(lambda: QPoint(area.right() - 2, area.bottom() - 2)))
+    popup.popup()
+    assert area.left() <= popup.x() <= area.right() - SIZE + 1
+    assert area.top() <= popup.y() <= area.bottom() - SIZE + 1
+
+    # QueryWindow flips left/above when cursor is near bottom-right corner
+    w, ctrl = make_window(store, qtbot)
+    w.resize(300, 200)
+    monkeypatch.setattr(QCursor, "pos", staticmethod(lambda: QPoint(area.right() - 10, area.bottom() - 10)))
+    w.show_near_cursor()
+    assert w.x() < area.right() - 10 and w.y() < area.bottom() - 10
+    assert w.x() >= area.left() and w.y() >= area.top()
+    ctrl.shutdown()

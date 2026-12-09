@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import tempfile
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
 from PySide6.QtGui import QGuiApplication, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+
+from ..config import config_dir
 
 
 @dataclass(frozen=True)
@@ -47,13 +49,28 @@ def current_palette(theme: str) -> Palette:
         return LIGHT
 
 
+def _icons_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "easydict_win" / "resources" / "icons"
+        if bundled.is_dir():
+            return bundled
+    return Path(__file__).resolve().parents[1] / "resources" / "icons"
+
+
 def _asset(name: str, color: str) -> str:
-    """Write an icon as an SVG file (QSS can only reference files) and return its URL path."""
-    folder = Path(tempfile.gettempdir()) / "easydict-win-icons"
+    """Return a filesystem URL path for a QSS icon SVG (bundled first, else atomic cache)."""
+    filename = f"{name}-{color.lstrip('#')}.svg"
+    bundled = _icons_dir() / filename
+    if bundled.is_file():
+        return bundled.as_posix()
+    folder = config_dir() / "cache" / "icons"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{name}-{color.lstrip('#')}.svg"
-    if not path.exists():
-        path.write_text(svg_markup(name, color, 2.2), encoding="utf-8")
+    path = folder / filename
+    if not path.is_file():
+        tmp = path.with_suffix(".svg.tmp")
+        tmp.write_text(svg_markup(name, color, 2.2), encoding="utf-8")
+        tmp.replace(path)
     return path.as_posix()
 
 
@@ -171,7 +188,13 @@ APP_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
 </svg>"""
 
 
+_app_icon: QIcon | None = None
+
+
 def app_icon() -> QIcon:
+    global _app_icon
+    if _app_icon is not None:
+        return _app_icon
     renderer = QSvgRenderer(QByteArray(APP_ICON_SVG.encode()))
     ic = QIcon()
     for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
@@ -182,4 +205,5 @@ def app_icon() -> QIcon:
         renderer.render(painter, QRectF(0, 0, size, size))
         painter.end()
         ic.addPixmap(QPixmap.fromImage(img))
+    _app_icon = ic
     return ic

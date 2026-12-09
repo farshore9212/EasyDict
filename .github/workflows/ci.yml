@@ -175,16 +175,31 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$version" installer.iss
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Installer round trip (silent install, run, uninstall)
+      - name: Installer round trip (silent install, upgrade while running, --quit, uninstall)
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
-          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "initial install failed with exit code $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Easydict"
           if (!(Test-Path "$app\Easydict.exe")) { throw "not installed to $app" }
           Start-Process "$app\Easydict.exe" -ArgumentList '--background'
           Start-Sleep -Seconds 6
           if (!(Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" })) { throw "installed app is not running" }
+          # Upgrade while the tray app is running (PrepareToInstall must stop it without prompting)
+          $up = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($up.ExitCode -ne 0) { throw "upgrade over running instance failed with exit code $($up.ExitCode)" }
+          # Verify --quit cleanly exits a running instance
+          Start-Process "$app\Easydict.exe" -ArgumentList '--background'
+          Start-Sleep -Seconds 6
+          if (!(Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" })) { throw "app not running after upgrade" }
+          $q = Start-Process "$app\Easydict.exe" -ArgumentList '--quit' -Wait -PassThru
+          if ($q.ExitCode -ne 0) { throw "--quit exited with $($q.ExitCode)" }
+          for ($i = 0; $i -lt 15 -and (Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }); $i++) { Start-Sleep -Seconds 1 }
+          if (Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }) { throw "app still running after --quit" }
+          # Start again and verify uninstall stops it and removes files
+          Start-Process "$app\Easydict.exe" -ArgumentList '--background'
+          Start-Sleep -Seconds 6
           Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           # the uninstaller re-launches itself from %TEMP%: wait for it to finish
           for ($i = 0; $i -lt 30 -and (Test-Path "$app\Easydict.exe"); $i++) { Start-Sleep -Seconds 1 }

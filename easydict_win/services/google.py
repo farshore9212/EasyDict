@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 
-from ..i18n import N_, tr
+from ..i18n import N_, language, tr
 from .base import (
     BaseService,
     ConfigField,
@@ -39,6 +39,15 @@ _POS_ZH = {
 }
 
 
+def _normalize_host(raw: str) -> str:
+    host = raw.strip()
+    for prefix in ("https://", "http://"):
+        if host.lower().startswith(prefix):
+            host = host[len(prefix):]
+            break
+    return host.split("/", 1)[0].strip() or "translate.googleapis.com"
+
+
 class GoogleService(BaseService):
     id = "google"
     name = N_("Google 翻译")
@@ -54,10 +63,11 @@ class GoogleService(BaseService):
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         if self.option("api_key"):
             return self._query_official(req, ctx)
-        host = self.option("host") or "translate.googleapis.com"
+        host = _normalize_host(self.option("host") or "translate.googleapis.com")
+        hl = "en" if language() == "en" else "zh-CN"
         params: list[tuple[str, str | int | float | bool | None]] = [
             ("client", "gtx"), ("sl", self.lang(req.source)), ("tl", self.lang(req.target)),
-            ("hl", "zh-CN"), ("dj", "1"), ("ie", "UTF-8"), ("oe", "UTF-8"),
+            ("hl", hl), ("dj", "1"), ("ie", "UTF-8"), ("oe", "UTF-8"),
             ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),
         ]
         url = f"https://{host}/translate_a/single"

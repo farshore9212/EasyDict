@@ -80,7 +80,9 @@ class YoudaoDictService(BaseService):
                 result.phonetics.append(Phonetic(tr("音标"), f"/{w['phone']}/", voice_url(head, 2)))
             for group in w.get("trs", []):
                 for item in group.get("tr", []):
-                    for line in item.get("l", {}).get("i", []):
+                    raw_i = item.get("l", {}).get("i", [])
+                    lines = [raw_i] if isinstance(raw_i, str) else (raw_i or [])
+                    for line in lines:
                         text = _text_of(line).strip()
                         if not text:
                             continue
@@ -123,6 +125,26 @@ _API_MAP = {
     "fa": "fa", "bn": "bn", "ta": "ta", "ur": "ur", "km": "km", "lo": "lo", "my": "my", "mn": "mn",
     "fil": "tl",
 }
+_API_REVERSE = {v: k for k, v in _API_MAP.items()}
+
+_ERRORS = {
+    "101": N_("缺少必填参数"),
+    "102": N_("不支持的语言类型"),
+    "103": N_("翻译文本过长"),
+    "108": N_("应用 ID 无效，请检查设置"),
+    "110": N_("应用未绑定文本翻译服务实例，请在有道智云控制台绑定"),
+    "111": N_("开发者账号无效"),
+    "113": N_("查询文本不能为空"),
+    "202": N_("签名验证失败，请检查应用 ID 和应用密钥"),
+    "203": N_("访问 IP 不在白名单内"),
+    "206": N_("时间戳无效，请检查系统时间"),
+    "301": N_("辞典查询失败"),
+    "302": N_("翻译查询失败"),
+    "303": N_("服务端异常"),
+    "401": N_("账户已欠费，请充值"),
+    "411": N_("访问频率受限，请稍后再试"),
+    "412": N_("长请求过于频繁，请稍后再试"),
+}
 
 
 def youdao_sign(app_key: str, app_secret: str, q: str, salt: str, curtime: str) -> str:
@@ -151,9 +173,14 @@ class YoudaoService(BaseService):
         resp = ctx.http.post("https://openapi.youdao.com/api", data=data)
         raise_for_status(resp)
         js = resp.json()
-        if str(js.get("errorCode")) != "0":
-            raise ServiceError(tr("有道翻译错误码 {code}").format(code=js.get('errorCode')))
-        result = QueryResult(self.id, translation="\n".join(js.get("translation", [])))
+        code = str(js.get("errorCode", ""))
+        if code != "0":
+            if code in _ERRORS:
+                raise ServiceError(tr("有道翻译错误 {code}：{message}").format(code=code, message=tr(_ERRORS[code])))
+            raise ServiceError(tr("有道翻译错误码 {code}").format(code=code))
+        lang_pair = str(js.get("l") or "")
+        detected = _API_REVERSE.get(lang_pair.split("2", 1)[0]) if "2" in lang_pair else None
+        result = QueryResult(self.id, translation="\n".join(js.get("translation", [])), detected_source=detected)
         basic = js.get("basic") or {}
         word = req.text.strip()
         if basic.get("uk-phonetic"):

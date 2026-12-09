@@ -51,14 +51,19 @@ class _Overlay(QWidget):
         p.fillRect(QRect(sel.right() + 1, sel.top(), r.right() - sel.right(), sel.height()), dim)
         p.setPen(QPen(self.accent, 2))
         p.drawRect(sel)
-        scale = self._scale()
-        label = f"{int(sel.width() * scale)} × {int(sel.height() * scale)}"
+        sx, sy = self._scale()
+        label = f"{int(sel.width() * sx)} × {int(sel.height() * sy)}"
+        fm = p.fontMetrics()
+        bw = fm.horizontalAdvance(label) + 12
+        bh = max(20, fm.height() + 4)
+        bx = min(sel.left(), max(0, r.width() - bw))
+        by = max(sel.top() - bh - 2, 0)
         p.setPen(QColor(255, 255, 255))
-        p.fillRect(QRect(sel.left(), max(sel.top() - 22, 0), 90, 20), QColor(0, 0, 0, 160))
-        p.drawText(QRect(sel.left() + 4, max(sel.top() - 22, 0), 86, 20), Qt.AlignmentFlag.AlignVCenter, label)
+        p.fillRect(QRect(bx, by, bw, bh), QColor(0, 0, 0, 160))
+        p.drawText(QRect(bx + 6, by, bw - 12, bh), Qt.AlignmentFlag.AlignVCenter, label)
 
-    def _scale(self) -> float:
-        return self.shot.width() / max(1, self.width())
+    def _scale(self) -> tuple[float, float]:
+        return self.shot.width() / max(1, self.width()), self.shot.height() / max(1, self.height())
 
     def mousePressEvent(self, e):  # noqa: N802
         if e.button() == Qt.MouseButton.RightButton:
@@ -82,10 +87,17 @@ class _Overlay(QWidget):
             self.origin = self.current = None
             self.update()
             return
-        s = self._scale()
-        src = QRect(int(sel.x() * s), int(sel.y() * s), int(sel.width() * s), int(sel.height() * s))
-        img = self.shot.toImage().copy(src)
-        self.selected.emit(img)
+        sx, sy = self._scale()
+        img = self.shot.toImage()
+        src = QRect(
+            int(sel.x() * sx), int(sel.y() * sy),
+            max(1, int(sel.width() * sx)), max(1, int(sel.height() * sy)),
+        ).intersected(img.rect())
+        if src.isEmpty():
+            self.origin = self.current = None
+            self.update()
+            return
+        self.selected.emit(img.copy(src))
 
     def keyPressEvent(self, e: QKeyEvent):  # noqa: N802
         if e.key() == Qt.Key.Key_Escape:
@@ -109,6 +121,7 @@ class ScreenshotSession(QObject):
 
     def start(self) -> None:
         cursor_screen = QGuiApplication.screenAt(QCursor.pos())
+        target: _Overlay | None = None
         for screen in QGuiApplication.screens():
             shot = screen.grabWindow(0)
             ov = _Overlay(screen, shot, self.accent)
@@ -117,14 +130,20 @@ class ScreenshotSession(QObject):
             ov.closed.connect(self._cancel)
             self.overlays.append(ov)
             ov.show()
+            # Re-apply geometry after show() so mixed-DPI secondary monitors cover the full screen.
+            ov.setGeometry(screen.geometry())
             if screen is cursor_screen:
-                ov.raise_()
-                ov.activateWindow()
-                try:
-                    from ..platform.win32 import force_foreground
-                    force_foreground(int(ov.winId()))
-                except Exception:
-                    pass
+                target = ov
+        if target is None and self.overlays:
+            target = self.overlays[0]
+        if target is not None:
+            target.raise_()
+            target.activateWindow()
+            try:
+                from ..platform.win32 import force_foreground
+                force_foreground(int(target.winId()))
+            except Exception:
+                pass
 
     def _close_all(self) -> bool:
         """Close every overlay once; False if the session had already ended."""

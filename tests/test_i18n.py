@@ -219,9 +219,10 @@ def test_english_ui_shows_no_chinese(qtbot, store, qapp):
     dlg = SettingsDialog(store.settings, {"input_translate": i18n.tr("{seq} 已被其他程序占用").format(seq="Ctrl+Alt+E")})
     qtbot.addWidget(dlg)
     dlg.add_custom_service(i18n.tr("智谱 AI"), "https://open.bigmodel.cn/api/paas/v4")
+    dlg.editors.values()  # materialize all lazy service editors so every label is inspected
     texts = _ui_texts(dlg)
     assert not _chinese(texts), _chinese(texts)
-    assert {"General", "Hotkeys", "Services", "About", "Save", "Cancel", "Google Translate", "Zhipu AI"} <= set(texts)
+    assert {"General", "Hotkeys", "Services", "About", "Save", "Cancel", "Google Translate", "Zhipu AI", "Enable"} <= set(texts)
     assert any("API key" in t for t in texts) and any("<p>Version " in t for t in texts)
 
     ctrl = QueryController(store)

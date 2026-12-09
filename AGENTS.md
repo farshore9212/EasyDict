@@ -193,23 +193,28 @@ Grouped by area; add new ones to the matching group.
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
   violation on Windows (never on Linux). Hence `QueryController.warm_up()` (builds the HTTP client on
-  the GUI thread, falling back to a plain client when the proxy is invalid), `BaseService.preload()`
-  (class-level, e.g. Claude runs a mocked streaming request *and* builds a real SDK HTTP client) and
-  `BaseService.prepare()` (per instance, e.g. the configured Claude client) — both called on the GUI
-  thread by `run_service` — plus `ocr.preload()` and the settings test button. Audited by
-  `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh interpreter, real transports
-  against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
-- Query jobs run on `query.WorkerPool` (plain Python threads), not `QThreadPool`/`QRunnable`;
-  emitting Qt signals from those threads is fine (queued to the GUI thread).
+  the GUI thread, falling back to a plain client when the proxy is invalid) and `BaseService.preload()`
+  (class-level hook called on the GUI thread by `run_service`) plus `ocr.preload()` and the settings
+  test button. Audited by `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh
+  interpreter, real transports against a local server; mocks would hide the transport imports) and the
+  e2e audit on Windows.
+- Query jobs run on `query.WorkerPool` (plain Python threads with idle thread expiry), not
+  `QThreadPool`/`QRunnable`; emitting Qt signals from those threads is fine (queued to the GUI thread).
 - `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
-  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)`, not a re-query.
+  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)` (which first calls
+  `cancel_service(sid)` to cancel any in-flight job for that card); collapsing a card also calls
+  `cancel_service(sid)`.
 - `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped. A
-  trusted service's corrected source language re-dispatches the query only if the target or the set of
-  accepting services changes (e.g. `youdao_dict` becomes eligible once "es" is corrected to "en");
-  otherwise it is applied in place (`redetected`), so services are not queried twice and
-  `HistoryRecorder` updates the row's `source` without counting the query again.
+  trusted service's corrected source language:
+  - re-dispatches the whole query once if the auto target language changes;
+  - updates incrementally via `services_updated(qid, req, shown, added, deferred)` + `redetected` if only
+    the set of accepting services changes (e.g. `youdao_dict` becomes eligible once "es" is corrected to
+    "en") — keeping unchanged running/finished services alive without re-querying/re-billing them;
+  - otherwise applies in place via `redetected`, so `HistoryRecorder` updates the row's `source` without
+    counting the query again.
 - Offline language detection ignores stop words for texts shorter than 3 words, so single English words
-  aren't classified as other languages (that would disable the English-only Youdao dictionary).
+  aren't classified as other languages (that would disable the English-only Youdao dictionary), and
+  requires no Han/Hangul/Kana/Cyrillic/etc. characters before picking a Latin language.
 
 ### Qt and UI
 
@@ -261,9 +266,13 @@ Grouped by area; add new ones to the matching group.
   because the cursor also moves without input (`SetCursorPos`); a stopping watcher unregisters only if it
   is still the target. Gestures are judged against the window under the cursor (`root_window_at`), not the
   foreground window, and presses outside the client area (title bar/borders) are ignored.
-- Selection capture = back up clipboard → simulate Ctrl+C → wait for the clipboard sequence number →
-  read → restore. If the backup fails or is too large, `backup_clipboard()` returns `None` and the
-  clipboard must not be restored (restoring would wipe user data).
+- Selection capture tries Windows UI Automation first (`selection.get_selected_text_uia()` via direct
+  ctypes COM vtable calls to `IUIAutomation::GetFocusedElement` → `TextPattern.GetSelection`, skipping
+  password fields via `get_CurrentIsPassword`), which reads selected text without touching the clipboard.
+  When UIA returns nothing (apps without `TextPattern`, e.g. Electron/legacy controls), it falls back to
+  back up clipboard → simulate Ctrl+C → poll the clipboard sequence number → read → restore. If the backup
+  fails or is too large, `backup_clipboard()` returns `None` and the clipboard must not be restored
+  (restoring would wipe user data).
 - `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
   entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
   `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
@@ -305,9 +314,10 @@ Grouped by area; add new ones to the matching group.
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
   It only applies to Windows OCR, whose list shows only recognizers installed on the system.
-- OCR paragraph merging is `ocr.merge_lines` (pure, unit tested with synthetic boxes; the real recognizer
-  geometry is checked by the e2e scenario `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so gaps and
-  heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
+- OCR paragraph merging (`merge_lines`) and soft-break joining (`join_soft_breaks`) live in the pure
+  module `platform/text_layout.py` and are re-exported from `platform/ocr.py` (unit tested with synthetic
+  boxes; real recognizer geometry is checked by e2e `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so
+  gaps and heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
 - Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
   did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
 - Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
@@ -318,16 +328,18 @@ Grouped by area; add new ones to the matching group.
 
 ### Services, settings and history
 
-- `anthropic` ≥1 is built on **`httpx2`**: it cannot share the app's `httpx` client, and `respx` does not
-  see its traffic. `ClaudeService` builds its own `anthropic.DefaultHttpxClient`; tests inject
-  `httpx2.MockTransport` via `ClaudeService.transport`.
+- `ClaudeService` calls the Anthropic Messages SSE API directly over the shared `httpx` client (`ctx.http`
+  + `iter_sse()`), with no `anthropic` SDK or `httpx2` dependency. Explicit proxies configured in settings
+  automatically bypass loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) via `net.loopback_bypass_mounts()`
+  so local LLMs (Ollama / LM Studio) work alongside proxies.
 - HTTP libraries log every request URL at INFO, and GET-based services carry the user's text in the URL:
-  `app.quiet_network_loggers()` keeps `httpx/httpx2/httpcore*/anthropic` at WARNING unless `--verbose`.
+  `app.quiet_network_loggers()` keeps `httpx/httpcore` at WARNING unless `--verbose`.
   Never put secrets in URLs (Google's official API key goes in the `X-goog-api-key` header).
-- `ServiceEditor.apply()` stores only options that differ from the field default, and
-  `services.normalize_options()` drops stored values equal to a current or retired default on load
-  (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add the old
-  name there -- otherwise everyone who ever pressed Save keeps the dead model.
+- `ServiceEditor` instances inside `SettingsDialog` are created lazily (`_LazyEditors`) as the user selects
+  services, keeping dialog startup fast. `ServiceEditor.apply()` stores only options that differ from the
+  field default, and `services.normalize_options()` drops stored values equal to a current or retired
+  default on load (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add
+  the old name there -- otherwise everyone who ever pressed Save keeps the dead model.
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
@@ -336,8 +348,9 @@ Grouped by area; add new ones to the matching group.
   raw body. Google's free endpoint answers 429/403 with that page when the network's exit IP (often a
   shared proxy/VPN node) looks like a bot: explain it and point to other nodes, the official API key or
   other services -- do not route around it with other endpoints or scraped tokens.
-- History rows are deleted automatically only through `HistoryStore.discard_unused()` (never a starred
-  or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+- History uses SQLite WAL mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`) with batched start
+  transactions (`record_start`). Rows are deleted automatically only through `discard_unused()` (never a
+  starred or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
 
 ### Packaging and release
 
@@ -347,14 +360,16 @@ Grouped by area; add new ones to the matching group.
   etc. — native RapidOCRLite needs none of them).
 - RapidOCRLite in the bundle: `easydict.spec` verifies `easydict_win/resources/ocr/` contains
   `rapidocrlite.dll` (imports `KERNEL32.dll` only) + the 3 PP-OCRv6 model/dict files before building, and
-  bundles `easydict_win/resources` as data. The packaged selftest's critical `rapidocr` check reads Chinese
-  without network and verifies `unload_rapidocr()`.
+  bundles `easydict_win/resources` as data (which also carries the 4 pre-rendered QSS arrow SVGs in
+  `resources/icons/`). The packaged selftest's critical `rapidocr` check reads Chinese without network and
+  verifies `unload_rapidocr()`.
 - Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
   (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
   the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
-- `installer.iss` `[UninstallRun]` passes `{app}` via `WorkingDir: "{app}"` and reads
-  `(Get-Location).ProviderPath` in PowerShell instead of interpolating `{app}` into `-Command` or using
-  `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).
+- `installer.iss` stops any running installed copy both before upgrade (`[Code] PrepareToInstall`, which
+  tries `Easydict.exe --quit` first and then PowerShell) and during uninstall (`[UninstallRun]`), passing
+  `{app}` via `WorkingDir` and reading `(Get-Location).ProviderPath` in PowerShell instead of interpolating
+  `{app}` into `-Command` or using `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).
 
 ### Testing and CI
 

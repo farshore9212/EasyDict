@@ -24,8 +24,13 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from easydict_win.config import ConfigStore  # noqa: E402
 from easydict_win.query import QueryController  # noqa: E402
-from easydict_win.services.llm import _PRELOAD_SSE  # noqa: E402
 
+CLAUDE_SSE = (
+    'event: content_block_delta\n'
+    'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+    'event: message_stop\n'
+    'data: {"type":"message_stop"}\n\n'
+)
 OPENAI_SSE = "".join(f"data: {json.dumps({'choices': [{'delta': {'content': t}}]})}\n\n" for t in ("你", "好"))
 OPENAI_SSE += "data: [DONE]\n\n"
 
@@ -33,7 +38,7 @@ OPENAI_SSE += "data: [DONE]\n\n"
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         self.rfile.read(int(self.headers.get("content-length") or 0))
-        body = (_PRELOAD_SSE if self.path.startswith("/v1/messages") else OPENAI_SSE).encode()
+        body = (CLAUDE_SSE if self.path.startswith("/v1/messages") else OPENAI_SSE).encode()
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("content-length", str(len(body)))

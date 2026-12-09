@@ -12,11 +12,7 @@ def app(store, qtbot, qapp):
     store.settings.show_window_on_startup = False
     a = EasydictApp(qapp, store, background=True)
     yield a
-    a.hotkeys.stop()
-    a.watcher.stop()
-    a.controller.shutdown()
-    a.history.close()
-    a.tray.hide()
+    a._cleanup()
     a.window.hide()
 
 
@@ -144,6 +140,7 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
     clipboard.setMimeData(mime)
     app.clipboard_translate()
     assert len(pngs) == 2
+    clipboard.clear()
     app.window.hide()
 
 
@@ -169,8 +166,7 @@ def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatc
     a.apply_settings()
     qtbot.wait(50)
     assert calls == ["claude"]                                     # disabled services are not loaded
-    a.hotkeys.stop()
-    a.tray.hide()
+    a._cleanup()
 
 
 def test_background_message_does_not_show_window(app):
@@ -496,3 +492,55 @@ def test_read_message_handles_already_disconnected_socket():
     for fn in sock.disconnected.slots:
         fn()
     assert received == ["query:fast"] and sock.deleted
+
+
+def test_apply_settings_skips_stylesheet_when_theme_and_font_unchanged(app, monkeypatch):
+    calls = []
+    orig = app.qapp.setStyleSheet
+    monkeypatch.setattr(app.qapp, "setStyleSheet", lambda qss: calls.append(qss) or orig(qss))
+    app.apply_settings()
+    assert calls == []
+    app.store.settings.font_size += 1
+    app.apply_settings()
+    assert len(calls) == 1
+
+
+def test_ocr_seq_drops_stale_result(app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(app, "_show_for_text", lambda text, query=True: shown.append(text))
+    app._ocr_seq = 2
+    app._ocr_done("stale", silent=False, seq=1)
+    assert shown == []
+    app._ocr_done("fresh", silent=False, seq=2)
+    assert shown == ["fresh"]
+
+
+def test_server_name_isolated_by_config_dir_and_quit_ipc(app, monkeypatch, tmp_path):
+    from easydict_win import app as app_module
+    monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path / "a"))
+    name_a = app_module._server_name()
+    monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path / "b"))
+    name_b = app_module._server_name()
+    assert name_a != name_b
+    assert app_module.parse_args(["--quit"]).quit is True
+
+    quit_called = []
+    monkeypatch.setattr(app.qapp, "quit", lambda: quit_called.append(1))
+    app.handle_message("quit")
+    assert quit_called == [1] and app._cleaned_up is True
+
+
+def test_history_requery_preserves_target_and_nested_suppress_auto_hide(app):
+    queried = []
+    app.window.query = lambda text: queried.append((text, app.window.source, app.window.target))
+    app._show_for_history("bonjour", "ja")
+    assert queried == [("bonjour", "auto", "ja")]
+
+    # Nested suppress_auto_hide does not clear until both owners release
+    assert not app.window.suppress_auto_hide
+    app.window.suppress_auto_hide = True
+    app.window.suppress_auto_hide = True
+    app.window.suppress_auto_hide = False
+    assert app.window.suppress_auto_hide
+    app.window.suppress_auto_hide = False
+    assert not app.window.suppress_auto_hide

@@ -150,8 +150,13 @@ class QueryWindow(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.store, self.controller, self.speaker, self.palette_ = store, controller, speaker, palette
         self.cards: dict[str, ResultCard] = {}
+        self._own_tools: list[QToolButton] = []
+        self._service_order: list[str] = []
+        self._deferred_services: set[str] = set()
+        self._finished_copy: dict[str, str] = {}
+        self._failed_services: set[str] = set()
         self.pinned = False
-        self.suppress_auto_hide = False
+        self._suppress_auto_hide_count = 0
         self.deactivated_at = 0.0
         self.no_auto_hide_until = 0.0  # e.g. the 2nd click of a tray double-click
         self.auto_hidden_at = 0.0      # when focus loss / an outside click last hid the window
@@ -279,10 +284,22 @@ class QueryWindow(QWidget):
                 self.shortcuts.setdefault(method, []).append(sc)
 
         controller.started.connect(self._on_started)
+        controller.services_updated.connect(self._on_services_updated)
         controller.partial.connect(self._on_partial)
         controller.finished.connect(self._on_finished)
         controller.failed.connect(self._on_failed)
         controller.redetected.connect(self._on_redetected)
+
+    @property
+    def suppress_auto_hide(self) -> bool:
+        return self._suppress_auto_hide_count > 0
+
+    @suppress_auto_hide.setter
+    def suppress_auto_hide(self, value: bool) -> None:
+        if value:
+            self._suppress_auto_hide_count += 1
+        else:
+            self._suppress_auto_hide_count = max(0, self._suppress_auto_hide_count - 1)
 
     # ------------------------------------------------------------- helpers
     def _tool(self, name: str, tip: str, size: int = 18) -> QToolButton:
@@ -292,6 +309,7 @@ class QueryWindow(QWidget):
         b.setIcon(icon(name, self.palette_.secondary, size))
         b.setToolTip(tip)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._own_tools.append(b)
         return b
 
     def _lang_combo(self) -> QComboBox:
@@ -321,7 +339,7 @@ class QueryWindow(QWidget):
         self.palette_ = palette
         if self.isVisible():
             self.apply_native_frame()  # border color follows the theme
-        for b in self.findChildren(QToolButton):
+        for b in self._own_tools:
             name = b.property("edIconName")
             if name:
                 b.setIcon(icon(name, palette.secondary, b.property("edIconSize") or 18))
@@ -359,7 +377,17 @@ class QueryWindow(QWidget):
 
     def show_near_cursor(self) -> None:
         cur = QCursor.pos()
-        self.show_at(QPoint(cur.x() + 12, cur.y() + 16))
+        screen = QGuiApplication.screenAt(cur) or QGuiApplication.primaryScreen()
+        x, y = cur.x() + 12, cur.y() + 16
+        if screen is not None:
+            area = screen.availableGeometry()
+            if x + self.width() > area.right():
+                x = cur.x() - self.width() - 12
+            if y + self.height() > area.bottom():
+                y = cur.y() - self.height() - 12
+            x = max(min(x, area.right() - self.width()), area.left())
+            y = max(min(y, area.bottom() - self.height()), area.top())
+        self.show_at(QPoint(x, y))
 
     def _clamp(self, pos: QPoint) -> QPoint:
         screen = QGuiApplication.screenAt(pos) or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -491,6 +519,10 @@ class QueryWindow(QWidget):
         self.detected_label.setText("")
         for sid in list(self.cards):
             self._remove_card(sid)
+        self._service_order = []
+        self._deferred_services = set()
+        self._finished_copy = {}
+        self._failed_services = set()
         self._last_request = None
         self._show_favorite(False)
         self.input.setFocus()
@@ -531,9 +563,27 @@ class QueryWindow(QWidget):
             self.results_layout.removeWidget(card)
             card.deleteLater()
 
+    def _ensure_card(self, sid: str, collapsed_set: set[str]) -> ResultCard:
+        card = self.cards.get(sid)
+        name = service_name(sid, self.store.settings)
+        if card is None:
+            cls = service_class(sid)
+            card = ResultCard(sid, name, self.palette_, collapsed=sid in collapsed_set,
+                              markdown=cls is not None and cls.kind == "ai")
+            card.speak.connect(self.speaker.speak)
+            card.toggled.connect(self._on_card_toggled)
+            card.retry.connect(self.retry_service)
+            self.cards[sid] = card
+        card.name_label.setText(name)  # a custom service may have been renamed in the settings
+        return card
+
     def _on_started(self, qid: int, req: QueryRequest, service_ids: list[str],
                     deferred: list[str] | None = None) -> None:
         self._last_request = req
+        self._service_order = list(service_ids)
+        self._deferred_services = set(deferred or ())
+        self._finished_copy = {}
+        self._failed_services = set()
         if self.input.toPlainText().strip() != req.text:
             self.set_text(req.text)
         self._show_languages(req)
@@ -543,17 +593,7 @@ class QueryWindow(QWidget):
                 self._remove_card(sid)
         collapsed = set(self.store.settings.collapsed_services)
         for index, sid in enumerate(service_ids):
-            card = self.cards.get(sid)
-            name = service_name(sid, self.store.settings)
-            if card is None:
-                cls = service_class(sid)
-                card = ResultCard(sid, name, self.palette_, collapsed=sid in collapsed,
-                                  markdown=cls is not None and cls.kind == "ai")
-                card.speak.connect(self.speaker.speak)
-                card.toggled.connect(self._on_card_toggled)
-                card.retry.connect(self.retry_service)
-                self.cards[sid] = card
-            card.name_label.setText(name)  # a custom service may have been renamed in the settings
+            card = self._ensure_card(sid, collapsed)
             self.results_layout.removeWidget(card)
             self.results_layout.insertWidget(index, card)
             if deferred and sid in deferred:
@@ -563,6 +603,36 @@ class QueryWindow(QWidget):
         if not service_ids:
             self.detected_label.setText(self.detected_label.text() + tr("（没有启用适用的服务）"))
         self.results_scroll.verticalScrollBar().setValue(0)
+
+    def _on_services_updated(self, qid: int, req: QueryRequest, service_ids: list[str],
+                             added: list[str], deferred: list[str]) -> None:
+        """Incremental card update when language re-detection changes only the accepting services."""
+        if qid != self.controller.current_id:
+            return
+        self._last_request = req
+        self._show_languages(req)
+        self._service_order = list(service_ids)
+        added_set = set(added)
+        deferred_set = set(deferred)
+        self._deferred_services = (self._deferred_services & set(service_ids)) | deferred_set
+        for sid in list(self.cards):
+            if sid not in service_ids:
+                self._remove_card(sid)
+                self._finished_copy.pop(sid, None)
+                self._failed_services.discard(sid)
+        collapsed = set(self.store.settings.collapsed_services)
+        for index, sid in enumerate(service_ids):
+            card = self._ensure_card(sid, collapsed)
+            self.results_layout.removeWidget(card)
+            self.results_layout.insertWidget(index, card)
+            if sid in added_set:
+                if sid in deferred_set:
+                    card.set_pending()
+                else:
+                    card.set_loading()
+        if not service_ids:
+            self.detected_label.setText(self.detected_label.text() + tr("（没有启用适用的服务）"))
+        self._maybe_auto_copy(qid)
 
     def _show_languages(self, req: QueryRequest) -> None:
         prefix = tr("识别为 ") if req.source == AUTO else ""
@@ -578,47 +648,81 @@ class QueryWindow(QWidget):
         if qid == self.controller.current_id and sid in self.cards:
             self.cards[sid].set_partial(text)
 
+    def _maybe_auto_copy(self, qid: int) -> None:
+        """Copy the highest-ranked active service's result once all earlier ones have settled."""
+        if not self.store.settings.auto_copy_first_result or self._copied_for == qid or not self.isVisible():
+            return
+        for sid in self._service_order:
+            if sid in self._deferred_services:
+                continue
+            if sid in self._finished_copy:
+                text = self._finished_copy[sid]
+                if text:
+                    self._copied_for = qid
+                    QGuiApplication.clipboard().setText(text)
+                    return
+                continue
+            if sid in self._failed_services:
+                continue
+            return  # an earlier active service is still running
+
     def _on_finished(self, qid: int, sid: str, result: QueryResult) -> None:
         if qid != self.controller.current_id or sid not in self.cards:
             return
         req = self.controller.current_request
         self.cards[sid].set_result(result, req.target if req else "en")
+        self._deferred_services.discard(sid)
+        self._failed_services.discard(sid)
+        self._finished_copy[sid] = result.copy_text()
         s = self.store.settings
         if not self.isVisible():  # hidden mid-query (Esc): no clipboard change or sound behind the user's back
             return
-        copy_text = result.copy_text()
-        if s.auto_copy_first_result and self._copied_for != qid and copy_text:
-            self._copied_for = qid
-            QGuiApplication.clipboard().setText(copy_text)
+        self._maybe_auto_copy(qid)
         if s.auto_play_word_audio and self._played_for != qid and result.phonetics:
             audio = next((p for p in reversed(result.phonetics) if p.audio_url), None)
+            if audio is None:
+                audio = next((p for p in result.phonetics if p.speak_text or result.word), None)
             if audio is not None:
-                self._played_for = qid
-                self.speaker.speak(result.word or (req.text if req else ""), audio.lang, audio.audio_url)
+                speak_text = audio.speak_text or result.word or (req.text if req else "")
+                if speak_text:
+                    self._played_for = qid
+                    self.speaker.speak(speak_text, audio.lang, audio.audio_url)
 
     def _on_failed(self, qid: int, sid: str, message: str) -> None:
         if qid == self.controller.current_id and sid in self.cards:
             self.cards[sid].set_error(message)
+            self._deferred_services.discard(sid)
+            self._failed_services.add(sid)
+            self._maybe_auto_copy(qid)
 
     def retry_service(self, sid: str) -> None:
         """Re-run a single service for the current query (not all of them)."""
         card = self.cards.get(sid)
         if card is not None and self.controller.run_service(sid, force=True):
+            self._deferred_services.discard(sid)
+            self._failed_services.discard(sid)
+            self._finished_copy.pop(sid, None)
             card.set_loading()
 
     def _on_card_toggled(self, sid: str, collapsed: bool) -> None:
         s = self.store.settings
         items = set(s.collapsed_services)
+        card = self.cards.get(sid)
         if collapsed:
             items.add(sid)
+            if self.controller.cancel_service(sid):
+                self._deferred_services.add(sid)
+                if card is not None:
+                    card.set_pending()
+                self._maybe_auto_copy(self.controller.current_id)
         else:
             items.discard(sid)
         s.collapsed_services = sorted(items)
         self.store.save()
         # A service skipped while collapsed is queried when it is expanded.
-        card = self.cards.get(sid)
         if not collapsed and card is not None and card.is_pending():
             if self.controller.run_service(sid):
+                self._deferred_services.discard(sid)
                 card.set_loading()
 
     # ------------------------------------------------------- shortcut actions

@@ -268,3 +268,32 @@ def test_history_window_emits_changed_and_survives_sqlite_errors(qtbot, monkeypa
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
     win.export()
     assert len(warnings) == 1
+
+
+def test_history_wal_mode_and_favorite_keeps_summary_when_history_disabled(store, tmp_path):
+    from easydict_win.query import QueryController
+    h = HistoryStore(tmp_path / "wal.db")
+    try:
+        mode = h._db.execute("PRAGMA journal_mode").fetchone()[0]
+        assert str(mode).lower() == "wal"
+    finally:
+        h.close()
+
+    # When history_enabled=False, starring a completed query still stores its translation summary
+    store.settings.history_enabled = False
+    store.settings.enabled_services = []
+    ctrl = QueryController(store)
+    mem = HistoryStore(None)
+    rec = HistoryRecorder(store, mem, ctrl)
+    req = QueryRequest("ephemeral", "auto", "zh-Hans", "en")
+    ctrl.started.emit(1, req, ["youdao_dict", "google"], [])
+    # Second-ranked service finishes first, then #1 service finishes -> #1 summary wins
+    ctrl.finished.emit(1, "google", QueryResult("google", translation="短暂的"))
+    ctrl.finished.emit(1, "youdao_dict", QueryResult("youdao_dict", translation="adj. 短暂的"))
+    assert mem.count() == 0
+    assert rec.toggle_favorite(req) is True
+    entry = mem.find("ephemeral", "zh-Hans")
+    assert entry is not None and entry.favorite
+    assert entry.result == "adj. 短暂的" and entry.service == "有道词典"
+    mem.close()
+    ctrl.shutdown()

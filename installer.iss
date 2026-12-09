@@ -43,7 +43,29 @@ Filename: "{app}\Easydict.exe"; Description: "{cm:LaunchProgram,Easydict}"; Flag
 
 [UninstallRun]
 ; stop only the installed copy (a running portable Easydict elsewhere is left alone)
-Filename: "powershell.exe"; WorkingDir: "{app}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$p = (Get-Location).ProviderPath.TrimEnd('\') + '\'; Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopEasydict"
+Filename: "powershell.exe"; WorkingDir: "{app}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$p = (Get-Location).ProviderPath.TrimEnd('\') + '\'; $procs = @(Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); if ($procs.Count -gt 0) {{ $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }"""; Flags: runhidden; RunOnceId: "StopEasydict"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Easydict"; Flags: uninsdeletevalue dontcreatekey
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  AppDir, ExePath, Script: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  ExePath := AddBackslash(AppDir) + 'Easydict.exe';
+  if not FileExists(ExePath) then
+    Exit;
+  // Ask the running instance (v0.2.5+) to quit cleanly first; older versions reject --quit
+  // and exit immediately, then PowerShell stops any copy running from {app}.
+  if Exec(ExePath, '--quit', AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    Sleep(500);
+  Script := '-NoProfile -ExecutionPolicy Bypass -Command "' +
+    '$p = (Get-Location).ProviderPath.TrimEnd(''\'') + ''\''; ' +
+    '$procs = @(Get-Process Easydict -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); ' +
+    'if ($procs.Count -gt 0) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }"';
+  Exec('powershell.exe', Script, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;

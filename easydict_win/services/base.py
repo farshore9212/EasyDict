@@ -6,6 +6,7 @@ import html
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -103,10 +104,13 @@ class QueryContext:
         http: httpx.Client,
         cancel_event: threading.Event | None = None,
         on_partial: Callable[[str], None] | None = None,
+        partial_interval: float = 0.0,
     ) -> None:
         self.http = http
         self._cancel = cancel_event or threading.Event()
         self._on_partial = on_partial
+        self._partial_interval = partial_interval
+        self._last_partial = 0.0
 
     @property
     def cancelled(self) -> bool:
@@ -116,9 +120,22 @@ class QueryContext:
         if self._cancel.is_set():
             raise Cancelled()
 
+    def partial_ready(self) -> bool:
+        """True when a streaming service should build and emit a partial update."""
+        if self._on_partial is None or self.cancelled:
+            return False
+        if self._partial_interval <= 0:
+            return True
+        return time.monotonic() - self._last_partial >= self._partial_interval
+
     def partial(self, text: str) -> None:
         """Report the accumulated translation so far (for streaming services)."""
         if self._on_partial and not self.cancelled:
+            if self._partial_interval > 0:
+                now = time.monotonic()
+                if now - self._last_partial < self._partial_interval:
+                    return
+                self._last_partial = now
             self._on_partial(text)
 
 
@@ -252,11 +269,6 @@ class BaseService:
         the service runs on a worker: with PySide loaded, a module's *first* import
         on a worker thread goes through shiboken's import hook and raced with the
         garbage collector on the GUI thread (access violation on Windows)."""
-
-    def prepare(self) -> None:
-        """Per-instance setup run on the GUI thread just before the job is queued
-        (e.g. building an SDK client, which imports modules). Errors are ignored
-        here and surface when the job runs."""
 
     # ------------------------------------------------------------------ query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:

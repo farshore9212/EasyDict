@@ -88,6 +88,7 @@ EN: dict[str, str] = {
     # ---- Caiyun
     "彩云小译": "Caiyun (LingoCloud)",
     "彩云小译 API，需要 Token（fanyi.caiyunapp.com）。": "Caiyun API; needs a token (fanyi.caiyunapp.com).",
+    "彩云小译错误：{message}": "Caiyun error: {message}",
     # ---- DeepL
     "官方 API（以 :fx 结尾的 Key 自动使用免费版端点），或填写 DeepLX 地址。":
         "Official API (keys ending in :fx use the free endpoint automatically), or a DeepLX address.",
@@ -140,12 +141,7 @@ EN: dict[str, str] = {
     "留空则不发送 reasoning_effort 参数": "Leave empty to send no reasoning_effort parameter",
     "使用第三方中转时填写；留空使用官方地址": "For third-party relays; leave empty for the official address",
     "程序会自动拼接 /chat/completions": "/chat/completions is appended automatically",
-    "缺少 anthropic 依赖，请 pip install anthropic": "The anthropic package is missing: pip install anthropic",
     "Claude 拒绝了此请求": "Claude declined this request",
-    "认证失败，请检查 Claude API Key": "Authentication failed; check the Claude API key",
-    "请求过于频繁 (HTTP 429)": "Too many requests (HTTP 429)",
-    "Claude API 错误 {status_code}：{message}": "Claude API error {status_code}: {message}",
-    "无法连接 Claude API：{e}": "Cannot connect to the Claude API: {e}",
     # ---- Niutrans / Tencent / Youdao
     "小牛翻译": "Niutrans",
     "小牛翻译开放平台 API Key（niutrans.com）。": "API key of the Niutrans open platform (niutrans.com).",
@@ -164,6 +160,24 @@ EN: dict[str, str] = {
     "应用密钥": "App secret",
     "英": "UK",
     "美": "US",
+    "缺少必填参数": "A required parameter is missing",
+    "不支持的语言类型": "Unsupported language",
+    "翻译文本过长": "Text is too long",
+    "应用 ID 无效，请检查设置": "Invalid app ID; check the settings",
+    "应用未绑定文本翻译服务实例，请在有道智云控制台绑定":
+        "App is not linked to a text translation service in the Youdao console",
+    "开发者账号无效": "Invalid developer account",
+    "查询文本不能为空": "Query text cannot be empty",
+    "签名验证失败，请检查应用 ID 和应用密钥": "Invalid signature; check the app ID and secret",
+    "访问 IP 不在白名单内": "IP address is not on the allowlist",
+    "时间戳无效，请检查系统时间": "Invalid timestamp; check the system clock",
+    "辞典查询失败": "Dictionary lookup failed",
+    "翻译查询失败": "Translation failed",
+    "服务端异常": "Server error",
+    "账户已欠费，请充值": "Account balance is overdue; please top up",
+    "访问频率受限，请稍后再试": "Rate limited; try again later",
+    "长请求过于频繁，请稍后再试": "Too many long requests; try again later",
+    "有道翻译错误 {code}：{message}": "Youdao Translate error {code}: {message}",
     "有道翻译错误码 {code}": "Youdao Translate error code {code}",
     "拼音": "Pinyin",
     # ---- history window
@@ -233,6 +247,7 @@ EN: dict[str, str] = {
     "显示 / 隐藏窗口": "Show / hide the window",
     "翻译剪贴板内容": "Translate the clipboard",
     "自动": "Automatic",
+    "启用此服务": "Enable",
     "测试": "Test",
     "测试中…": "Testing…",
     "Easydict 设置": "Easydict Settings",

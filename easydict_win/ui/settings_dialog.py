@@ -98,14 +98,24 @@ class _TestBridge(QObject):
 class ServiceEditor(QWidget):
     """Form for one service's options."""
 
-    def __init__(self, cls: type[BaseService], settings: Settings, http_factory) -> None:
+    enabled_changed = Signal(bool)
+
+    def __init__(self, cls: type[BaseService], settings: Settings, http_factory,
+                 enabled: bool = True) -> None:
         super().__init__()
         self.cls, self.settings, self.http_factory = cls, settings, http_factory
         self.widgets: dict[str, QWidget] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
         self.title = QLabel(f"<b>{html.escape(service_name(cls.id, settings))}</b>")
-        lay.addWidget(self.title)
+        self.enable_check = QCheckBox(tr("启用此服务"))
+        self.enable_check.setChecked(enabled)
+        self.enable_check.toggled.connect(self.enabled_changed)
+        header.addWidget(self.title, 1)
+        header.addWidget(self.enable_check)
+        lay.addLayout(header)
         if cls.description:
             desc = QLabel(tr(cls.description))
             desc.setObjectName("Secondary")
@@ -206,12 +216,11 @@ class ServiceEditor(QWidget):
         text = "hello" if service.kind == "dict" else "Hello, world! This is a test."
         req = QueryRequest(text, "en", "zh-Hans", "en")
 
-        # Imports (HTTP client, SDKs) happen here on the GUI thread, never first on the
+        # Imports (HTTP client) happen here on the GUI thread, never first on the
         # worker thread (see BaseService.preload).
         self.cls.preload()
         try:
             http = self.http_factory()
-            service.prepare()  # e.g. builds the Claude SDK client with the typed proxy
         except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
             self.test_btn.setEnabled(True)
             self.test_result.setText(tr("✘ 代理设置无效：{e}").format(e=e))
@@ -245,13 +254,48 @@ class ServiceEditor(QWidget):
             pass
 
 
+class _LazyEditors:
+    """Dict-like view of service editors that creates each ServiceEditor on first access."""
+
+    def __init__(self, dialog: SettingsDialog) -> None:
+        self._dialog = dialog
+        self._created: dict[str, ServiceEditor] = {}
+
+    def __contains__(self, sid: object) -> bool:
+        return isinstance(sid, str) and sid in self._dialog._service_items
+
+    def __getitem__(self, sid: str) -> ServiceEditor:
+        if sid not in self._dialog._service_items:
+            raise KeyError(sid)
+        return self._dialog._ensure_editor(sid)
+
+    def get(self, sid: str, default: ServiceEditor | None = None) -> ServiceEditor | None:
+        if sid not in self._dialog._service_items:
+            return default
+        return self._dialog._ensure_editor(sid)
+
+    def pop(self, sid: str, default: ServiceEditor | None = None) -> ServiceEditor | None:
+        return self._created.pop(sid, default)
+
+    def values(self) -> list[ServiceEditor]:
+        return [self._dialog._ensure_editor(sid) for sid in self._dialog._service_items]
+
+    def created_values(self) -> list[ServiceEditor]:
+        return list(self._created.values())
+
+    def __len__(self) -> int:
+        return len(self._dialog._service_items)
+
+    def __iter__(self):
+        return iter(self._dialog._service_items)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, hotkey_errors: dict[str, str] | None = None,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("SettingsDialog")
         self.setWindowTitle(tr("Easydict 设置"))
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.resize(840 if language() == "en" else 780, 580)   # English labels are longer
         self.original = settings
         self.s = copy.deepcopy(settings)
@@ -456,7 +500,8 @@ class SettingsDialog(QDialog):
         lay.addLayout(left)
         self.service_stack = QStackedWidget()
         lay.addWidget(self.service_stack, 1)
-        self.editors: dict[str, ServiceEditor] = {}
+        self._service_items: dict[str, QListWidgetItem] = {}
+        self.editors = _LazyEditors(self)
         self.editor_pages: dict[str, QScrollArea] = {}
         self.removed_services: set[str] = set()
         enabled = set(self.s.enabled_services)
@@ -465,6 +510,7 @@ class SettingsDialog(QDialog):
         # wide enough for the longest name (English names are longer), within reason
         self.service_list.setFixedWidth(min(270, max(210, self.service_list.sizeHintForColumn(0) + 28)))
         self.service_list.currentItemChanged.connect(self._on_service_selected)
+        self.service_list.itemChanged.connect(self._on_service_item_changed)
         self.service_list.setCurrentRow(0)
         return page
 
@@ -481,16 +527,42 @@ class SettingsDialog(QDialog):
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
         item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
         self.service_list.addItem(item)
-        editor = ServiceEditor(cls, self.s, self._test_http_client)
+        self._service_items[sid] = item
+        return item
+
+    def _ensure_editor(self, sid: str) -> ServiceEditor:
+        editor = self.editors._created.get(sid)
+        if editor is not None:
+            return editor
+        cls = service_class(sid)
+        item = self._service_items[sid]
+        if cls is None:  # pragma: no cover - _add_service_row validates service_class(sid)
+            raise KeyError(sid)
+        checked = item.checkState() == Qt.CheckState.Checked
+        editor = ServiceEditor(cls, self.s, self._test_http_client, enabled=checked)
+
+        def on_editor_toggled(on: bool, item=item) -> None:
+            state = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
+            if item.checkState() != state:
+                self.service_list.blockSignals(True)
+                try:
+                    item.setCheckState(state)
+                finally:
+                    self.service_list.blockSignals(False)
+
+        editor.enabled_changed.connect(on_editor_toggled)
         name_edit = editor.widgets.get("name")
         if isinstance(name_edit, QLineEdit):  # custom services: the list follows the typed name
-
             fallback = tr(cls.name)
 
             def renamed(text: str, item=item, editor=editor, fallback=fallback) -> None:
                 label = text.strip() or fallback
-                item.setText(label)
-                item.setToolTip(label)
+                self.service_list.blockSignals(True)
+                try:
+                    item.setText(label)
+                    item.setToolTip(label)
+                finally:
+                    self.service_list.blockSignals(False)
                 editor.title.setText(f"<b>{html.escape(label)}</b>")
 
             name_edit.textChanged.connect(renamed)
@@ -498,9 +570,22 @@ class SettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(editor)
         self.service_stack.addWidget(scroll)
-        self.editors[sid] = editor
+        self.editors._created[sid] = editor
         self.editor_pages[sid] = scroll
-        return item
+        return editor
+
+    def _on_service_item_changed(self, item: QListWidgetItem) -> None:
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        editor = self.editors._created.get(sid)
+        if editor is None:
+            return
+        checked = item.checkState() == Qt.CheckState.Checked
+        if editor.enable_check.isChecked() != checked:
+            editor.enable_check.blockSignals(True)
+            try:
+                editor.enable_check.setChecked(checked)
+            finally:
+                editor.enable_check.blockSignals(False)
 
     def add_custom_service(self, name: str, base_url: str) -> str:
         """Add another OpenAI-compatible service (optionally from a preset); returns its id."""
@@ -521,10 +606,12 @@ class SettingsDialog(QDialog):
         if not sid.startswith(CUSTOM_PREFIX):
             return
         self.service_list.takeItem(self.service_list.row(item))
-        page = self.editor_pages.pop(sid)
-        self.service_stack.removeWidget(page)
-        page.deleteLater()
-        self.editors.pop(sid)
+        self._service_items.pop(sid, None)
+        page = self.editor_pages.pop(sid, None)
+        if page is not None:
+            self.service_stack.removeWidget(page)
+            page.deleteLater()
+        self.editors.pop(sid, None)
         self.removed_services.add(sid)
         self.s.service_options.pop(sid, None)
 
@@ -532,15 +619,15 @@ class SettingsDialog(QDialog):
         if item is None:
             return
         sid = item.data(Qt.ItemDataRole.UserRole)
+        if sid in self._service_items:
+            self._ensure_editor(sid)
         page = self.editor_pages.get(sid)
         if page is not None:
             self.service_stack.setCurrentWidget(page)
         self.remove_custom_btn.setEnabled(sid.startswith(CUSTOM_PREFIX))
 
     def _test_http_client(self):
-        """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog.
-        Also copies them into the dialog's working settings, which services with their
-        own HTTP stack (Claude SDK) read."""
+        """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog."""
         from ..query import build_http_client
         self.s.proxy = self.proxy.text().strip()
         self.s.timeout = float(self.timeout.value())
@@ -622,7 +709,7 @@ class SettingsDialog(QDialog):
         s.collapsed_services = [x for x in s.collapsed_services if x not in gone]
         for sid in gone:
             s.service_options.pop(sid, None)
-        for editor in self.editors.values():
+        for editor in self.editors.created_values():
             editor.apply()
         return s
 

@@ -44,6 +44,7 @@ class HistoryWindow(QWidget):
     """Lists recorded queries: search, re-query (double click / Enter), star, delete, export."""
 
     requery = Signal(str)
+    requery_entry = Signal(str, str)
     changed = Signal()  # entries were starred, unstarred or deleted here
 
     def __init__(self, history: HistoryStore, parent: QWidget | None = None) -> None:
@@ -168,6 +169,7 @@ class HistoryWindow(QWidget):
     def _requery_item(self, item: QTreeWidgetItem) -> None:
         entry: HistoryEntry = item.data(0, Qt.ItemDataRole.UserRole)
         self.requery.emit(entry.text)
+        self.requery_entry.emit(entry.text, entry.target)
 
     def requery_selected(self) -> None:
         items = self.tree.selectedItems()

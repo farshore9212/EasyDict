@@ -1,7 +1,6 @@
 PySide6-Essentials>=6.6
 PySide6-Addons>=6.6
 httpx[socks]>=0.27
-anthropic>=1.0
 winrt-runtime>=2.0; sys_platform == 'win32'
 winrt-Windows.Foundation>=2.0; sys_platform == 'win32'
 winrt-Windows.Foundation.Collections>=2.0; sys_platform == 'win32'

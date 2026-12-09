@@ -111,16 +111,21 @@ def markdown_with_line_breaks(text: str) -> str:
     out: list[str] = []
     fence: tuple[str, int] | None = None
     in_list = False
+    # CommonMark: an indented code block cannot interrupt a paragraph; it only starts after
+    # a blank line (or at the start of the document) or continues an existing indented code block.
+    allow_indented_code = True
     for i, line in enumerate(lines):
         if fence is not None:
             if _fence_close(line, *fence):
                 fence = None
+                allow_indented_code = True
             out.append(line)
             continue
         opened = _fence_open(line)
         if opened is not None:
             fence = opened
             in_list = False
+            allow_indented_code = False
             out.append(line)
             continue
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
@@ -130,8 +135,12 @@ def markdown_with_line_breaks(text: str) -> str:
             in_list = True
         elif line.strip() and not indented:
             in_list = False
-        # an indented code block (outside lists) is literal already; entities would show as-is there
-        indented_code = not in_list and (line.startswith("    ") or line.startswith("\t"))
+        # an indented code block (outside lists, not interrupting a paragraph) is literal already
+        indented_code = (
+            allow_indented_code and not in_list and bool(line.strip())
+            and (line.startswith("    ") or line.startswith("\t"))
+        )
+        allow_indented_code = not line.strip() or indented_code
         if not indented_code:
             line = _neutralize_markup(line)
         if not line.strip() or not nxt.strip() or _fence_open(nxt) is not None or line.lstrip().startswith("|"):
@@ -362,7 +371,7 @@ class ResultCard(QFrame):
         self.speak_btn.setVisible(has_text)
         self.copy_btn.setVisible(bool(result.copy_text()))
         self.link_btn.setVisible(bool(result.link))
-        self.retry_btn.hide()
+        self.retry_btn.setVisible(self.markdown)
 
     # ----------------------------------------------------------- actions
     def _speak_result(self) -> None:
@@ -377,4 +386,4 @@ class ResultCard(QFrame):
 
     def _open_link(self) -> None:
         if self.result and self.result.link:
-            QDesktopServices.openUrl(QUrl(self.result.link))
+            _open_web_link(self.result.link)

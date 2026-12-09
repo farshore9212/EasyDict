@@ -2,14 +2,13 @@
 
 * OpenAI-compatible chat completions: OpenAI, DeepSeek, Ollama, custom
 * Google Gemini
-* Anthropic Claude (official ``anthropic`` SDK)
+* Anthropic Claude (Messages API over httpx SSE)
 """
 
 from __future__ import annotations
 
 import logging
 import re
-import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -18,7 +17,6 @@ import httpx
 from ..i18n import N_, tr
 from ..langdetect import is_word_like
 from ..languages import AUTO, english_name
-from ..net import normalize_proxy
 from .base import (
     BaseService,
     ConfigField,
@@ -32,9 +30,13 @@ from .base import (
 
 # LLMs may think before the first token; allow a long read timeout.
 LLM_READ_TIMEOUT = 180.0
-LLM_TIMEOUT = httpx.Timeout(10.0, read=LLM_READ_TIMEOUT)
 
 log = logging.getLogger(__name__)
+
+
+def _llm_timeout(setting: float) -> httpx.Timeout:
+    return httpx.Timeout(LLM_READ_TIMEOUT, connect=min(max(float(setting), 1.0), 10.0))
+
 
 TRANSLATE_PROMPT = (
     "You are a professional translation engine. Translate the user's text from {src} into {tgt}. "
@@ -98,6 +100,12 @@ def strip_reasoning(text: str) -> str:
     return text[m.end():].lstrip() if m else text
 
 
+def _maybe_opening_think(text: str) -> bool:
+    """True while ``text`` could still turn out to be a leading ``<think>`` / ``<thinking>`` tag."""
+    s = text.lstrip().lower()
+    return not s or "<think>".startswith(s) or "<thinking>".startswith(s)
+
+
 def _error_text(error: Any) -> str:
     """``{"error": {"message": ...}}`` or a relay's plain ``{"error": "..."}``."""
     if isinstance(error, dict):
@@ -110,21 +118,6 @@ _COMMON_FIELDS = [
 ]
 
 
-# A minimal Messages API event stream used by ClaudeService.preload().
-_PRELOAD_SSE = "".join(
-    f"event: {name}\ndata: {data}\n\n" for name, data in (
-        ("message_start", '{"type":"message_start","message":{"id":"msg_preload","type":"message","role":"assistant",'
-                          '"model":"preload","content":[],"stop_reason":null,"stop_sequence":null,'
-                          '"usage":{"input_tokens":1,"output_tokens":0}}}'),
-        ("content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'),
-        ("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}'),
-        ("content_block_stop", '{"type":"content_block_stop","index":0}'),
-        ("message_delta", '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},'
-                          '"usage":{"output_tokens":1}}'),
-        ("message_stop", '{"type":"message_stop"}'),
-    ))
-
-
 class LLMService(BaseService):
     kind = "ai"
     language_map = {}
@@ -134,15 +127,30 @@ class LLMService(BaseService):
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
-        raw = ""
+        chunks: list[str] = []
+        # Avoid re-running the think-block regex on every token once the answer starts.
+        thinking_done = False
         for delta in self.stream(system, user, ctx):
             ctx.check()
-            if delta:
-                raw += delta
-                visible = strip_reasoning(raw)
+            if not delta:
+                continue
+            chunks.append(delta)
+            if not ctx.partial_ready():
+                continue
+            joined = "".join(chunks)
+            if not thinking_done:
+                if _maybe_opening_think(joined):
+                    continue
+                visible = strip_reasoning(joined)
                 if visible:
+                    thinking_done = True
+                    chunks = [visible]
                     ctx.partial(visible)
-        text = strip_reasoning(raw).strip()
+            else:
+                chunks = [joined]
+                ctx.partial(joined)
+        raw = "".join(chunks)
+        text = (raw if thinking_done else strip_reasoning(raw)).strip()
         if not text:
             raise ServiceError(tr("模型没有返回内容"))
         return QueryResult(self.id, translation=text)
@@ -207,7 +215,8 @@ class OpenAICompatService(LLMService):
         if self.send_temperature and supports_temperature(model):
             body["temperature"] = 0.2
         body.update(self.extra_body(model))
-        with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=LLM_TIMEOUT) as resp:
+        timeout = _llm_timeout(self.settings.timeout)
+        with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
             raise_for_status(resp)
             for chunk in iter_sse(resp, ctx):
                 if "error" in chunk:
@@ -307,7 +316,8 @@ class GeminiService(LLMService):
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
         }
-        with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=LLM_TIMEOUT,
+        timeout = _llm_timeout(self.settings.timeout)
+        with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
                              headers={"x-goog-api-key": self.option("api_key")}) as resp:
             raise_for_status(resp)
             for chunk in iter_sse(resp, ctx):
@@ -323,6 +333,7 @@ class ClaudeService(LLMService):
     id = "claude"
     name = "Claude"
     description = N_("Anthropic Claude（console.anthropic.com 获取 API Key）。")
+    default_base = "https://api.anthropic.com"
     config_fields = [
         ConfigField("api_key", "API Key", kind="secret", required=True),
         ConfigField("model", N_("模型"), kind="choice", default="claude-opus-5-5",
@@ -334,105 +345,46 @@ class ClaudeService(LLMService):
         *_COMMON_FIELDS,
     ]
 
-    # Tests inject an ``httpx2.MockTransport`` here.
-    transport: Any = None  # httpx2 transport
-    _clients: dict = {}
-    _preloaded = False
-
-    @classmethod
-    def preload(cls) -> None:
-        if cls._preloaded:
-            return
-        cls._preloaded = True
-        try:
-            import anthropic  # ~2 s the first time
-            import httpx2
-
-            # The SDK imports more modules lazily while sending a request and parsing the
-            # stream (e.g. opentelemetry propagators), so run one complete streaming request
-            # against an in-memory transport: no network, same code path as a real query.
-            def fake(request: httpx2.Request) -> httpx2.Response:
-                return httpx2.Response(200, headers={"content-type": "text/event-stream"},
-                                       content=_PRELOAD_SSE.encode())
-
-            client = anthropic.Anthropic(api_key="preload", max_retries=0,
-                                         http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(fake)))
-            with client.beta.messages.stream(model="preload", max_tokens=1, messages=[{"role": "user", "content": "x"}],
-                                             output_config={"effort": "low"}, betas=["server-side-fallback-2026-07-01"],
-                                             fallbacks="default") as stream:
-                for _ in stream.text_stream:
-                    pass
-                stream.get_final_message()
-            client.close()
-            # The mock skips the real transport (httpcore2, truststore, h2...), which the
-            # first real request would otherwise import on a worker thread.
-            anthropic.DefaultHttpxClient().close()
-        except Exception:  # pragma: no cover - a missing/broken SDK is reported when querying
-            log.debug("Claude preload failed", exc_info=True)
-
-    def prepare(self) -> None:
-        self._client()  # build (and cache) the configured client on the GUI thread
-
-    def _client(self):
-        import anthropic
-
-        base_url = self.option("base_url") or None
-        proxy = normalize_proxy(self.settings.proxy)  # same rules as the other services
-        timeout = float(self.settings.timeout)
-        key = (self.option("api_key"), base_url, proxy, timeout, id(self.transport))
-        client = ClaudeService._clients.get(key)
-        if client is None:
-            # anthropic>=1 is built on httpx2, so it gets its own HTTP client.
-            extra: dict[str, Any] = {"transport": self.transport} if self.transport is not None else {}
-            http_client = anthropic.DefaultHttpxClient(proxy=proxy, **extra)
-            client = anthropic.Anthropic(
-                api_key=self.option("api_key"), base_url=base_url, http_client=http_client, max_retries=1,
-                # connect like the other services; the model may think before the first token
-                timeout=anthropic.Timeout(LLM_READ_TIMEOUT, connect=min(timeout, 10.0)),
-            )
-            old = list(ClaudeService._clients.values())
-            ClaudeService._clients = {key: client}  # keep only the latest configuration
-            for stale in old:  # an in-flight stream may still use it: close later
-                t = threading.Timer(300, stale.close)
-                t.daemon = True
-                t.start()
-        return client
+    def endpoint(self) -> str:
+        base = (self.option("base_url") or self.default_base).rstrip("/")
+        if base.endswith("/v1/messages"):
+            return base
+        if base.endswith("/v1"):
+            return base + "/messages"
+        return base + "/v1/messages"
 
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
-        try:
-            import anthropic
-        except ImportError as e:  # pragma: no cover - dependency is declared
-            raise ServiceError(tr("缺少 anthropic 依赖，请 pip install anthropic")) from e
-
-        base_url = self.option("base_url") or None
-        try:
-            client = self._client()
-        except Exception as e:  # bad proxy URL (ValueError, httpx2.InvalidURL) / missing SOCKS support
-            raise ServiceError(tr("代理设置无效：{e}").format(e=e)) from e
-        kwargs = dict(
-            model=self.option("model"),
-            max_tokens=64000,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-            output_config={"effort": self.option("effort") or "low"},
-        )
-        if not base_url:
+        custom_base = bool(self.option("base_url"))
+        headers = {
+            "x-api-key": self.option("api_key"),
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        body: dict[str, Any] = {
+            "model": self.option("model"),
+            "max_tokens": 64000,
+            "stream": True,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"effort": self.option("effort") or "low"},
+        }
+        if not custom_base:
             # Server-side refusal fallback (first-party API only; relays may reject it).
-            kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-        try:
-            with client.beta.messages.stream(**kwargs) as stream:
-                for text in stream.text_stream:
-                    if ctx.cancelled:
-                        return
-                    yield text
-                message = stream.get_final_message()
-            if message.stop_reason == "refusal":
-                raise ServiceError(tr("Claude 拒绝了此请求"))
-        except anthropic.AuthenticationError as e:
-            raise ServiceError(tr("认证失败，请检查 Claude API Key")) from e
-        except anthropic.RateLimitError as e:
-            raise ServiceError(tr("请求过于频繁 (HTTP 429)")) from e
-        except anthropic.APIStatusError as e:
-            raise ServiceError(tr("Claude API 错误 {status_code}：{message}").format(status_code=e.status_code, message=e.message)) from e
-        except anthropic.APIConnectionError as e:
-            raise ServiceError(tr("无法连接 Claude API：{e}").format(e=e)) from e
+            headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
+            body["fallbacks"] = "default"
+        timeout = _llm_timeout(self.settings.timeout)
+        with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
+            raise_for_status(resp)
+            for event in iter_sse(resp, ctx):
+                if "error" in event or event.get("type") == "error":
+                    raise ServiceError(_error_text(event.get("error", event)))
+                etype = event.get("type")
+                if etype == "content_block_delta":
+                    delta = event.get("delta") or {}
+                    if delta.get("type") == "text_delta" and delta.get("text"):
+                        yield delta["text"]
+                elif etype == "message_delta":
+                    if (event.get("delta") or {}).get("stop_reason") == "refusal":
+                        raise ServiceError(tr("Claude 拒绝了此请求"))
+                elif etype == "message_stop":
+                    return

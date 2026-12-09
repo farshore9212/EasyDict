@@ -1,9 +1,14 @@
 """Get the text currently selected in the foreground application.
 
-Strategy (same idea as PopClip / Easydict on macOS when Accessibility is
-unavailable): back up the clipboard, simulate ``Ctrl+C``, wait for the
-clipboard sequence number to change, read the text, then restore the
-original clipboard contents.
+Strategy:
+1. Try Windows UI Automation (``IUIAutomation::GetFocusedElement`` ->
+   ``IUIAutomationTextPattern::GetSelection``) first. When supported by the
+   focused control (Notepad, browsers, Electron, Office, Qt, WPF, Win32 Edit),
+   this reads the selection directly without touching the clipboard or sending
+   synthetic keystrokes.
+2. Fall back to backing up the clipboard, simulating ``Ctrl+C``, waiting for
+   the clipboard sequence number to change, polling until Unicode text is ready,
+   and restoring the original clipboard contents.
 
 All functions are blocking: call them from a worker thread.
 """
@@ -12,7 +17,9 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 import time
+from typing import Any
 
 from . import win32
 
@@ -26,6 +33,162 @@ _EXTENDED_KEYS = frozenset((win32.VK_RCONTROL, win32.VK_RMENU, win32.VK_LWIN, wi
 _UNSAFE_CLIPBOARD_FORMATS = frozenset({
     "DataObject", "Ole Private Data", "FileContents", "FileGroupDescriptor", "FileGroupDescriptorW",
 })
+
+# Windows UI Automation COM constants (UIAutomationClient.h)
+_CLSID_CUIAUTOMATION = win32.GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
+_IID_IUIAUTOMATION = win32.GUID.from_str("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+_IID_IUIAUTOMATION_TEXT_PATTERN = win32.GUID.from_str("{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}")
+_UIA_TEXT_PATTERN_ID = 10014
+_CLSCTX_INPROC_SERVER = 0x1
+_COINIT_MULTITHREADED = 0x0
+_RPC_E_CHANGED_MODE = 0x80010106
+_UIA_MAX_TEXT = 65536
+_UIA_MAX_RANGES = 32
+
+_VT_RELEASE = 2
+_VT_UIA_GET_FOCUSED = 8
+_VT_ELEM_GET_PATTERN_AS = 14
+_VT_ELEM_IS_PASSWORD = 35
+_VT_TEXT_GET_SELECTION = 5
+_VT_ARRAY_GET_LENGTH = 3
+_VT_ARRAY_GET_ELEMENT = 4
+_VT_RANGE_GET_TEXT = 12
+
+# Define COM call prototypes at module import time on the GUI thread so worker
+# threads trigger zero first-time imports.
+_COM_RELEASE: Any = None
+_UIA_GET_FOCUSED: Any = None
+_UIA_GET_PATTERN_AS: Any = None
+_UIA_GET_IS_PASSWORD: Any = None
+_UIA_GET_SELECTION: Any = None
+_UIA_ARRAY_GET_LENGTH: Any = None
+_UIA_ARRAY_GET_ELEMENT: Any = None
+_UIA_RANGE_GET_TEXT: Any = None
+
+if sys.platform == "win32":  # pragma: no cover - Windows only
+    _COM_RELEASE = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+    _UIA_GET_FOCUSED = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_GET_PATTERN_AS = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(win32.GUID),
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_GET_IS_PASSWORD = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+    )
+    _UIA_GET_SELECTION = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_ARRAY_GET_LENGTH = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+    )
+    _UIA_ARRAY_GET_ELEMENT = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_RANGE_GET_TEXT = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p),
+    )
+
+
+def _vtable_call(proto: Any, obj: int, slot: int, *args: Any) -> Any:  # pragma: no cover - Windows only
+    vtable = ctypes.c_void_p.from_address(obj).value
+    if not vtable:
+        raise OSError("null COM vtable")
+    fn_addr = ctypes.c_void_p.from_address(vtable + slot * ctypes.sizeof(ctypes.c_void_p)).value
+    if not fn_addr:
+        raise OSError(f"null COM vtable slot {slot}")
+    return proto(fn_addr)(obj, *args)
+
+
+def _com_release(ptr: ctypes.c_void_p) -> None:  # pragma: no cover - Windows only
+    if ptr.value:
+        try:
+            _vtable_call(_COM_RELEASE, ptr.value, _VT_RELEASE)
+        except Exception:
+            pass
+        ptr.value = None
+
+
+def get_selected_text_uia() -> str:
+    """Read selected text from the focused control via Windows UI Automation.
+
+    Returns ``""`` when unsupported, nothing is selected, or the focused control
+    is a password field. Never touches the clipboard or sends keystrokes.
+    """
+    if not win32.IS_WINDOWS or win32.ole32 is None or win32.oleaut32 is None:
+        return ""
+    hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
+    need_uninit = hr in (0, 1)
+    if not need_uninit and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
+        return ""
+
+    uia = ctypes.c_void_p()
+    elem = ctypes.c_void_p()
+    pattern = ctypes.c_void_p()
+    ranges = ctypes.c_void_p()
+    try:
+        hr = int(win32.ole32.CoCreateInstance(
+            ctypes.byref(_CLSID_CUIAUTOMATION), None, _CLSCTX_INPROC_SERVER,
+            ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
+        ))
+        if hr < 0 or not uia.value:
+            return ""
+        hr = int(_vtable_call(_UIA_GET_FOCUSED, uia.value, _VT_UIA_GET_FOCUSED, ctypes.byref(elem)))
+        if hr < 0 or not elem.value:
+            return ""
+        is_pw = ctypes.c_int(0)
+        hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, elem.value, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
+        if hr >= 0 and is_pw.value:
+            return ""
+        hr = int(_vtable_call(
+            _UIA_GET_PATTERN_AS, elem.value, _VT_ELEM_GET_PATTERN_AS,
+            _UIA_TEXT_PATTERN_ID, ctypes.byref(_IID_IUIAUTOMATION_TEXT_PATTERN), ctypes.byref(pattern),
+        ))
+        if hr < 0 or not pattern.value:
+            return ""
+        hr = int(_vtable_call(_UIA_GET_SELECTION, pattern.value, _VT_TEXT_GET_SELECTION, ctypes.byref(ranges)))
+        if hr < 0 or not ranges.value:
+            return ""
+        length = ctypes.c_int(0)
+        hr = int(_vtable_call(_UIA_ARRAY_GET_LENGTH, ranges.value, _VT_ARRAY_GET_LENGTH, ctypes.byref(length)))
+        if hr < 0 or length.value <= 0:
+            return ""
+
+        parts: list[str] = []
+        for idx in range(min(length.value, _UIA_MAX_RANGES)):
+            rng = ctypes.c_void_p()
+            try:
+                hr = int(_vtable_call(
+                    _UIA_ARRAY_GET_ELEMENT, ranges.value, _VT_ARRAY_GET_ELEMENT, idx, ctypes.byref(rng),
+                ))
+                if hr < 0 or not rng.value:
+                    continue
+                bstr = ctypes.c_void_p()
+                hr = int(_vtable_call(
+                    _UIA_RANGE_GET_TEXT, rng.value, _VT_RANGE_GET_TEXT, _UIA_MAX_TEXT, ctypes.byref(bstr),
+                ))
+                if hr >= 0 and bstr.value:
+                    try:
+                        nchars = int(win32.oleaut32.SysStringLen(bstr))
+                        if nchars > 0:
+                            parts.append(ctypes.wstring_at(bstr.value, nchars))
+                    finally:
+                        win32.oleaut32.SysFreeString(bstr)
+            finally:
+                _com_release(rng)
+        text = "\n".join(p for p in parts if p)
+        return text.replace("\r\n", "\n").replace("\r", "\n").strip("\0").strip()
+    except Exception:
+        log.debug("UI Automation selection capture failed", exc_info=True)
+        return ""
+    finally:
+        _com_release(ranges)
+        _com_release(pattern)
+        _com_release(elem)
+        _com_release(uia)
+        if need_uninit:
+            win32.ole32.CoUninitialize()
 
 
 # ---------------------------------------------------------------- keyboard ----
@@ -245,10 +408,14 @@ def set_clipboard_text(text: str) -> None:
 
 
 # -------------------------------------------------------------------- main ----
-def get_selected_text(restore: bool = True, timeout: float = 0.5) -> str:
+def get_selected_text(restore: bool = True, timeout: float = 0.5, use_uia: bool = True) -> str:
     """Return the selected text of the foreground window ('' if none)."""
     if not win32.IS_WINDOWS:
         return ""
+    if use_uia:
+        uia_text = get_selected_text_uia()
+        if uia_text:
+            return uia_text
     wait_modifiers_released()
     backup = backup_clipboard() if restore else None
     before = sequence_number()
@@ -262,8 +429,15 @@ def get_selected_text(restore: bool = True, timeout: float = 0.5) -> str:
         time.sleep(0.01)
     if not changed:
         return ""
-    time.sleep(0.03)  # let the source app finish writing all formats
-    text = get_clipboard_text()
+    # Some apps bump the sequence number on EmptyClipboard() or render CF_UNICODETEXT
+    # lazily; poll briefly instead of relying on a single read after a fixed delay.
+    text = ""
+    read_deadline = time.monotonic() + 0.15
+    while True:
+        text = get_clipboard_text()
+        if text or time.monotonic() >= read_deadline:
+            break
+        time.sleep(0.015)
     if backup is not None:
         restore_clipboard(backup, exclude_from_history=True)
     return text.strip("\0").strip()

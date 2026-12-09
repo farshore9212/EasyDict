@@ -245,3 +245,49 @@ def test_from_dict_rejects_bool_for_numbers_and_non_strings_in_lists():
     assert s.enabled_services == ["google", "deepl"]
     assert s.collapsed_services == ["openai"]
     assert all(isinstance(x, str) for x in s.service_order)
+
+
+def test_from_dict_clamps_ranges_dedups_lists_and_validates_service_options():
+    s = Settings.from_dict({
+        "font_size": 999,
+        "timeout": 0.1,
+        "history_limit": -5,
+        "window_width": 50,
+        "window_height": 99999,
+        "enabled_services": ["google", "google", "deepl"],
+        "collapsed_services": ["openai", "openai"],
+        "service_order": ["google", "google", "deepl"],
+        "service_options": {"openai": {"api_key": "k"}, "bad": "not-a-dict", 123: {"a": 1}},
+    })
+    assert s.font_size == 22
+    assert s.timeout == 3.0
+    assert s.history_limit == 100
+    assert s.window_width == 300
+    assert s.window_height == 2400
+    assert s.enabled_services == ["google", "deepl"]
+    assert s.collapsed_services == ["openai"]
+    assert s.service_order.count("google") == 1
+    assert s.service_options == {"openai": {"api_key": "k"}}
+
+
+def test_save_retries_permission_error_and_cleans_tmp(tmp_path, monkeypatch):
+    import os
+    store = ConfigStore(tmp_path)
+    calls = {"n": 0}
+    orig_replace = os.replace
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] < 2:
+            raise PermissionError("file locked by antivirus")
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    assert store.save() is True
+    assert calls["n"] == 2
+    assert not (tmp_path / "config.json.tmp").exists()
+
+    # Persistent failure returns False and removes the temp file
+    monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError("locked")))
+    assert store.save() is False
+    assert not (tmp_path / "config.json.tmp").exists()

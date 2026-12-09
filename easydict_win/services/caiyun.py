@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ..i18n import N_
-from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, raise_for_status
+from ..i18n import N_, tr
+from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
 
 _MAP = {"zh-Hans": "zh", "zh-Hant": "zh-Hant", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
         "es": "es", "it": "it", "pt": "pt", "ru": "ru", "vi": "vi", "ar": "ar", "tr": "tr", "th": "th"}
@@ -24,4 +24,10 @@ class CaiyunService(BaseService):
         resp = ctx.http.post("https://api.interpreter.caiyunai.com/v1/translator", json=body,
                              headers={"x-authorization": f"token {self.option('token')}"})
         raise_for_status(resp)
-        return QueryResult(self.id, translation="\n".join(resp.json()["target"]))
+        js = resp.json()
+        if "target" not in js:
+            msg = js.get("message") or js.get("msg") or js
+            raise ServiceError(tr("彩云小译错误：{message}").format(message=msg))
+        target = js["target"]
+        text = "\n".join(target) if isinstance(target, list) else str(target)
+        return QueryResult(self.id, translation=text)

@@ -302,23 +302,100 @@ def test_custom_instances_are_queried_side_by_side(store, qtbot):
 
 
 @respx.mock
-def test_redetect_redispatches_when_accepted_services_change(store, qtbot):
+def test_redetect_incrementally_adds_newly_accepted_services(store, qtbot):
     """If a trusted detector corrects the source language with the same target and a
     previously skipped service (such as the English-only Youdao dictionary) now applies,
-    the controller re-dispatches so that service actually runs."""
+    the controller adds only that service without cancelling or re-querying Google."""
     store.settings.enabled_services = ["youdao_dict", "google"]
-    respx.get("https://translate.googleapis.com/translate_a/single").mock(
+    g_route = respx.get("https://translate.googleapis.com/translate_a/single").mock(
         return_value=httpx.Response(200, json={"sentences": [{"trans": "咖啡馆"}], "src": "en"}))
-    respx.get("https://dict.youdao.com/jsonapi").mock(
+    y_route = respx.get("https://dict.youdao.com/jsonapi").mock(
         return_value=httpx.Response(200, json={"ec": {"word": [{"trs": [{"tr": [{"l": {"i": ["n. 咖啡馆"]}}]}]}]}}))
     ctrl = QueryController(store)
-    started, finished = [], {}
+    started, updated, finished = [], [], {}
     ctrl.started.connect(lambda qid, req, sids, deferred: started.append((req.detected, sids)))
+    ctrl.services_updated.connect(lambda qid, req, sids, added, deferred: updated.append((req.detected, sids, added)))
     ctrl.finished.connect(lambda qid, sid, r: finished.__setitem__(sid, r))
     # "no problem man" is guessed Spanish offline -> youdao_dict skips es; Google corrects to en -> same target zh-Hans
     ctrl.query("no problem man")
-    qtbot.waitUntil(lambda: "youdao_dict" in finished and len(started) == 2, timeout=5000)
-    assert started[0] == ("es", ["google"])
-    assert started[1] == ("en", ["youdao_dict", "google"])
-    assert ctrl.redispatched is True
+    qtbot.waitUntil(lambda: "youdao_dict" in finished and "google" in finished, timeout=5000)
+    assert started == [("es", ["google"])]
+    assert updated == [("en", ["youdao_dict", "google"], ["youdao_dict"])]
+    assert g_route.call_count == 1 and y_route.call_count == 1
+    assert ctrl.redispatched is False
     ctrl.shutdown()
+
+
+def test_cancel_service_stops_single_inflight_job_and_allows_rerun(store, qtbot):
+    import threading
+
+    from easydict_win.services import QueryContext, QueryResult
+
+    class SlowService:
+        id = "google"
+        kind = "translate"
+
+        def __init__(self, settings):
+            self.settings = settings
+
+        @classmethod
+        def preload(cls):
+            pass
+
+        def accepts(self, req):
+            return True
+
+        def run(self, req, ctx: QueryContext):
+            started_ev.set()
+            while not ctx.cancelled:
+                ctx.check()
+                release_ev.wait(0.02)
+            return QueryResult("google", translation="done")
+
+    started_ev = threading.Event()
+    release_ev = threading.Event()
+    store.settings.enabled_services = ["google"]
+    ctrl = QueryController(store)
+    from easydict_win import query as query_mod
+    orig_sc = query_mod.service_class
+    query_mod.service_class = lambda sid: SlowService if sid == "google" else orig_sc(sid)
+    try:
+        finished = []
+        ctrl.finished.connect(lambda qid, sid, r: finished.append(sid))
+        ctrl.query("hello")
+        assert started_ev.wait(2)
+        assert ctrl.cancel_service("google") is True
+        assert ctrl.cancel_service("google") is False
+        release_ev.set()
+        qtbot.wait(50)
+        assert finished == []
+        # After cancelling, the service can be run again on expand
+        assert ctrl.run_service("google") is True
+    finally:
+        query_mod.service_class = orig_sc
+        ctrl.shutdown()
+
+
+def test_worker_pool_reclaims_idle_threads():
+    import threading
+    import time
+
+    from easydict_win.query import WorkerPool
+    pool = WorkerPool(max_threads=4, idle_timeout=0.05, min_threads=1)
+    gate = threading.Event()
+    ready = threading.Barrier(4)
+
+    class _Task:
+        def run(self) -> None:
+            ready.wait(2)
+            gate.wait(2)
+
+    for _ in range(4):
+        pool.start(_Task())
+    gate.set()
+    assert pool.wait_for_done(2000)
+    assert pool.thread_count == 4
+    deadline = time.monotonic() + 1.5
+    while pool.thread_count > 1 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert pool.thread_count == 1

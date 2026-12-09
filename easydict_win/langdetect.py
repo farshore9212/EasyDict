@@ -122,8 +122,9 @@ def detect(text: str) -> str:
             return "ko"
 
     script = max(counts, key=lambda k: counts[k])
-    # Chinese text often contains latin words; prefer han once it is significant.
-    if han and han * 3 >= counts.get("latin", 0):
+    # Chinese text often contains latin words; prefer han once it is significant,
+    # but only when han or latin dominates (a lone Han char in Russian/Arabic/Thai is not Chinese).
+    if han and script in ("han", "latin") and han * 3 >= counts.get("latin", 0):
         return _chinese_variant(text)
 
     mapping = {

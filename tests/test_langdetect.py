@@ -63,3 +63,13 @@ def test_english_words_with_ij_stay_english(word):
 
 def test_dutch_sentence_still_detected():
     assert detect("Ik weet het niet, hij is bij mij") == "nl"
+
+
+@pytest.mark.parametrize("text,lang", [
+    ("Привет, это русский текст с 中 символом", "ru"),
+    ("مرحبا بالعالم هذا نص عربي مع 中", "ar"),
+    ("สวัสดีครับ นี่คือข้อความภาษาไทย 中", "th"),
+    ("Python 是一种编程语言", "zh-Hans"),
+])
+def test_stray_han_does_not_override_other_non_latin_scripts(text, lang):
+    assert detect(text) == lang

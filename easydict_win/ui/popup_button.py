@@ -44,10 +44,12 @@ class PopupButton(QWidget):
         cur = QCursor.pos()
         pos = QPoint(cur.x() + 8, cur.y() - SIZE - 8)
         screen = QGuiApplication.screenAt(cur) or QGuiApplication.primaryScreen()
-        area = screen.geometry()
-        if pos.y() < area.top():
-            pos.setY(cur.y() + 12)
-        pos.setX(min(pos.x(), area.right() - SIZE))
+        if screen is not None:
+            area = screen.availableGeometry()
+            if pos.y() < area.top():
+                pos.setY(cur.y() + 12)
+            pos.setX(max(area.left(), min(pos.x(), area.right() - SIZE + 1)))
+            pos.setY(max(area.top(), min(pos.y(), area.bottom() - SIZE + 1)))
         self.move(pos)
         self.show()
         self.raise_()

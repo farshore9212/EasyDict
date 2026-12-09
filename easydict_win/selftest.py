@@ -90,6 +90,7 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         w.set_text("hello")
         ok = w.isVisible()
         w.hide()
+        ctrl.shutdown()
         return {"visible": ok}
 
     _check(results, "query_window", query_window)
@@ -120,10 +121,7 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
             a.window.hide()
             return {"window": visible, "hotkey_errors": a.hotkey_errors, "mouse_hook": a.watcher.running}
         finally:
-            a.hotkeys.stop()
-            a.watcher.stop()
-            a.controller.shutdown()
-            a.tray.hide()
+            a._cleanup()
 
     _check(results, "full_app", full_app)
 
@@ -131,15 +129,22 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         """Run real service code for each kind (dictionary, translate, streaming AI) through
         the controller with in-memory transports: catches modules missing from a frozen build."""
         import httpx
-        import httpx2
 
         from .query import QueryController
-        from .services.llm import _PRELOAD_SSE, ClaudeService
+
+        claude_sse = (
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+            'event: message_stop\n'
+            'data: {"type":"message_stop"}\n\n'
+        )
 
         def fake(request: httpx.Request) -> httpx.Response:
             if request.url.host == "dict.youdao.com":
                 return httpx.Response(200, json={"ec": {"word": [{"usphone": "həˈloʊ", "trs": [
                     {"tr": [{"l": {"i": ["int. 你好"]}}]}]}]}})
+            if request.url.host == "api.anthropic.com":
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=claude_sse.encode())
             return httpx.Response(200, json={"sentences": [{"trans": "你好"}], "src": "en"})
 
         store = store_holder["store"]
@@ -148,8 +153,6 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
         s.enabled_services = ["youdao_dict", "google", "claude"]
         s.set_service_option("claude", "api_key", "sk-selftest")
         QueryController.transport = httpx.MockTransport(fake)
-        ClaudeService.transport = httpx2.MockTransport(lambda r: httpx2.Response(
-            200, headers={"content-type": "text/event-stream"}, content=_PRELOAD_SSE.encode()))
         done: dict[str, str] = {}
         try:
             ctrl = QueryController(store)
@@ -163,7 +166,6 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
             ctrl.shutdown()
         finally:
             QueryController.transport = None
-            ClaudeService.transport = None
             s.enabled_services, s.service_options = saved
         assert done.get("youdao_dict") == "int. 你好" and done.get("google") == "你好" \
             and done.get("claude") == "ok", done
@@ -173,17 +175,14 @@ def run_selftest(qapp: QApplication, report: str = "-") -> int:
 
     def live_https():
         """Real HTTPS requests (non-critical: needs network). Verifies TLS certificates work
-        in a frozen build for both HTTP stacks (httpx: services, httpx2: Claude SDK)."""
-        import anthropic
-
+        in a frozen build."""
         from .query import build_http_client
         out = {}
         with build_http_client("", 15) as http:
             resp = http.get("https://dict.youdao.com/jsonapi", params={"q": "hello", "le": "eng"})
             out["youdao_status"] = resp.status_code
             out["youdao_has_entry"] = "ec" in resp.json()
-        with anthropic.DefaultHttpxClient() as http2:
-            out["anthropic_status"] = http2.get("https://api.anthropic.com/v1/models").status_code  # 401 = TLS ok
+            out["anthropic_status"] = http.get("https://api.anthropic.com/v1/models").status_code  # 401 = TLS ok
         assert out["youdao_status"] == 200 and out["youdao_has_entry"] and out["anthropic_status"] in (401, 403), out
         return out
 

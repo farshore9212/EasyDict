@@ -309,12 +309,26 @@ def _():
 
 
 # -------------------------------------------------------- selection copy ----
+@scenario("capture_via_uia_without_touching_clipboard")
+def _():
+    focus_notepad()
+    selection.set_clipboard_text("UIA-CLIP-UNTOUCHED")
+    seq_before = selection.sequence_number()
+    keys("ctrl", "a")
+    got = selection.get_selected_text(restore=True, use_uia=True)
+    seq_after = selection.sequence_number()
+    assert got == TEXT, repr(got)
+    assert seq_after == seq_before, f"clipboard seq changed: {seq_before} -> {seq_after}"
+    assert selection.get_clipboard_text() == "UIA-CLIP-UNTOUCHED"
+    return {"captured": got, "clipboard_seq": seq_after}
+
+
 @scenario("capture_selected_text_restores_clipboard")
 def _():
     focus_notepad()
     selection.set_clipboard_text("ORIGINAL-CLIP")
     keys("ctrl", "a")
-    got = selection.get_selected_text(restore=True)
+    got = selection.get_selected_text(restore=True, use_uia=False)
     after = selection.get_clipboard_text()
     assert got == TEXT, repr(got)
     assert after == "ORIGINAL-CLIP", repr(after)
@@ -326,7 +340,7 @@ def _():
     focus_notepad()
     dib = set_clipboard_dib()
     keys("ctrl", "a")
-    got = selection.get_selected_text(restore=True)
+    got = selection.get_selected_text(restore=True, use_uia=False)
     backup = dict(selection.backup_clipboard())
     assert got == TEXT, repr(got)
     assert CF_DIB in backup and backup[CF_DIB][: len(dib)] == dib, list(backup)
@@ -351,7 +365,7 @@ def _():
     keys("ctrl", "a")
     selection.send_keys([(VK["ctrl"], False), (VK["alt"], False)])
     selection.set_clipboard_text("ORIG")
-    got = selection.get_selected_text(restore=True)  # waits, then releases Alt itself
+    got = selection.get_selected_text(restore=True, use_uia=False)  # waits, then releases Alt itself
     held = selection.held_modifiers()
     assert got == TEXT, repr(got)
     assert not held, held

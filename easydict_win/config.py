@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,14 @@ from typing import Any
 from .platform import dpapi
 
 log = logging.getLogger(__name__)
+
+_CLAMP_RANGES: dict[str, tuple[int | float, int | float]] = {
+    "font_size": (11, 22),
+    "window_width": (300, 2400),
+    "window_height": (200, 2400),
+    "history_limit": (100, 100_000),
+    "timeout": (3.0, 120.0),
+}
 
 DEFAULT_SERVICE_ORDER = [
     "youdao_dict",
@@ -152,7 +161,12 @@ class Settings:
                         log.warning("ignoring bad config value %s=%r", key, value)
                         continue
                 elif isinstance(default, list):
-                    value = [x for x in value if isinstance(x, str)]
+                    value = list(dict.fromkeys(x for x in value if isinstance(x, str)))
+                elif key == "service_options":
+                    value = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, dict)}
+            if key in _CLAMP_RANGES:
+                lo, hi = _CLAMP_RANGES[key]
+                value = type(default)(min(hi, max(lo, value)))
             setattr(s, key, value)
         # make sure newly added services show up in the order list
         for sid in DEFAULT_SERVICE_ORDER:
@@ -267,14 +281,25 @@ class ConfigStore:
     def save(self) -> bool:
         """Write the settings; never raises (called from Qt event handlers such as hideEvent)."""
         with self._lock:
+            tmp = self.path.with_suffix(".json.tmp")
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)
-                tmp = self.path.with_suffix(".json.tmp")
                 data = self._encrypted(self.settings.to_dict())
                 tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-                os.replace(tmp, self.path)
+                for attempt in range(3):
+                    try:
+                        os.replace(tmp, self.path)
+                        break
+                    except PermissionError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.02 * (attempt + 1))
                 self._plain_secrets = False
                 return True
             except Exception:  # OSError, or anything unexpected while encrypting
                 log.exception("could not save %s", self.path)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 return False

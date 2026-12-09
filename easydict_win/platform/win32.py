@@ -66,6 +66,17 @@ GDI_CLIPBOARD_FORMATS = {2, 3, 9, 14, 0x0080, 0x0081, 0x0082, 0x0083, 0x008E}  #
 IDC_IBEAM = 32513
 CURSOR_SHOWING = 0x00000001
 
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWCP_ROUND = 2
+_HRESULT = ctypes.c_long
+
 
 # --- structures --------------------------------------------------------------
 # Fixed-width types keep the layout identical to Windows on every platform
@@ -115,6 +126,33 @@ class RAWINPUT(ctypes.Structure):
     _fields_ = [("header", RAWINPUTHEADER), ("mouse", RAWMOUSE)]
 
 
+class MARGINS(ctypes.Structure):
+    _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
+                ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", _DWORD),
+        ("Data2", _WORD),
+        ("Data3", _WORD),
+        ("Data4", ctypes.c_uint8 * 8),
+    ]
+
+    @classmethod
+    def from_str(cls, text: str) -> GUID:
+        hex_str = text.strip().strip("{}").replace("-", "")
+        if len(hex_str) != 32:
+            raise ValueError(f"invalid GUID: {text!r}")
+        raw = bytes.fromhex(hex_str)
+        return cls(
+            int.from_bytes(raw[0:4], "big"),
+            int.from_bytes(raw[4:6], "big"),
+            int.from_bytes(raw[6:8], "big"),
+            (ctypes.c_uint8 * 8)(*raw[8:16]),
+        )
+
+
 def raw_button_events(button_flags: int) -> list[int]:
     """The WM_* button messages a RAWMOUSE ``usButtonFlags`` value stands for, in the
     order they happened when one packet carries several (presses before the release)."""
@@ -131,6 +169,8 @@ class CURSORINFO(ctypes.Structure):
 user32: Any = None
 kernel32: Any = None
 dwmapi: Any = None
+ole32: Any = None
+oleaut32: Any = None
 
 # Spelled out (not IS_WINDOWS) so type checkers skip this block on other platforms.
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
@@ -140,6 +180,12 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
         dwmapi = ctypes.WinDLL("dwmapi")
     except OSError:  # pragma: no cover - dwmapi exists on every supported Windows
         dwmapi = None
+    try:
+        ole32 = ctypes.WinDLL("ole32")
+        oleaut32 = ctypes.WinDLL("oleaut32")
+    except OSError:  # pragma: no cover - standard system DLLs
+        ole32 = None
+        oleaut32 = None
 
     def _sig(fn, restype, *argtypes):
         fn.restype = restype
@@ -187,6 +233,8 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
     _sig(user32.BringWindowToTop, wt.BOOL, wt.HWND)
     _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
+    _sig(user32.SetWindowPos, wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+         ctypes.c_int, ctypes.c_int, wt.UINT)
     _sig(kernel32.GetCurrentThreadId, wt.DWORD)
     _sig(kernel32.GetModuleHandleW, wt.HMODULE, wt.LPCWSTR)
     _sig(kernel32.GlobalAlloc, HANDLE, wt.UINT, ctypes.c_size_t)
@@ -195,6 +243,17 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(kernel32.GlobalUnlock, wt.BOOL, HANDLE)
     _sig(kernel32.GlobalSize, ctypes.c_size_t, HANDLE)
     _sig(kernel32.GetShortPathNameW, wt.DWORD, wt.LPCWSTR, wt.LPWSTR, wt.DWORD)
+    if dwmapi is not None:
+        _sig(dwmapi.DwmSetWindowAttribute, _HRESULT, wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD)
+        _sig(dwmapi.DwmExtendFrameIntoClientArea, _HRESULT, wt.HWND, ctypes.POINTER(MARGINS))
+        _sig(dwmapi.DwmGetWindowAttribute, _HRESULT, wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD)
+    if ole32 is not None and oleaut32 is not None:
+        _sig(ole32.CoInitializeEx, _HRESULT, ctypes.c_void_p, wt.DWORD)
+        _sig(ole32.CoUninitialize, None)
+        _sig(ole32.CoCreateInstance, _HRESULT, ctypes.POINTER(GUID), ctypes.c_void_p, wt.DWORD,
+             ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))
+        _sig(oleaut32.SysStringLen, wt.UINT, ctypes.c_void_p)
+        _sig(oleaut32.SysFreeString, None, ctypes.c_void_p)
 
 
 def last_error() -> int:
@@ -213,9 +272,13 @@ def register_raw_mouse(hwnd: int) -> bool:
 
 def raw_mouse_target() -> int:
     """The window this process's mouse raw input goes to (0: none registered)."""
+    elem_size = ctypes.sizeof(RAWINPUTDEVICE)
     count = wt.UINT(8)
     devs = (RAWINPUTDEVICE * 8)()
-    n = user32.GetRegisteredRawInputDevices(devs, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICE))
+    n = user32.GetRegisteredRawInputDevices(devs, ctypes.byref(count), elem_size)
+    if n == 0xFFFFFFFF and count.value > 0:
+        devs = (RAWINPUTDEVICE * count.value)()
+        n = user32.GetRegisteredRawInputDevices(devs, ctypes.byref(count), elem_size)
     for dev in devs[:n if n != 0xFFFFFFFF else 0]:
         if (dev.usUsagePage, dev.usUsage) == (HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE):
             return int(dev.hwndTarget or 0)
@@ -298,17 +361,6 @@ def cursor_is_ibeam() -> bool:
 
 
 # ---------------------------------------------------------------- DWM frame ----
-DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWA_BORDER_COLOR = 34
-DWMWCP_ROUND = 2
-_HRESULT = ctypes.c_long
-
-
-class MARGINS(ctypes.Structure):
-    _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
-                ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
-
-
 def supports_native_corners() -> bool:
     """Windows 11 (build 22000+) can round and shadow a frameless window itself."""
     if sys.platform != "win32":
@@ -360,6 +412,14 @@ def make_no_activate(hwnd: int) -> None:
     WS_EX_TOOLWINDOW = 0x00000080
     style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+
+
+def set_topmost(hwnd: int, topmost: bool) -> None:
+    """Toggle HWND_TOPMOST without moving, resizing, hiding or activating the window."""
+    if not IS_WINDOWS or not hwnd:
+        return
+    insert_after = wt.HWND(HWND_TOPMOST if topmost else HWND_NOTOPMOST)
+    user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
 def force_foreground(hwnd: int) -> None:

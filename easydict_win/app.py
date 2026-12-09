@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import logging
+import os
 import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import fields
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
@@ -34,7 +37,8 @@ from . import APP_NAME, __version__, i18n
 from .config import ConfigStore, Settings, config_dir
 from .history import HistoryRecorder, HistoryStore
 from .i18n import tr
-from .platform import autostart, ocr, selection
+from .languages import AUTO
+from .platform import autostart, ocr, selection, win32
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
 from .query import QueryController
@@ -49,14 +53,20 @@ from .ui.tts import Speaker
 
 log = logging.getLogger("easydict")
 
+
 def _server_name() -> str:
-    """Named pipes are machine-wide on Windows: include the user so that two users
-    logged in at once (fast user switching, RDP) each talk to their own instance."""
+    """Named pipes are machine-wide on Windows: include the user (and a hash of
+    EASYDICT_CONFIG_DIR when overridden) so concurrent users or isolated test configs
+    each talk to their own instance."""
     try:
         user = getpass.getuser()
     except Exception:  # pragma: no cover - no user name available
         user = "user"
     safe = "".join(c if c.isalnum() else "_" for c in user)[:40]
+    override = os.environ.get("EASYDICT_CONFIG_DIR")
+    if override:
+        digest = hashlib.sha256(str(Path(override).resolve()).encode("utf-8")).hexdigest()[:8]
+        return f"EasydictWin-SingleInstance-{safe}-{digest}"
     return f"EasydictWin-SingleInstance-{safe}"
 
 
@@ -106,10 +116,20 @@ class EasydictApp(QObject):
         self.qapp, self.store = qapp, store
         self.palette = current_palette(store.settings.theme)
         self._bridge = _Bridge()
-        self._bridge.call.connect(lambda cb, value: cb(value))
+        self._bridge.call.connect(self._deliver_bg)
         self._capturing = False
         self._snip: ScreenshotSession | None = None
         self._settings_open = False
+        self._quitting = False
+        self._cleaned_up = False
+        self._ocr_seq = 0
+        self._applied_theme: tuple[str, int] | None = None
+        self._applied_hotkeys: dict[str, str] | None = None
+        self._applied_tray_hotkeys: dict[str, str] | None = None
+        self._applied_autostart: bool | None = None
+        self._applied_ocr_engine: str | None = None
+        self._preloaded_services: set[str] = set()
+        self._hotkeys_active = False
         self.hotkey_errors: dict[str, str] = {}
 
         self.controller = QueryController(store, self)
@@ -143,10 +163,12 @@ class EasydictApp(QObject):
         self._build_tray_menu()
         self.tray.show()
 
+        self._color_scheme_slot: Callable[[Any], None] | None = lambda _: self.apply_theme()
         try:
-            QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.apply_theme())
+            QGuiApplication.styleHints().colorSchemeChanged.connect(self._color_scheme_slot)
         except Exception:
-            pass
+            self._color_scheme_slot = None
+        self.qapp.aboutToQuit.connect(self._cleanup)
 
         self.apply_settings(initial=True)
         if store.undecryptable:
@@ -160,14 +182,25 @@ class EasydictApp(QObject):
         QTimer.singleShot(PRELOAD_DELAY_MS, self.preload_services)
 
     def preload_services(self) -> None:
+        if self._quitting:
+            return
         s = self.store.settings
         for sid in s.ordered_enabled_services():
+            if sid in self._preloaded_services:
+                continue
             cls = service_class(sid)
             if cls is not None:
                 cls.preload()
-        ocr.preload(s.ocr_engine)
+            self._preloaded_services.add(sid)
+        if s.ocr_engine != self._applied_ocr_engine:
+            ocr.preload(s.ocr_engine)
+            self._applied_ocr_engine = s.ocr_engine
 
     # -------------------------------------------------------------- helpers
+    def _deliver_bg(self, cb: Callable[[Any], None], value: Any) -> None:
+        if not self._quitting:
+            cb(value)
+
     def run_bg(self, fn: Callable[[], Any], done: Callable[[Any], None]) -> None:
         def work():
             try:
@@ -175,7 +208,8 @@ class EasydictApp(QObject):
             except Exception as e:  # delivered to the callback
                 log.exception("background task failed")
                 value = e
-            self._bridge.call.emit(done, value)
+            if not self._quitting:
+                self._bridge.call.emit(done, value)
         threading.Thread(target=work, daemon=True).start()
 
     def notify(self, message: str, title: str = APP_NAME) -> None:
@@ -185,6 +219,10 @@ class EasydictApp(QObject):
     def _hk(self, key: str) -> str:
         seq = getattr(self.store.settings.hotkeys, key, "")
         return f"\t{seq}" if seq else ""
+
+    def _hotkey_bindings(self) -> dict[str, str]:
+        hk = self.store.settings.hotkeys
+        return {f.name: getattr(hk, f.name) for f in fields(hk)}
 
     def _build_tray_menu(self) -> None:
         menu = QMenu()
@@ -216,6 +254,7 @@ class EasydictApp(QObject):
         old = self.tray.contextMenu()
         self.tray.setContextMenu(menu)
         self._menu = menu
+        self._applied_tray_hotkeys = self._hotkey_bindings()
         if old is not None:
             old.deleteLater()
 
@@ -235,9 +274,15 @@ class EasydictApp(QObject):
         self.apply_settings()
 
     # ------------------------------------------------------------- settings
-    def apply_theme(self) -> None:
+    def apply_theme(self, force: bool = False) -> None:
         s = self.store.settings
-        self.palette = current_palette(s.theme)
+        palette = current_palette(s.theme)
+        key = (palette.name, s.font_size)
+        if not force and key == self._applied_theme:
+            self.window.refresh_height()
+            return
+        self._applied_theme = key
+        self.palette = palette
         self.qapp.setStyleSheet(stylesheet(self.palette, s.font_size))
         self.window.apply_palette(self.palette)
         self.window.refresh_height()
@@ -245,8 +290,10 @@ class EasydictApp(QObject):
 
     def apply_settings(self, initial: bool = False) -> None:
         s = self.store.settings
-        self.apply_theme()
-        self._register_hotkeys()
+        self.apply_theme(force=initial)
+        bindings = self._hotkey_bindings()
+        if initial or not self._hotkeys_active or bindings != self._applied_hotkeys:
+            self._register_hotkeys()
         if s.mouse_select_translate:
             self.watcher.start()
         else:
@@ -258,9 +305,12 @@ class EasydictApp(QObject):
             self.mouse_action.setChecked(s.mouse_select_translate)
             self.mouse_action.blockSignals(False)
         if not initial:
-            self._build_tray_menu()
+            if bindings != self._applied_tray_hotkeys:
+                self._build_tray_menu()
             QTimer.singleShot(0, self.preload_services)  # newly enabled services
-        autostart.sync(s.launch_at_login)
+        if initial or s.launch_at_login != self._applied_autostart:
+            autostart.sync(s.launch_at_login)
+            self._applied_autostart = s.launch_at_login
 
     def step_font_size(self, delta: int) -> None:
         s = self.store.settings
@@ -271,8 +321,9 @@ class EasydictApp(QObject):
             self.apply_theme()
 
     def _register_hotkeys(self) -> None:
-        s = self.store.settings
-        bindings = {f.name: getattr(s.hotkeys, f.name) for f in fields(s.hotkeys)}
+        bindings = self._hotkey_bindings()
+        self._applied_hotkeys = bindings
+        self._hotkeys_active = True
         self.hotkey_errors = self.hotkeys.set_bindings(bindings)
         if self.hotkey_errors and self.hotkeys.supported:
             msgs = [tr("{label}：{error}").format(label=tr(HOTKEY_LABELS.get(k, k)), error=v)
@@ -287,6 +338,11 @@ class EasydictApp(QObject):
         # Registered hotkeys are swallowed system-wide, so the shortcut editors could
         # not record them (e.g. to move a combination to another action).
         self.hotkeys.stop()
+        self._hotkeys_active = False
+        demoted = False
+        if self.window.isVisible():
+            win32.set_topmost(int(self.window.winId()), False)
+            demoted = True
         accepted = False
         try:
             dlg = SettingsDialog(self.store.settings, self.hotkey_errors)
@@ -306,6 +362,8 @@ class EasydictApp(QObject):
         finally:
             self._settings_open = False
             self.window.suppress_auto_hide = False
+            if demoted and self.window.isVisible():
+                win32.set_topmost(int(self.window.winId()), True)
             if not accepted:
                 self._register_hotkeys()
 
@@ -313,7 +371,7 @@ class EasydictApp(QObject):
         if self.history_window is None:
             win = HistoryWindow(self.history)
             win.setWindowIcon(app_icon())
-            win.requery.connect(self._show_for_history)
+            win.requery_entry.connect(self._show_for_history)
             win.changed.connect(self.window.refresh_favorite)
             self.recorder.changed.connect(win.refresh_if_visible)
             self.history_window = win
@@ -323,7 +381,14 @@ class EasydictApp(QObject):
         win.raise_()
         win.activateWindow()
 
-    def _show_for_history(self, text: str) -> None:
+    def _show_for_history(self, text: str, target: str = "") -> None:
+        if target:
+            src_idx = self.window.source_combo.findData(AUTO)
+            if src_idx >= 0:
+                self.window.source_combo.setCurrentIndex(src_idx)
+            tgt_idx = self.window.target_combo.findData(target)
+            if tgt_idx >= 0:
+                self.window.target_combo.setCurrentIndex(tgt_idx)
         self.window.show_at(None)
         self.window.query(text)
 
@@ -450,12 +515,17 @@ class EasydictApp(QObject):
         # Windows recognizer (a CJK one wins: it also reads Latin) unless one is chosen.
         engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
         ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
-        max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION))
+        order = ocr.ocr_order(engine, langs, language)
+        max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION)) if "windows" in order else OCR_MAX_DIMENSION
         png = image_to_png(img, max_dim=max_dim)
+        self._ocr_seq += 1
+        seq = self._ocr_seq
         self.run_bg(lambda: ocr.recognize(png, engine, langs=langs, merge=merge, language=language),
-                    lambda r: self._ocr_done(r, silent))
+                    lambda r: self._ocr_done(r, silent, seq))
 
-    def _ocr_done(self, result, silent: bool) -> None:
+    def _ocr_done(self, result, silent: bool, seq: int | None = None) -> None:
+        if seq is not None and seq != self._ocr_seq:
+            return
         if isinstance(result, Exception):
             self.notify(tr("文字识别失败：{result}").format(result=result))
             return
@@ -526,15 +596,36 @@ class EasydictApp(QObject):
             self.window.query(text)
         elif message == "ocr":
             self.snip_translate(False)
+        elif message == "quit":
+            self.quit()
         elif message == "noop":
             pass
         else:
             self.input_translate()
 
-    def quit(self) -> None:
+    def _cleanup(self) -> None:
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        self._quitting = True
+        try:
+            self.qapp.aboutToQuit.disconnect(self._cleanup)
+        except (RuntimeError, TypeError):
+            pass
+        if self._color_scheme_slot is not None:
+            try:
+                QGuiApplication.styleHints().colorSchemeChanged.disconnect(self._color_scheme_slot)
+            except (RuntimeError, TypeError):
+                pass
+            self._color_scheme_slot = None
         self._hide_popup()
+        if self._snip is not None:
+            self._snip._close_all()
+            self._snip = None
+        self.speaker.stop()
         self.window.save_size()  # hideEvent does this too, but a visible (pinned) window never gets one
         self.hotkeys.stop()
+        self._hotkeys_active = False
         self.watcher.stop()
         self.controller.shutdown()
         ocr.unload_rapidocr()
@@ -542,6 +633,9 @@ class EasydictApp(QObject):
             self.history_window.close()
         self.history.close()
         self.tray.hide()
+
+    def quit(self) -> None:
+        self._cleanup()
         self.qapp.quit()
 
 
@@ -571,7 +665,7 @@ def setup_logging(verbose: bool = False) -> None:
 
 #: HTTP libraries log every request line at INFO, including the full URL. For GET-based
 #: services that URL contains the text being translated, which must not be persisted.
-NETWORK_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2", "anthropic")
+NETWORK_LOGGERS = ("httpx", "httpcore")
 
 
 def quiet_network_loggers(verbose: bool = False) -> None:
@@ -580,9 +674,9 @@ def quiet_network_loggers(verbose: bool = False) -> None:
         logging.getLogger(name).setLevel(logging.INFO if verbose else logging.WARNING)
 
 
-def send_to_running_instance(message: str) -> bool:
+def send_to_running_instance(message: str, server_name: str | None = None) -> bool:
     sock = QLocalSocket()
-    sock.connectToServer(SERVER_NAME)
+    sock.connectToServer(server_name or _server_name())
     if not sock.waitForConnected(300):
         return False
     sock.write(message.encode("utf-8"))
@@ -633,6 +727,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--background", action="store_true", help="start minimized to the tray")
     p.add_argument("--text", help="translate this text (sent to the running instance if any)")
     p.add_argument("--ocr", action="store_true", help="start a screenshot translation")
+    p.add_argument("--quit", action="store_true", help="ask the running instance to exit")
     p.add_argument("--selftest", nargs="?", const="-", metavar="REPORT", help="run platform checks and exit")
     p.add_argument("--verbose", action="store_true")
     return p.parse_args(argv)
@@ -682,7 +777,10 @@ def main(argv: list[str] | None = None) -> int:
         from .selftest import run_selftest
         return run_selftest(qapp, args.selftest)
 
-    if args.text:
+    server_name = _server_name()
+    if args.quit:
+        message = "quit"
+    elif args.text:
         message = f"query:{args.text}"
     elif args.ocr:
         message = "ocr"
@@ -696,17 +794,21 @@ def main(argv: list[str] | None = None) -> int:
     lock.setStaleLockTime(0)  # a crashed instance's lock is detected via its PID
     if not lock.tryLock(200):
         for _ in range(20):  # the primary may still be starting its server
-            if send_to_running_instance(message):
+            if send_to_running_instance(message, server_name):
                 log.info("another instance is running; message sent")
                 return 0
             time.sleep(0.25)
         log.error("another instance holds the lock but does not answer")
         return 1
 
-    QLocalServer.removeServer(SERVER_NAME)
+    if args.quit:
+        lock.unlock()
+        return 0
+
+    QLocalServer.removeServer(server_name)
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)  # only this user may connect
-    if not server.listen(SERVER_NAME):
+    if not server.listen(server_name):
         log.warning("single-instance server failed: %s", server.errorString())
 
     store = ConfigStore()
@@ -726,4 +828,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return qapp.exec()
     finally:
+        app._cleanup()
+        server.close()
         lock.unlock()

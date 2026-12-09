@@ -570,3 +570,65 @@ def test_rapidocr_c_path_windows_encoding(monkeypatch):
     # when 8.3 short path is disabled on the volume, falls back cleanly without raising
     out = ocr._c_path(Path(r"C:\Users\日本語\ocr\det.onnx"))
     assert isinstance(out, bytes) and len(out) > 0
+
+
+def test_parse_hotkey_backtab_and_guid_layout():
+    import ctypes
+    assert parse_hotkey("Ctrl+Shift+Backtab") == (win32.MOD_CONTROL | win32.MOD_SHIFT, 0x09)
+    g = win32.GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
+    assert ctypes.sizeof(win32.GUID) == 16
+    assert (g.Data1, g.Data2, g.Data3) == (0xFF48DBA4, 0x60EF, 0x4201)
+    assert list(g.Data4) == [0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E]
+
+
+def test_raw_mouse_target_resizes_buffer(monkeypatch):
+    import ctypes
+    calls = []
+
+    class FakeUser32:
+        def GetRegisteredRawInputDevices(self, devs, count_ptr, elem_size):  # noqa: N802
+            cap = count_ptr._obj.value
+            calls.append(cap)
+            if cap < 12:
+                count_ptr._obj.value = 12
+                return 0xFFFFFFFF
+            devs[10].usUsagePage = win32.HID_USAGE_PAGE_GENERIC
+            devs[10].usUsage = win32.HID_USAGE_GENERIC_MOUSE
+            devs[10].hwndTarget = ctypes.c_void_p(0x1234)
+            return 12
+
+    monkeypatch.setattr(win32, "user32", FakeUser32())
+    assert win32.raw_mouse_target() == 0x1234
+    assert calls == [8, 12]
+
+
+def test_get_selected_text_prefers_uia_and_polls_clipboard_on_fallback(monkeypatch):
+    from easydict_win.platform import selection
+    monkeypatch.setattr(win32, "IS_WINDOWS", True)
+    sent_copy = []
+    monkeypatch.setattr(selection, "send_copy", lambda: sent_copy.append(1))
+    monkeypatch.setattr(selection, "wait_modifiers_released", lambda: None)
+    monkeypatch.setattr(selection, "backup_clipboard", lambda: [(win32.CF_UNICODETEXT, b"old")])
+    restored = []
+    monkeypatch.setattr(selection, "restore_clipboard", lambda items, exclude_from_history=False: restored.append(items))
+
+    # UIA succeeds -> no Ctrl+C and clipboard untouched
+    monkeypatch.setattr(selection, "get_selected_text_uia", lambda: "uia text")
+    assert selection.get_selected_text(restore=True) == "uia text"
+    assert sent_copy == [] and restored == []
+
+    # UIA empty -> falls back to Ctrl+C and polls get_clipboard_text until text appears
+    monkeypatch.setattr(selection, "get_selected_text_uia", lambda: "")
+    seqs = iter([10, 11])
+    monkeypatch.setattr(selection, "sequence_number", lambda: next(seqs))
+    reads = iter(["", "", "delayed clipboard text"])
+    monkeypatch.setattr(selection, "get_clipboard_text", lambda: next(reads))
+    assert selection.get_selected_text(restore=True, timeout=0.2) == "delayed clipboard text"
+    assert len(sent_copy) == 1 and len(restored) == 1
+
+
+def test_text_layout_module_is_reexported_by_ocr():
+    from easydict_win.platform import ocr, text_layout
+    assert ocr.merge_lines is text_layout.merge_lines
+    assert ocr.join_soft_breaks is text_layout.join_soft_breaks
+    assert ocr.OcrLine is text_layout.OcrLine

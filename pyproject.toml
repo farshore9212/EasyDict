@@ -13,7 +13,6 @@ dependencies = [
     "PySide6-Essentials>=6.6",   # QtCore/Gui/Widgets/Network/Svg
     "PySide6-Addons>=6.6",       # QtMultimedia, QtTextToSpeech
     "httpx[socks]>=0.27",
-    "anthropic>=1.0",
     "winrt-runtime>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections>=2.0; sys_platform == 'win32'",
@@ -39,7 +38,7 @@ version = { attr = "easydict_win.__version__" }
 include = ["easydict_win*"]
 
 [tool.setuptools.package-data]
-easydict_win = ["resources/*", "resources/ocr/*"]
+easydict_win = ["resources/*", "resources/icons/*", "resources/ocr/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
