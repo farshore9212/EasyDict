@@ -315,12 +315,24 @@ def _():
     selection.set_clipboard_text("UIA-CLIP-UNTOUCHED")
     seq_before = selection.sequence_number()
     keys("ctrl", "a")
-    got = selection.get_selected_text(restore=True, use_uia=True)
+    # Run on a worker thread (MTA), matching EasydictApp.select_translate -> run_bg()
+    out: dict[str, object] = {}
+
+    def run_bg_capture() -> None:
+        trace: list[str] = []
+        out["uia_direct"] = selection._uia_extract(trace)
+        out["trace"] = trace
+        out["got"] = selection.get_selected_text(restore=True, use_uia=True)
+
+    t = threading.Thread(target=run_bg_capture, name="e2e-uia", daemon=True)
+    t.start()
+    t.join(5)
     seq_after = selection.sequence_number()
-    assert got == TEXT, repr(got)
-    assert seq_after == seq_before, f"clipboard seq changed: {seq_before} -> {seq_after}"
+    got = out.get("got", "")
+    assert got == TEXT, (repr(got), out)
+    assert seq_after == seq_before, f"clipboard seq changed: {seq_before} -> {seq_after} (uia={out})"
     assert selection.get_clipboard_text() == "UIA-CLIP-UNTOUCHED"
-    return {"captured": got, "clipboard_seq": seq_after}
+    return {"captured": got, "clipboard_seq": seq_after, "trace": out.get("trace")}
 
 
 @scenario("capture_selected_text_restores_clipboard")

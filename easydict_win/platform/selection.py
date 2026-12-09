@@ -44,10 +44,14 @@ _COINIT_MULTITHREADED = 0x0
 _RPC_E_CHANGED_MODE = 0x80010106
 _UIA_MAX_TEXT = 65536
 _UIA_MAX_RANGES = 32
+_UIA_MAX_ANCESTORS = 4
 
 _VT_RELEASE = 2
 _VT_UIA_GET_FOCUSED = 8
+_VT_UIA_GET_WALKER = 14
+_VT_WALKER_GET_PARENT = 3
 _VT_ELEM_GET_PATTERN_AS = 14
+_VT_ELEM_CLASS_NAME = 30
 _VT_ELEM_IS_PASSWORD = 35
 _VT_TEXT_GET_SELECTION = 5
 _VT_ARRAY_GET_LENGTH = 3
@@ -58,7 +62,10 @@ _VT_RANGE_GET_TEXT = 12
 # threads trigger zero first-time imports.
 _COM_RELEASE: Any = None
 _UIA_GET_FOCUSED: Any = None
+_UIA_GET_WALKER: Any = None
+_UIA_WALKER_GET_PARENT: Any = None
 _UIA_GET_PATTERN_AS: Any = None
+_UIA_GET_CLASS_NAME: Any = None
 _UIA_GET_IS_PASSWORD: Any = None
 _UIA_GET_SELECTION: Any = None
 _UIA_ARRAY_GET_LENGTH: Any = None
@@ -70,9 +77,18 @@ if sys.platform == "win32":  # pragma: no cover - Windows only
     _UIA_GET_FOCUSED = ctypes.WINFUNCTYPE(
         win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
     )
+    _UIA_GET_WALKER = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_WALKER_GET_PARENT = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+    )
     _UIA_GET_PATTERN_AS = ctypes.WINFUNCTYPE(
         win32._HRESULT, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(win32.GUID),
         ctypes.POINTER(ctypes.c_void_p),
+    )
+    _UIA_GET_CLASS_NAME = ctypes.WINFUNCTYPE(
+        win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
     )
     _UIA_GET_IS_PASSWORD = ctypes.WINFUNCTYPE(
         win32._HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
@@ -110,51 +126,40 @@ def _com_release(ptr: ctypes.c_void_p) -> None:  # pragma: no cover - Windows on
         ptr.value = None
 
 
-def get_selected_text_uia() -> str:
-    """Read selected text from the focused control via Windows UI Automation.
-
-    Returns ``""`` when unsupported, nothing is selected, or the focused control
-    is a password field. Never touches the clipboard or sends keystrokes.
-    """
-    if not win32.IS_WINDOWS or win32.ole32 is None or win32.oleaut32 is None:
+def _take_bstr(bstr: ctypes.c_void_p) -> str:  # pragma: no cover - Windows only
+    if not bstr.value or win32.oleaut32 is None:
         return ""
-    hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
-    need_uninit = hr in (0, 1)
-    if not need_uninit and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
-        return ""
+    try:
+        nchars = int(win32.oleaut32.SysStringLen(bstr))
+        return ctypes.wstring_at(bstr.value, nchars) if nchars > 0 else ""
+    finally:
+        win32.oleaut32.SysFreeString(bstr)
+        bstr.value = None
 
-    uia = ctypes.c_void_p()
-    elem = ctypes.c_void_p()
+
+def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str:  # pragma: no cover - Windows only
     pattern = ctypes.c_void_p()
     ranges = ctypes.c_void_p()
     try:
-        hr = int(win32.ole32.CoCreateInstance(
-            ctypes.byref(_CLSID_CUIAUTOMATION), None, _CLSCTX_INPROC_SERVER,
-            ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
-        ))
-        if hr < 0 or not uia.value:
-            return ""
-        hr = int(_vtable_call(_UIA_GET_FOCUSED, uia.value, _VT_UIA_GET_FOCUSED, ctypes.byref(elem)))
-        if hr < 0 or not elem.value:
-            return ""
-        is_pw = ctypes.c_int(0)
-        hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, elem.value, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
-        if hr >= 0 and is_pw.value:
-            return ""
         hr = int(_vtable_call(
-            _UIA_GET_PATTERN_AS, elem.value, _VT_ELEM_GET_PATTERN_AS,
+            _UIA_GET_PATTERN_AS, elem_ptr, _VT_ELEM_GET_PATTERN_AS,
             _UIA_TEXT_PATTERN_ID, ctypes.byref(_IID_IUIAUTOMATION_TEXT_PATTERN), ctypes.byref(pattern),
         ))
+        if trace is not None:
+            trace.append(f"pat=0x{hr & 0xFFFFFFFF:08x}/{bool(pattern.value)}")
         if hr < 0 or not pattern.value:
             return ""
         hr = int(_vtable_call(_UIA_GET_SELECTION, pattern.value, _VT_TEXT_GET_SELECTION, ctypes.byref(ranges)))
+        if trace is not None:
+            trace.append(f"sel=0x{hr & 0xFFFFFFFF:08x}/{bool(ranges.value)}")
         if hr < 0 or not ranges.value:
             return ""
         length = ctypes.c_int(0)
         hr = int(_vtable_call(_UIA_ARRAY_GET_LENGTH, ranges.value, _VT_ARRAY_GET_LENGTH, ctypes.byref(length)))
+        if trace is not None:
+            trace.append(f"len=0x{hr & 0xFFFFFFFF:08x}/{length.value}")
         if hr < 0 or length.value <= 0:
             return ""
-
         parts: list[str] = []
         for idx in range(min(length.value, _UIA_MAX_RANGES)):
             rng = ctypes.c_void_p()
@@ -168,27 +173,99 @@ def get_selected_text_uia() -> str:
                 hr = int(_vtable_call(
                     _UIA_RANGE_GET_TEXT, rng.value, _VT_RANGE_GET_TEXT, _UIA_MAX_TEXT, ctypes.byref(bstr),
                 ))
+                if trace is not None:
+                    trace.append(f"txt[{idx}]=0x{hr & 0xFFFFFFFF:08x}/{bool(bstr.value)}")
                 if hr >= 0 and bstr.value:
-                    try:
-                        nchars = int(win32.oleaut32.SysStringLen(bstr))
-                        if nchars > 0:
-                            parts.append(ctypes.wstring_at(bstr.value, nchars))
-                    finally:
-                        win32.oleaut32.SysFreeString(bstr)
+                    text = _take_bstr(bstr)
+                    if text:
+                        parts.append(text)
             finally:
                 _com_release(rng)
-        text = "\n".join(p for p in parts if p)
-        return text.replace("\r\n", "\n").replace("\r", "\n").strip("\0").strip()
-    except Exception:
-        log.debug("UI Automation selection capture failed", exc_info=True)
-        return ""
+        merged = "\n".join(parts)
+        return merged.replace("\r\n", "\n").replace("\r", "\n").strip("\0").strip()
     finally:
         _com_release(ranges)
         _com_release(pattern)
-        _com_release(elem)
+
+
+def _uia_extract(trace: list[str] | None = None) -> str:
+    if not win32.IS_WINDOWS or win32.ole32 is None or win32.oleaut32 is None:
+        return ""
+    hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
+    need_uninit = hr in (0, 1)
+    if trace is not None:
+        trace.append(f"coinit=0x{hr & 0xFFFFFFFF:08x}")
+    if not need_uninit and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
+        return ""
+
+    uia = ctypes.c_void_p()
+    walker = ctypes.c_void_p()
+    cur = ctypes.c_void_p()
+    try:
+        hr = int(win32.ole32.CoCreateInstance(
+            ctypes.byref(_CLSID_CUIAUTOMATION), None, _CLSCTX_INPROC_SERVER,
+            ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
+        ))
+        if trace is not None:
+            trace.append(f"create=0x{hr & 0xFFFFFFFF:08x}/{bool(uia.value)}")
+        if hr < 0 or not uia.value:
+            return ""
+        hr = int(_vtable_call(_UIA_GET_FOCUSED, uia.value, _VT_UIA_GET_FOCUSED, ctypes.byref(cur)))
+        if trace is not None:
+            trace.append(f"focus=0x{hr & 0xFFFFFFFF:08x}/{bool(cur.value)}")
+        if hr < 0 or not cur.value:
+            return ""
+
+        for level in range(_UIA_MAX_ANCESTORS + 1):
+            if trace is not None:
+                cls_bstr = ctypes.c_void_p()
+                cls_hr = int(_vtable_call(_UIA_GET_CLASS_NAME, cur.value, _VT_ELEM_CLASS_NAME, ctypes.byref(cls_bstr)))
+                cls_name = _take_bstr(cls_bstr) if cls_hr >= 0 else ""
+                trace.append(f"lvl{level}:cls={cls_name!r}")
+            is_pw = ctypes.c_int(0)
+            hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, cur.value, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
+            if hr >= 0 and is_pw.value:
+                if trace is not None:
+                    trace.append("password=1")
+                return ""
+            text = _uia_read_text_pattern(cur.value, trace)
+            if text:
+                return text
+            if level == _UIA_MAX_ANCESTORS:
+                break
+            if not walker.value:
+                w_hr = int(_vtable_call(_UIA_GET_WALKER, uia.value, _VT_UIA_GET_WALKER, ctypes.byref(walker)))
+                if w_hr < 0 or not walker.value:
+                    break
+            parent = ctypes.c_void_p()
+            p_hr = int(_vtable_call(
+                _UIA_WALKER_GET_PARENT, walker.value, _VT_WALKER_GET_PARENT, cur.value, ctypes.byref(parent),
+            ))
+            _com_release(cur)
+            if p_hr < 0 or not parent.value:
+                break
+            cur = parent
+        return ""
+    except Exception as e:
+        if trace is not None:
+            trace.append(f"exc={e!r}")
+        log.debug("UI Automation selection capture failed", exc_info=True)
+        return ""
+    finally:
+        _com_release(cur)
+        _com_release(walker)
         _com_release(uia)
         if need_uninit:
             win32.ole32.CoUninitialize()
+
+
+def get_selected_text_uia() -> str:
+    """Read selected text from the focused control via Windows UI Automation.
+
+    Returns ``""`` when unsupported, nothing is selected, or the focused control
+    is a password field. Never touches the clipboard or sends keystrokes.
+    """
+    return _uia_extract()
 
 
 # ---------------------------------------------------------------- keyboard ----
