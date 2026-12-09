@@ -574,11 +574,15 @@ def test_rapidocr_c_path_windows_encoding(monkeypatch):
 
 def test_parse_hotkey_backtab_and_guid_layout():
     import ctypes
+    import uuid
+
+    from easydict_win.platform import selection
     assert parse_hotkey("Ctrl+Shift+Backtab") == (win32.MOD_CONTROL | win32.MOD_SHIFT, 0x09)
     g = win32.GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
     assert ctypes.sizeof(win32.GUID) == 16
     assert (g.Data1, g.Data2, g.Data3) == (0xFF48DBA4, 0x60EF, 0x4201)
     assert list(g.Data4) == [0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E]
+    assert bytes(selection._CLSID_CUIAUTOMATION8) == uuid.UUID("E22AD333-B25F-460C-83D0-0581107395C9").bytes_le
 
 
 def test_raw_mouse_target_resizes_buffer(monkeypatch):

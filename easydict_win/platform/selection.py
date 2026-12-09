@@ -34,11 +34,15 @@ _UNSAFE_CLIPBOARD_FORMATS = frozenset({
     "DataObject", "Ole Private Data", "FileContents", "FileGroupDescriptor", "FileGroupDescriptorW",
 })
 
-# Windows UI Automation COM constants (UIAutomationClient.h)
+# Windows UI Automation COM constants (UIAutomationClient.h).
+# Prefer CUIAutomation8 (Win8+ control proxies: exposes TextPattern on Win32 Edit/RichEdit);
+# CUIAutomation uses Win7-compatible proxy behavior where classic Edit lacks TextPattern.
+_CLSID_CUIAUTOMATION8 = win32.GUID.from_str("{E22AD333-B25F-460C-83D0-0581107395C9}")
 _CLSID_CUIAUTOMATION = win32.GUID.from_str("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
 _IID_IUIAUTOMATION = win32.GUID.from_str("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
 _IID_IUIAUTOMATION_TEXT_PATTERN = win32.GUID.from_str("{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}")
 _UIA_TEXT_PATTERN_ID = 10014
+_UIA_TEXT_PATTERN2_ID = 10024
 _CLSCTX_INPROC_SERVER = 0x1
 _COINIT_MULTITHREADED = 0x0
 _RPC_E_CHANGED_MODE = 0x80010106
@@ -141,13 +145,17 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str
     pattern = ctypes.c_void_p()
     ranges = ctypes.c_void_p()
     try:
-        hr = int(_vtable_call(
-            _UIA_GET_PATTERN_AS, elem_ptr, _VT_ELEM_GET_PATTERN_AS,
-            _UIA_TEXT_PATTERN_ID, ctypes.byref(_IID_IUIAUTOMATION_TEXT_PATTERN), ctypes.byref(pattern),
-        ))
-        if trace is not None:
-            trace.append(f"pat=0x{hr & 0xFFFFFFFF:08x}/{bool(pattern.value)}")
-        if hr < 0 or not pattern.value:
+        for pat_id in (_UIA_TEXT_PATTERN_ID, _UIA_TEXT_PATTERN2_ID):
+            hr = int(_vtable_call(
+                _UIA_GET_PATTERN_AS, elem_ptr, _VT_ELEM_GET_PATTERN_AS,
+                pat_id, ctypes.byref(_IID_IUIAUTOMATION_TEXT_PATTERN), ctypes.byref(pattern),
+            ))
+            if trace is not None:
+                trace.append(f"pat{pat_id}=0x{hr & 0xFFFFFFFF:08x}/{bool(pattern.value)}")
+            if hr >= 0 and pattern.value:
+                break
+            _com_release(pattern)
+        if not pattern.value:
             return ""
         hr = int(_vtable_call(_UIA_GET_SELECTION, pattern.value, _VT_TEXT_GET_SELECTION, ctypes.byref(ranges)))
         if trace is not None:
@@ -202,13 +210,17 @@ def _uia_extract(trace: list[str] | None = None) -> str:
     walker = ctypes.c_void_p()
     cur = ctypes.c_void_p()
     try:
-        hr = int(win32.ole32.CoCreateInstance(
-            ctypes.byref(_CLSID_CUIAUTOMATION), None, _CLSCTX_INPROC_SERVER,
-            ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
-        ))
-        if trace is not None:
-            trace.append(f"create=0x{hr & 0xFFFFFFFF:08x}/{bool(uia.value)}")
-        if hr < 0 or not uia.value:
+        for tag, clsid in (("create8", _CLSID_CUIAUTOMATION8), ("create", _CLSID_CUIAUTOMATION)):
+            hr = int(win32.ole32.CoCreateInstance(
+                ctypes.byref(clsid), None, _CLSCTX_INPROC_SERVER,
+                ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
+            ))
+            if trace is not None:
+                trace.append(f"{tag}=0x{hr & 0xFFFFFFFF:08x}/{bool(uia.value)}")
+            if hr >= 0 and uia.value:
+                break
+            _com_release(uia)
+        if not uia.value:
             return ""
         hr = int(_vtable_call(_UIA_GET_FOCUSED, uia.value, _VT_UIA_GET_FOCUSED, ctypes.byref(cur)))
         if trace is not None:
