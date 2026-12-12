@@ -1,9 +1,10 @@
 # AGENTS.md
 
-Repository guide for AI coding agents (ChatGPT/Codex, Claude Code, Antigravity/Gemini, etc.)
-and human contributors. This file is the **single source of truth** for project rules, commands,
-architecture, and pitfalls. (`CLAUDE.md` and `GEMINI.md` are thin pointers to this file; do not
-duplicate rules there.)
+Repository guide for AI coding agents (Codex, Claude Code, Antigravity) and human contributors. This
+file is the **single source of truth** for project rules, commands, architecture, and pitfalls. Codex
+and Antigravity read it directly; `CLAUDE.md` only imports it with `@AGENTS.md` for Claude Code. Do not
+add tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdirectory
+`AGENTS.md`): each tool reads them differently and rules drift.
 
 ## Cross-Agent Handoff Protocol
 
@@ -17,10 +18,13 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   2. Update `HANDOFF.md` concisely: current goal/progress, key decisions & rejected approaches,
      verification status, and next steps or open risks. Replace outdated status instead of letting
      the file grow unbounded.
-  3. Record durable lessons/gotchas, behaviour rules and the owner's decisions in `AGENTS.md`, not only
-     in `HANDOFF.md` (which is replaced over time).
+  3. Record durable lessons/gotchas, behaviour rules and the owner's decisions in `AGENTS.md` (or
+     `docs/gotchas.md` for its areas), not only in `HANDOFF.md` (which is replaced over time).
   4. Never commit tool-specific local state directories (`.claude/`, `.codex/`, `.gemini/`,
      `.cursor/`, etc.; ignored via `.gitignore`).
+- **Size limit**: keep this file under 22,000 bytes (Antigravity drops a rule file after 24,000 bytes,
+  Codex after 32 KiB). Move area detail to `docs/gotchas.md` with a pointer here; `tests/test_agent_docs.py`
+  checks it.
 
 ## Working Agreements (repository owner's standing instructions)
 
@@ -185,7 +189,7 @@ rounded frame, and audible playback (the runner has no audio device).
 
 ## Gotchas learned the hard way
 
-Grouped by area; add new ones to the matching group.
+Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md`).
 
 ### Threads and the query pipeline
 
@@ -251,111 +255,14 @@ Grouped by area; add new ones to the matching group.
 - `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
   parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
 
-### Win32 integration
+### Win32, OCR, services (details in `docs/gotchas.md`)
 
-- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
-  which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
-- **Never use a `WH_MOUSE_LL` hook with a Python callback.** Windows waits for the callback on every mouse
-  event and the callback needs the GIL, so whenever the app was busy (saving the settings re-polishes every
-  widget in one C++ call that holds the GIL) the cursor stuttered and jumped. `mouse_hook` reads the
-  buttons with Raw Input (`RIDEV_INPUTSINK` on a message-only window): posted messages, so being late only
-  delays the gesture, and `MSG.pt` still says where the click was. e2e `cursor_not_delayed_while_app_is_busy`
-  measures the cursor latency from a separate process while the GUI thread holds the GIL.
-- Raw input has one target window per device class and process: a later registration silently takes the
-  mouse away. `mouse_hook.HookWatchdog` (cursor moved but no events arrived) registers again, rate limited
-  because the cursor also moves without input (`SetCursorPos`); a stopping watcher unregisters only if it
-  is still the target. Gestures are judged against the window under the cursor (`root_window_at`), not the
-  foreground window, and presses outside the client area (title bar/borders) are ignored.
-- Selection capture tries Windows UI Automation first (`selection.get_selected_text_uia()` via direct
-  ctypes COM vtable calls to `IUIAutomation::GetFocusedElement` → `TextPattern.GetSelection`, walking up
-  to 4 `ControlViewWalker` ancestors and skipping password fields via `get_CurrentIsPassword`), which
-  reads selected text without touching the clipboard. Always create **`CLSID_CUIAutomation8`**
-  (`{E22AD333-B25F-460C-83D0-0581107395C9}`) first and fall back to `CLSID_CUIAutomation` only on failure:
-  `CLSID_CUIAutomation` uses Win7-compatible proxy behavior where classic Win32 `Edit` returns `S_OK` +
-  `NULL` for `UIA_TextPatternId`, whereas `CLSID_CUIAutomation8` exposes `TextPattern` natively (verified
-  on Windows CI against Notepad; also tries `UIA_TextPattern2Id`).
-  When UIA returns nothing (apps without `TextPattern`, e.g. legacy/custom controls), it falls back to
-  back up clipboard → simulate Ctrl+C → poll the clipboard sequence number → read → restore. If the backup
-  fails or is too large, `backup_clipboard()` returns `None` and the clipboard must not be restored
-  (restoring would wipe user data).
-- `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
-  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
-  `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
-- Default hotkeys are `Ctrl+Alt+…`, not macOS-style `Alt+letter` (which steals Alt+D/Alt+F/WeChat Alt+A).
-- `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
-  `winreg.CreateKeyEx`, not `OpenKey`.
-- Windows consoles default to cp1252: anything printing Chinese to stdout/stderr must reconfigure the
-  stream (see `setup_logging`, `selftest`, `e2e_windows.py`). This includes inline `shell: python` steps
-  in `ci.yml` on the Windows runner: printing the Chinese release notes failed the first v0.2.0 release.
+These three groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
 
-### OCR
-
-- OCR engines: native **RapidOCRLite** C ABI (`rapidocrlite.dll` 3.3 MB / `librapidocrlite.so` 4.8 MB,
-  Apache-2.0, zero Python ML deps; PNG decoded directly via Qt `QImage.Format_RGB888`) with PP-OCRv6
-  `det_tiny` (1.74 MB) + `rec_small` (20.25 MB) + `ppocrv6_dict.txt` (0.07 MB) is the default;
-  `ocr.ocr_order()` puts it first when every language the user reads is in `RAPIDOCR_LANGS` (Chinese,
-  English, Japanese, Latin-script languages -- not Korean or Cyrillic, verified by rendering samples),
-  else Windows OCR first. The other engine is the fallback when one raises.
-  (Do not downgrade `rec_small` to `rec_tiny`: benchmarked `rec_tiny` drops Japanese kana and degrades
-  Traditional Chinese / small symbols; `det_tiny` + `rec_small` matched `det_small` + `rec_small` 100%
-  while running faster and using less RAM.)
-- RapidOCRLite options: `det_limit_type=0` (`max`, long side) with `RAPIDOCR_DET_LIMIT_SIDE = 1600`
-  (min/736 blew wide strips up ~10x; 960 lost small text), `det_use_dilation=1`, `RAPIDOCR_TEXT_SCORE = 0.5`
-  filtering in Python (C API returns unfiltered boxes), and `use_cls = 0` (desktop screenshots are upright,
-  and the PP-OCRv4 angle classifier falsely flipped upright 14px English lines by 180°). When testing OCR,
-  render samples by painting (`QPainter.drawText` with measured width): a `QLabel` with stylesheet padding
-  sized by `adjustSize()` before polishing cut the text off, which looked exactly like an OCR bug.
-- RapidOCRLite runs purely in C++ via `ctypes` + `QImage`, so `EasydictApp._ocr_image` only calls
-  `ocr.preload()` on the GUI thread (loading the tiny C library + importing `QImage`) and lets the worker
-  thread load ONNX models lazily without blocking the UI and with **zero** first-imports on the worker
-  (`tests/scripts/ocr_worker_imports.py` audits this). Idle memory auto-unload (`RAPIDOCR_IDLE_UNLOAD_S = 300.0`)
-  destroys the C handle (`rpocr_destroy`) after 5 minutes without OCR activity and reloads transparently on
-  the next call; `app.quit()` also calls `ocr.unload_rapidocr()`.
-- RapidOCRLite's C++ loader uses `std::ifstream(const char*)` (Windows ANSI code page `mbcs`, not UTF-8):
-  `ocr._c_path()` converts non-ASCII Windows paths via `GetShortPathNameW` (8.3 ASCII short path) first,
-  then strict `mbcs`, then UTF-8 fallback.
-- OCR assets are gitignored (`easydict_win/resources/ocr/`) and fetched with SHA256 verification by
-  `python scripts/fetch_ocr_assets.py` (cached in CI with `actions/cache@v4`, required by `easydict.spec`).
-- OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
-  recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
-  It only applies to Windows OCR, whose list shows only recognizers installed on the system.
-- OCR paragraph merging (`merge_lines`) and soft-break joining (`join_soft_breaks`) live in the pure
-  module `platform/text_layout.py` and are re-exported from `platform/ocr.py` (unit tested with synthetic
-  boxes; real recognizer geometry is checked by e2e `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so
-  gaps and heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
-- Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
-  did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
-- Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
-  first (`app.image_to_png`), and Windows OCR rejects sides over `OcrEngine.max_image_dimension` (4096 on
-  older Win10 builds).
-- Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
-  normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
-
-### Services, settings and history
-
-- `ClaudeService` calls the Anthropic Messages SSE API directly over the shared `httpx` client (`ctx.http`
-  + `iter_sse()`), with no `anthropic` SDK or `httpx2` dependency. Explicit proxies configured in settings
-  automatically bypass loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) via `net.loopback_bypass_mounts()`
-  so local LLMs (Ollama / LM Studio) work alongside proxies.
-- HTTP libraries log every request URL at INFO, and GET-based services carry the user's text in the URL:
-  `app.quiet_network_loggers()` keeps `httpx/httpcore` at WARNING unless `--verbose`.
-  Never put secrets in URLs (Google's official API key goes in the `X-goog-api-key` header).
-- `ServiceEditor` instances inside `SettingsDialog` are created lazily (`_LazyEditors`) as the user selects
-  services, keeping dialog startup fast. `ServiceEditor.apply()` stores only options that differ from the
-  field default, and `services.normalize_options()` drops stored values equal to a current or retired
-  default on load (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add
-  the old name there -- otherwise everyone who ever pressed Save keeps the dead model.
-- LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
-  check the providers' docs instead of trusting memory, and keep the model field an editable combo.
-  Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
-- Error responses are often HTML pages (Google's "Sorry..." anti-abuse page, a relay's 502 page): build
-  messages with `base.error_detail()` (keeps only `<title>` / a JSON message, max 200 chars), never the
-  raw body. Google's free endpoint answers 429/403 with that page when the network's exit IP (often a
-  shared proxy/VPN node) looks like a bot: explain it and point to other nodes, the official API key or
-  other services -- do not route around it with other endpoints or scraped tokens.
-- History uses SQLite WAL mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`) with batched start
-  transactions (`record_start`). Rows are deleted automatically only through `discard_unused()` (never a
-  starred or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+- **Win32 integration**: `easydict_win/platform/` (`win32.py`, `hotkey.py`, `mouse_hook.py`, `selection.py`,
+  `autostart.py`, `dpapi.py`), ctypes structs, hooks, clipboard or window placement.
+- **OCR**: `easydict_win/platform/ocr.py`, `text_layout.py`, `scripts/fetch_ocr_assets.py` or the OCR models.
+- **Services, settings and history**: `easydict_win/services/`, `config.py`, `history.py`, `net.py`.
 
 ### Packaging and release
 

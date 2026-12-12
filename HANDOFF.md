@@ -23,6 +23,10 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
     12. Split `platform/text_layout.py` from `platform/ocr.py`, OCR request sequence ID (`_ocr_seq`), ref-counted `suppress_auto_hide`, `WorkerPool` idle thread expiry.
 - **Previous releases**: `v0.2.4` (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
 - **Branches**: develop & push on `claude/keen-mccarthy-czy855`; `main` is at `776d484` (`v0.2.5`).
+- **Agent docs (2026-12-12)**: `AGENTS.md` was 30,476 bytes, so Antigravity (24,000-byte cut) never saw the
+  OCR tail, services, packaging and testing gotchas. Moved the Win32, OCR and services groups verbatim to
+  `docs/gotchas.md` (pointers left in `AGENTS.md`), removed the redundant `GEMINI.md` (Antigravity reads
+  `AGENTS.md` itself), added `tests/test_agent_docs.py` (limit 22,000 bytes).
 
 ## In Progress / Next Steps
 
