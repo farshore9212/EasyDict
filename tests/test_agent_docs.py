@@ -14,7 +14,9 @@ TOOL_ONLY = ("GEMINI.md", "AGENTS.override.md", ".agents/rules", ".agent/rules")
 
 
 def test_agents_md_fits_every_tool():
-    size = (ROOT / "AGENTS.md").stat().st_size
+    # Count the committed LF form: a Windows checkout (core.autocrlf) adds a byte per line, which the
+    # 22,000 target leaves room for under Antigravity's 24,000-byte cut.
+    size = len((ROOT / "AGENTS.md").read_bytes().replace(b"\r\n", b"\n"))
     assert size <= MAX_AGENTS_BYTES, f"AGENTS.md is {size} bytes; move detail to docs/ (limit {MAX_AGENTS_BYTES})"
 
 
