@@ -73,3 +73,28 @@ def test_dutch_sentence_still_detected():
 ])
 def test_stray_han_does_not_override_other_non_latin_scripts(text, lang):
     assert detect(text) == lang
+
+
+@pytest.mark.parametrize("unit, lang", [
+    ("The quick brown fox jumps over the lazy dog. ", "en"),
+    ("这是一个用于测试语言检测的中文句子。", "zh-Hans"),
+    ("這是一個用於測試語言檢測的中文句子。", "zh-Hant"),
+    ("これは日本語の文章です。", "ja"),
+    ("Je ne sais pas pourquoi le chat est sur la table. ", "fr"),
+])
+def test_long_text_is_detected_from_a_sample_in_bounded_time(unit, lang):
+    import time
+
+    # Detection runs on the GUI thread for every query: a pasted document of 1M characters
+    # used to take ~0.7 s; only DETECT_SAMPLE characters are examined now.
+    text = unit * (1_000_000 // len(unit))
+    start = time.perf_counter()
+    assert detect(text) == lang
+    assert time.perf_counter() - start < 0.1
+
+
+def test_sample_takes_both_ends_of_a_long_text():
+    from easydict_win.langdetect import DETECT_SAMPLE
+    # an English document with a long Chinese appendix: the end counts too
+    text = "word " * DETECT_SAMPLE + "这是附录。" * DETECT_SAMPLE
+    assert detect(text) == "zh-Hans"

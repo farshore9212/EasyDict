@@ -100,10 +100,76 @@ def strip_reasoning(text: str) -> str:
     return text[m.end():].lstrip() if m else text
 
 
+_THINK_OPEN_RE = re.compile(r"\s*<(think|thinking)>", re.I)
+
+
 def _maybe_opening_think(text: str) -> bool:
     """True while ``text`` could still turn out to be a leading ``<think>`` / ``<thinking>`` tag."""
     s = text.lstrip().lower()
     return not s or "<think>".startswith(s) or "<thinking>".startswith(s)
+
+
+class ReasoningFilter:
+    """``strip_reasoning`` for a streamed answer, looking at each delta once.
+
+    ``text()`` equals ``strip_reasoning(all deltas so far)``; ``visible()`` is the same except
+    that it stays empty while the text could still become an opening tag (no "<" flashes up).
+    Joining the deltas and running
+    the regex per delta was quadratic, and a thinking model streams for a long time without
+    anything to show (so the partial throttle never kicks in): a 40K-character ``<think>``
+    block cost 3.4 s of GIL-holding CPU. While the block is open ``visible()`` is O(1).
+    """
+
+    def __init__(self) -> None:
+        self._state = "undecided"     # undecided | open | closed | visible
+        self._head = ""               # undecided: the (short) text so far
+        self._close: re.Pattern[str] | None = None
+        self._keep = 0                # open: characters kept to find a closing tag split across deltas
+        self._tail = ""               # open: unsearched end of the text
+        self._chunks: list[str] = []  # visible: the visible text
+
+    def feed(self, delta: str) -> None:
+        if self._state == "visible":
+            self._chunks.append(delta)
+        elif self._state == "undecided":
+            self._head += delta
+            m = _THINK_OPEN_RE.match(self._head)
+            if m is not None:
+                tag = f"</{m.group(1)}>"
+                self._close, self._keep = re.compile(re.escape(tag), re.I), len(tag) - 1
+                self._state, rest, self._head = "open", self._head[m.end():], ""
+                self._open(rest)
+            elif not _maybe_opening_think(self._head):
+                self._state, self._chunks, self._head = "visible", [self._head], ""
+        elif self._state == "open":
+            self._open(delta)
+        else:
+            self._after_block(delta)
+
+    def _open(self, text: str) -> None:
+        assert self._close is not None
+        buf = self._tail + text
+        m = self._close.search(buf)
+        if m is None:
+            self._tail = buf[-self._keep:] if self._keep else ""
+            return
+        self._state, self._tail = "closed", ""
+        self._after_block(buf[m.end():])
+
+    def _after_block(self, text: str) -> None:
+        text = text.lstrip()
+        if text:
+            self._state, self._chunks = "visible", [text]
+
+    def visible(self) -> str:
+        if self._state != "visible":
+            return ""
+        if len(self._chunks) > 1:
+            self._chunks = ["".join(self._chunks)]
+        return self._chunks[0]
+
+    def text(self) -> str:
+        return self._head if self._state == "undecided" else self.visible()
 
 
 def _error_text(error: Any) -> str:
@@ -127,30 +193,17 @@ class LLMService(BaseService):
 
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
-        chunks: list[str] = []
-        # Avoid re-running the think-block regex on every token once the answer starts.
-        thinking_done = False
+        reasoning = ReasoningFilter()
         for delta in self.stream(system, user, ctx):
             ctx.check()
             if not delta:
                 continue
-            chunks.append(delta)
-            if not ctx.partial_ready():
-                continue
-            joined = "".join(chunks)
-            if not thinking_done:
-                if _maybe_opening_think(joined):
-                    continue
-                visible = strip_reasoning(joined)
+            reasoning.feed(delta)
+            if ctx.partial_ready():
+                visible = reasoning.visible()
                 if visible:
-                    thinking_done = True
-                    chunks = [visible]
                     ctx.partial(visible)
-            else:
-                chunks = [joined]
-                ctx.partial(joined)
-        raw = "".join(chunks)
-        text = (raw if thinking_done else strip_reasoning(raw)).strip()
+        text = reasoning.text().strip()
         if not text:
             raise ServiceError(tr("模型没有返回内容"))
         return QueryResult(self.id, translation=text)

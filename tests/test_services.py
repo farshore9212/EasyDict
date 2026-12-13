@@ -399,6 +399,49 @@ def test_strip_reasoning():
     assert strip_reasoning("plain") == "plain"
 
 
+def test_reasoning_filter_matches_strip_reasoning_for_every_prefix():
+    import random
+
+    from easydict_win.services.llm import ReasoningFilter, strip_reasoning
+    pieces = ["<think>", "</think>", "<THINKING>", "</Thinking>", "<thi", "nk>", "</th", "ink>", "<", ">",
+              "think", "ing>", " ", "\n", "a", "你好"]
+    rng = random.Random(7)
+    for _ in range(3000):
+        deltas = [rng.choice(pieces) for _ in range(rng.randint(1, 10))]
+        for split in (deltas, list("".join(deltas))):     # as streamed, and one character at a time
+            f, raw = ReasoningFilter(), ""
+            for d in split:
+                raw += d
+                f.feed(d)
+                assert f.text() == strip_reasoning(raw), repr(raw)
+                assert f.visible() in ("", f.text())        # nothing shown while it may be a tag
+
+
+def test_long_think_block_is_not_rescanned_per_delta():
+    import threading
+    import time
+
+    from easydict_win.services.llm import LLMService
+
+    class Thinker(LLMService):
+        id, name, config_fields = "thinker", "Thinker", []
+
+        def stream(self, system, user, ctx):
+            yield "<think>"
+            for _ in range(20_000):
+                yield "word "
+            yield "</think>\n\n你好"
+
+    # Nothing is shown while thinking, so the partial throttle never applied and the joined
+    # text was re-scanned per delta: ~2.5 s of CPU here (100K characters); now milliseconds.
+    partials: list[str] = []
+    context = QueryContext(httpx.Client(), threading.Event(), partials.append, partial_interval=0.06)
+    start = time.perf_counter()
+    result = Thinker(Settings()).run(SENT, context)
+    assert result.translation == "你好" and partials == ["你好"]
+    assert time.perf_counter() - start < 0.5
+
+
 @respx.mock
 def test_local_model_think_block_is_hidden():
     chunks = ["<think>", "The user wants", " a translation.</think>", "\n\n你今天", "好吗？"]

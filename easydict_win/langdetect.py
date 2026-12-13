@@ -99,11 +99,20 @@ def _detect_latin(text: str) -> str:
     return best
 
 
+#: Characters examined (half from the start, half from the end). Detection runs on the GUI
+#: thread for every query and is linear in the length: a pasted document of 1M characters
+#: took 0.7 s; a few thousand characters decide the language just as well.
+DETECT_SAMPLE = 4000
+
+
 def detect(text: str) -> str:
     """Return an internal language code for ``text`` (defaults to ``en``)."""
     text = text.strip()
     if not text:
         return "en"
+    if len(text) > DETECT_SAMPLE:
+        half = DETECT_SAMPLE // 2
+        text = text[:half] + "\n" + text[-half:]
     counts: dict[str, int] = {}
     for ch in text:
         s = _script_of(ch)

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
@@ -30,6 +31,16 @@ def _open_web_link(url: str) -> None:
     qurl = QUrl(url)
     if qurl.scheme() in ("http", "https"):
         QDesktopServices.openUrl(qurl)
+
+
+#: Streaming answers are re-rendered as a whole, and the GUI thread's cost grows with the
+#: length (Markdown parsing plus several QLabel layout passes: ~120 ms for 18K characters,
+#: while partial results arrive every 60 ms). Updates are coalesced, and the next one waits
+#: PARTIAL_PACING times the measured cost, which keeps rendering to ~1/4 of the GUI thread's
+#: time on any machine (the measured part is about half of the total, see _render_partial).
+PARTIAL_PACING = 8.0
+PARTIAL_MIN_INTERVAL = 0.05
+PARTIAL_MAX_INTERVAL = 1.0
 
 
 class _Header(QFrame):
@@ -256,6 +267,12 @@ class ResultCard(QFrame):
         bl.addLayout(tools)
         root.addWidget(self.body)
 
+        self._partial_timer = QTimer(self)
+        self._partial_timer.setSingleShot(True)
+        self._partial_timer.timeout.connect(self._render_partial)
+        self._partial_due = 0.0       # monotonic time before which no partial is rendered
+        self._pending_partial: str | None = None
+
         self._state: tuple[Any, ...] = ("loading",)
         self.set_loading()
         self._apply_collapsed()
@@ -292,6 +309,7 @@ class ResultCard(QFrame):
     def set_pending(self) -> None:
         """Collapsed service that was not queried; it runs when expanded."""
         self._state = ("pending",)
+        self._drop_partial()
         self.result = None
         self.status.setText(tr("已折叠，展开后查询"))
         self._clear_word_row()
@@ -304,6 +322,8 @@ class ResultCard(QFrame):
 
     def set_loading(self) -> None:
         self._state = ("loading",)
+        self._drop_partial()
+        self._partial_due = 0.0  # a new query (or retry): its first partial shows at once
         self.result = None
         self.status.setText(tr("查询中…"))
         self._clear_word_row()
@@ -320,15 +340,39 @@ class ResultCard(QFrame):
         self.content.setText(markdown_with_line_breaks(text))
 
     def set_partial(self, text: str) -> None:
+        """Show a streamed answer so far; rendered at once or coalesced with later ones."""
         self._state = ("partial", text)
+        self._pending_partial = text
+        wait = self._partial_due - time.monotonic()
+        if wait <= 0:
+            self._render_partial()
+        elif not self._partial_timer.isActive():
+            self._partial_timer.start(int(wait * 1000) + 1)
+
+    def _render_partial(self) -> None:
+        text, self._pending_partial = self._pending_partial, None
+        if text is None or self._state[0] != "partial":
+            return
+        start = time.monotonic()
         self.status.setText(tr("生成中…"))
         if self.markdown:
             self._set_markdown(text)
         else:
             self._set_rich(html.escape(text).replace("\n", "<br>"))
+        # The layout needs both hints anyway and QLabel caches them: computing them here
+        # costs nothing extra and measures about half of what this update costs in total.
+        self.content.sizeHint()
+        self.content.minimumSizeHint()
+        cost = time.monotonic() - start
+        self._partial_due = start + min(PARTIAL_MAX_INTERVAL, max(PARTIAL_MIN_INTERVAL, cost * PARTIAL_PACING))
+
+    def _drop_partial(self) -> None:
+        self._pending_partial = None
+        self._partial_timer.stop()
 
     def set_error(self, message: str) -> None:
         self._state = ("error", message)
+        self._drop_partial()
         self.result = None
         self.status.setText(tr("失败"))
         self._clear_word_row()
@@ -339,6 +383,7 @@ class ResultCard(QFrame):
 
     def set_result(self, result: QueryResult, target_lang: str) -> None:
         self._state = ("result", result, target_lang)
+        self._drop_partial()
         self.result = result
         self.target_lang = target_lang
         self.status.setText("")

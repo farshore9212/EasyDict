@@ -1,4 +1,4 @@
-# Gotchas: Win32, OCR, services
+# Gotchas: Win32, OCR, services, streaming cost
 
 Moved out of `AGENTS.md` (2026-12) to keep that file under Antigravity's 24,000-byte limit; every agent
 must read the matching group below **before** changing code in that area (`AGENTS.md` -> Gotchas says when).
@@ -109,3 +109,21 @@ Add new gotchas for these areas here, to the matching group.
 - History uses SQLite WAL mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`) with batched start
   transactions (`record_start`). Rows are deleted automatically only through `discard_unused()` (never a
   starred or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+
+## Streaming and per-query cost on the GUI thread
+
+- A streamed answer is re-rendered whole on every partial, and a word-wrapped rich-text `QLabel` lays the
+  document out several times per update (`sizeHint`, `minimumSizeHint`, `heightForWidth`, paint): ~120 ms
+  for 18K characters (Linux offscreen) while partials arrive every 60 ms, which kept the GUI thread ~90%
+  busy (heartbeat p95 160 ms). `ResultCard.set_partial` coalesces updates and paces the next render by
+  `PARTIAL_PACING` x its measured cost; computing both size hints right after `setText` is free (QLabel
+  caches them) and measures about half of the total. Do not time UI work with
+  `QAbstractEventDispatcher.aboutToBlock`: the glib dispatcher (Linux) emits it while events are still
+  pending, Windows only right before it waits.
+- Work per streamed delta must not rescan the accumulated text. A thinking model shows nothing for a long
+  time, so `QueryContext.partial_ready()` stays true (no partial was sent) and the throttle never applied:
+  joining + `strip_reasoning` per delta cost 3.4 s of GIL-holding CPU for a 40K-character `<think>` block.
+  `llm.ReasoningFilter` looks at each delta once; it is property-tested to equal `strip_reasoning` on every
+  prefix (`text()`), and `visible()` stays empty while the text may still be an opening tag.
+- `langdetect.detect` runs on the GUI thread for every query and is linear in the length (1M characters:
+  0.7 s): it examines at most `DETECT_SAMPLE` characters, half from each end.

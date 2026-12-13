@@ -239,6 +239,26 @@ def test_ai_card_renders_markdown(qtbot):
     assert plain.content.textFormat() == Qt.TextFormat.RichText and "**x**" in plain.content.text()
 
 
+def test_streamed_partials_are_coalesced_and_never_overwrite_the_result(qtbot, monkeypatch):
+    from easydict_win.ui import result_card
+    monkeypatch.setattr(result_card, "PARTIAL_MIN_INTERVAL", 0.3)
+    card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(card)
+    card.set_partial("one")
+    assert "one" in card.content.text()                       # the first one shows at once
+    card.set_partial("one two")
+    card.set_partial("one two three")
+    assert card.content.text().strip() == "one"               # coalesced while rendering is paced
+    qtbot.waitUntil(lambda: "three" in card.content.text(), timeout=2000)
+    card.set_partial("one two three four")                    # pending again ...
+    card.set_result(QueryResult("openai", translation="final"), "zh-Hans")
+    qtbot.wait(500)                                           # ... and dropped by the result
+    assert card.content.text().strip() == "final" and card.status.text() == ""
+    card.set_loading()                                        # retry / next query: no pacing carried over
+    card.set_partial("again")
+    assert "again" in card.content.text()
+
+
 def _settle(qtbot, qapp, ms=50):
     for _ in range(5):
         qapp.processEvents()

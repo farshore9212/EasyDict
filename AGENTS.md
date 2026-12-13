@@ -255,14 +255,15 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
 - `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
   parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
 
-### Win32, OCR, services (details in `docs/gotchas.md`)
+### Win32, OCR, services, streaming (`docs/gotchas.md`)
 
-These three groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
+These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
 
 - **Win32 integration**: `easydict_win/platform/` (`win32.py`, `hotkey.py`, `mouse_hook.py`, `selection.py`,
   `autostart.py`, `dpapi.py`), ctypes structs, hooks, clipboard or window placement.
 - **OCR**: `easydict_win/platform/ocr.py`, `text_layout.py`, `scripts/fetch_ocr_assets.py` or the OCR models.
 - **Services, settings and history**: `easydict_win/services/`, `config.py`, `history.py`, `net.py`.
+- **Streaming cost**: `result_card.py`, `llm.py`, `langdetect.py`.
 
 ### Packaging and release
 
