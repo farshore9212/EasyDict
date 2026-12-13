@@ -26,7 +26,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Nothing in progress. Biggest remaining performance lever (not started): render AI result cards with a
+- Branch `claude/fix-ocr-idle-timer-race` (not merged): `test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly`
+  no longer races its own 0.2 s idle timer (short timeout only while polling for the unload). The Dec 12 Windows
+  failure people blamed on it was `test_agent_docs` (CRLF size, already fixed). Waiting for the owner to decide
+  whether to merge it into `claude/keen-mccarthy-czy855`.
+- Biggest remaining performance lever (not started): render AI result cards with a
   fixed-width `QTextDocument` instead of a rich-text `QLabel`, so each streamed partial costs one layout pass.
 
 ## Key Decisions (durable rules recorded in `AGENTS.md`)

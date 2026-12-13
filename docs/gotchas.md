@@ -111,6 +111,9 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   older Win10 builds).
 - Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
   normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
+- Tests of the RapidOCR idle unload shorten `RAPIDOCR_IDLE_UNLOAD_S` only while polling for the unload:
+  any assertion that the handle is still loaded (after `warm_up_rapidocr()` or `recognize()`) needs the long
+  timeout, or a slow Windows runner lets the re-armed timer fire before the assertion runs.
 
 ## Services, settings and history
 

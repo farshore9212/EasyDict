@@ -492,23 +492,45 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
     from easydict_win.platform import ocr
     if not ocr.rapidocr_available():
         pytest.skip("RapidOCRLite assets not fetched")
-    monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", 0.2)
+    # The idle timeout is short only while the test waits for the unload. Assertions that the handle is
+    # still loaded run with a long timeout: with 0.2 s throughout, a slow CI runner could let the re-armed
+    # timer fire between `recognize()` returning and the next assertion.
+    long_idle = 300.0
+    monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
     ocr.unload_rapidocr()
     assert not ocr.rapidocr_loaded()
+
+    def idle_timer_armed():
+        timer = ocr._rapid_timer
+        return timer is not None and timer.is_alive()
+
     try:
         ocr.warm_up_rapidocr()
         assert ocr.rapidocr_loaded()
-        deadline = time.monotonic() + 3.0
+        assert idle_timer_armed()
+        # recent activity postpones the unload instead of dropping the handle
+        ocr._unload_if_idle()
+        assert ocr.rapidocr_loaded()
+        assert idle_timer_armed()
+
+        monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", 0.2)
+        ocr.warm_up_rapidocr()  # handle already loaded: only re-arms the timer with the short timeout
+        deadline = time.monotonic() + 10.0  # generous: the poll ends as soon as the timer fires
         while ocr.rapidocr_loaded() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not ocr.rapidocr_loaded(), "idle timer did not unload RapidOCR handle"
-        # subsequent recognition reloads transparently
+        assert not idle_timer_armed()
+
+        # subsequent recognition reloads transparently and re-arms the idle timer
+        monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
         text = ocr.recognize(_render_png("The quick brown fox", ["DejaVu Sans", "Arial"]), "rapidocr")
         assert isinstance(text, str)
         if sys.platform != "win32":  # Qt offscreen on Windows has no fonts (renders blank / tofu boxes)
             assert text == "The quick brown fox"
         assert ocr.rapidocr_loaded()
+        assert idle_timer_armed()
         assert ocr.unload_rapidocr() is True
+        assert not idle_timer_armed()
         assert not ocr.rapidocr_loaded()
         assert ocr.unload_rapidocr() is False
     finally:
