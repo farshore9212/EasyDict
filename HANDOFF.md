@@ -6,38 +6,28 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **`v0.2.5` released** (`776d484` on `main` and tag `v0.2.5`, published `https://github.com/farshore9212/EasyDict/releases/tag/v0.2.5`):
-  - Tag CI run `48232524535` green (and `main` run `48232522223` green); CI attached `Easydict-0.2.5-setup.exe` (55.6 MB, down from 61.3 MB) and `Easydict-0.2.5-win-x64-portable.zip` (71.2 MB, down from 77.8 MB) plus the `CHANGELOG.md` notes.
-  - Shipped all 12 architecture, performance, reliability, and UX optimizations:
-    1. Localhost proxy bypass (`net.loopback_bypass_mounts`).
-    2. Incremental `apply_settings()`/`apply_theme()`, cached `app_icon()`, lazy `ServiceEditor` creation.
-    3. Windows UI Automation selection capture (`selection.get_selected_text_uia` via `CLSID_CUIAutomation8`, `TextPattern`/`TextPattern2`, ancestor walk) with `Ctrl+C` + clipboard polling fallback.
-    4. Installer upgrade auto-stop (`installer.iss` `PrepareToInstall`), `--quit` / `"quit"` IPC, idempotent `_cleanup()`, CI upgrade round trip.
-    5. Core bug fixes (mixed Han/Latin `langdetect`, indented paragraph Markdown HTML neutralization, favorite summary when history disabled, `Settings.from_dict` clamping/validation + `ConfigStore.save` Windows `PermissionError` retry, `YoudaoDictService.parse` string `i`, `GoogleService` host sanitization + `hl`, `parse_hotkey` `BACKTAB`, `win32.py` DWM sigs + dynamic `raw_mouse_target`, config-dir-isolated `_server_name`).
-    6. Replaced `anthropic` SDK with direct `httpx` + `iter_sse()` in `ClaudeService` (dropped 12 packages; unpacked Windows bundle `143.6 MB / 157 files` vs `154.2 MB / 178 files` in v0.2.4).
-    7. Incremental same-target redetection (`QueryController.services_updated`) without cancelling unchanged services.
-    8. SQLite WAL + batched writes (`HistoryStore.record_start`), O(N) LLM streaming buffer + split `<think>` guard + throttled partials, per-service `cancel_service()`.
-    9. Youdao error code map + `detected_source`, Caiyun error extraction, synced `"启用此服务"` checkbox in `ServiceEditor`.
-    10. Multi-monitor / mixed-DPI geometry fixes (`screenshot.py`, `query_window.py`, `popup_button.py`).
-    11. Bundled arrow SVGs (`resources/icons/`), ordered `auto_copy_first_result`, `auto_play_word_audio` TTS fallback, AI card persistent retry + `http(s)`-only `_open_link`, history target preservation, non-topmost `SettingsDialog`.
-    12. Split `platform/text_layout.py` from `platform/ocr.py`, OCR request sequence ID (`_ocr_seq`), ref-counted `suppress_auto_hide`, `WorkerPool` idle thread expiry.
-- **Previous releases**: `v0.2.4` (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
-- **Branches**: develop & push on `claude/keen-mccarthy-czy855`; `main` is at `776d484` (`v0.2.5`).
-- **Agent docs (2026-12-12)**: `AGENTS.md` was 30,476 bytes, so Antigravity (24,000-byte cut) never saw the
-  OCR tail, services, packaging and testing gotchas. Moved the Win32, OCR and services groups verbatim to
-  `docs/gotchas.md` (pointers left in `AGENTS.md`), removed the redundant `GEMINI.md` (Antigravity reads
-  `AGENTS.md` itself), added `tests/test_agent_docs.py` (limit 22,000 bytes).
+- **`v0.2.6` released 2026-12-13** (`0c29f92` = `main` = tag `v0.2.6`,
+  https://github.com/farshore9212/EasyDict/releases/tag/v0.2.6). The release was created with the owner's
+  `gh` on the attached Mac (the cloud session cannot push tags or call the releases API); tag CI run
+  `49068113044` green attached `Easydict-0.2.6-setup.exe` (55.6 MB), `Easydict-0.2.6-win-x64-portable.zip`
+  (71.2 MB) and the `CHANGELOG.md` notes.
+  - Contents (`08b79a9`, see `docs/gotchas.md` -> Streaming cost): streamed renders paced by cost (GUI thread
+    90% -> 39% busy for an 18K-char answer), `llm.ReasoningFilter` (40K-char `<think>`: 3.4 s CPU -> ~0),
+    `langdetect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
+- **Previous releases**: `v0.2.5` (`776d484`: proxy bypass, UIA selection, installer upgrade auto-stop,
+  dropped `anthropic` SDK, incremental redetection, history WAL, multi-monitor fixes, ...), `v0.2.4`
+  (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
+- **Branches**: develop & push on `claude/keen-mccarthy-czy855` (head `a4fff5f`, docs/tests only after
+  `0c29f92`); `main` is at `0c29f92`.
+- **Agent docs (2026-12-13)**: `AGENTS.md` is 19,703 bytes. All area gotchas (Qt/UI, Win32, OCR, services,
+  streaming cost, packaging) live in `docs/gotchas.md`; `AGENTS.md` -> "Maintaining this file" says what goes
+  where and to move a whole group once the file passes 20,000 bytes; `tests/test_agent_docs.py` checks the
+  22,000-byte limit and that the pointer list matches the `docs/gotchas.md` groups.
 
 ## In Progress / Next Steps
 
-- **Releasing 0.2.6** (owner confirmed 2026-12-13): release commit `0c29f92` (`__version__` + `installer.iss`),
-  CI run `49067227989` green (Windows `296 passed, 3 skipped`, `43/43` e2e, exe version resource 0.2.6);
-  `main` fast-forwarded to `0c29f92`. Waiting for the owner to create release `v0.2.6` on the web (the REST
-  releases API answered 403 "not permitted for this session type"), then check the tag's CI run attached
-  the setup exe + portable zip + notes.
-- 0.2.6 contents (`08b79a9`, see `docs/gotchas.md` -> streaming cost): streamed renders paced by cost (GUI
-  thread 90% -> 39% busy for an 18K-char answer), `llm.ReasoningFilter` (40K-char `<think>`: 3.4 s CPU -> ~0),
-  `langdetect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
+- Nothing in progress. Biggest remaining performance lever (not started): render AI result cards with a
+  fixed-width `QTextDocument` instead of a rich-text `QLabel`, so each streamed partial costs one layout pass.
 
 ## Key Decisions (durable rules recorded in `AGENTS.md`)
 
@@ -46,14 +36,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
-- **Latest verified release**: `776d484` (= `main` = `v0.2.5`).
-- **Branch head `08b79a9`** (streaming cost, unreleased): local `ruff` clean, `mypy` 0 errors (41 files), `pytest`
-  298 passed / 1 skipped; CI run `49065585871` green: Linux job, Windows `296 passed, 3 skipped`, `43/43` e2e,
-  `132 binaries checked`, installer round trip OK.
-- **Local (Linux headless)**: `ruff check easydict_win tests scripts` clean; `mypy easydict_win` 0 errors (41 files); `QT_QPA_PLATFORM=offscreen python -m pytest -q` 285 passed, 1 skipped.
-- **GitHub Actions CI (tag run `48232524535`, `main` run `48232522223`) — ALL GREEN**:
-  - `lint-test` (Ubuntu): `ruff` clean, `mypy` 0 errors, `284 passed, 2 skipped` (80% coverage).
-  - `windows` (Windows Server 2025): `283 passed, 3 skipped`, source & packaged `--selftest` OK, `43/43` e2e (incl. UIA `CUIAutomation8` Notepad capture without touching clipboard, `no_first_imports_on_worker_threads`, `cursor_not_delayed_while_app_is_busy`, `settings_pages_fit_in_both_languages`), `132 binaries checked` (`143.6 MB` / `157 files`), installer silent/upgrade/quit/uninstall round trip OK, GitHub Release published with `55.6 MB` installer + `71.2 MB` portable zip.
+- **Latest release `0c29f92` (`v0.2.6`)**: local `ruff` clean, `mypy` 0 errors (41 files), `pytest` 298 passed /
+  1 skipped; CI run `49067227989` and tag run `49068113044` green: Linux job, Windows `296 passed, 3 skipped`,
+  source & packaged `--selftest` OK, `43/43` e2e, `132 binaries checked`, exe version resource 0.2.6, installer
+  silent/upgrade/quit/uninstall round trip OK, release assets attached.
+- **`a4fff5f`** (agent docs + `tests/test_agent_docs.py` only): doc tests and `ruff` pass locally; CI pushed.
 
 ## Open Questions / Risks
 
