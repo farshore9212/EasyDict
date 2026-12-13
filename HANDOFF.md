@@ -30,17 +30,14 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- **Unreleased on the branch (`## 0.2.6` in `CHANGELOG.md`, `__version__` still 0.2.5)**: `08b79a9`
-  "Keep the GUI responsive while long answers stream" -- measured, see `docs/gotchas.md` -> streaming cost:
-  - `ResultCard` paces streamed renders by their measured cost (18K-char answer: GUI thread 90% -> 39% busy,
-    heartbeat p95 161 -> 26 ms).
-  - `llm.ReasoningFilter`: the 0.2.5 `partial_ready()` throttle never applied while a model thinks (nothing is
-    shown, so it stays true): 40K chars of `<think>` cost 3.4 s CPU; now ~0.
-  - `langdetect.detect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
-- A session working from a stale checkout (base `d8c8eb8`, 0.2.4) also re-did the bad-`service_options`,
-  Youdao error map and `_open_link` fixes; 0.2.5 already had them, so they were dropped (local only, never
-  pushed). Session start now begins with `git pull` (AGENTS.md).
-- Next: owner decides when to release 0.2.6 (bump `__version__`, sync `main`, tag on the web).
+- **Releasing 0.2.6** (owner confirmed 2026-12-13): release commit `0c29f92` (`__version__` + `installer.iss`),
+  CI run `49067227989` green (Windows `296 passed, 3 skipped`, `43/43` e2e, exe version resource 0.2.6);
+  `main` fast-forwarded to `0c29f92`. Waiting for the owner to create release `v0.2.6` on the web (the REST
+  releases API answered 403 "not permitted for this session type"), then check the tag's CI run attached
+  the setup exe + portable zip + notes.
+- 0.2.6 contents (`08b79a9`, see `docs/gotchas.md` -> streaming cost): streamed renders paced by cost (GUI
+  thread 90% -> 39% busy for an 18K-char answer), `llm.ReasoningFilter` (40K-char `<think>`: 3.4 s CPU -> ~0),
+  `langdetect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
 
 ## Key Decisions (durable rules recorded in `AGENTS.md`)
 

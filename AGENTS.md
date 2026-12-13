@@ -35,7 +35,7 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
 - **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
   without the owner's explicit confirmation.
-- **Releasing from a Claude Code cloud session**: the session's git proxy rejects tag pushes (HTTP 403;
+- **Releasing from a Claude Code cloud session**: tag pushes and the REST releases API are refused (403;
   branches are fine), so after syncing `main` the owner creates the release on the web (Releases → Draft
   a new release → new tag `vX.Y.Z`, target `main`, publish; title and notes are filled by CI). If the
   tag's CI run fails, the tag cannot be moved from here: fix on the branch, sync `main`, then run the CI
