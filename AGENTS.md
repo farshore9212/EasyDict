@@ -22,9 +22,18 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
      `docs/gotchas.md` for its areas), not only in `HANDOFF.md` (which is replaced over time).
   4. Never commit tool-specific local state directories (`.claude/`, `.codex/`, `.gemini/`,
      `.cursor/`, etc.; ignored via `.gitignore`).
-- **Size limit**: keep this file under 22,000 bytes (Antigravity drops a rule file after 24,000 bytes,
-  Codex after 32 KiB). Move area detail to `docs/gotchas.md` with a pointer here; `tests/test_agent_docs.py`
-  checks it.
+- **Maintaining this file** (and `docs/gotchas.md`):
+  - What goes where: `AGENTS.md` holds what every task needs (agreements, commands, verification,
+    architecture, cross-cutting gotchas). A gotcha that only matters when touching one area goes straight
+    into its group in `docs/gotchas.md`; for a new area, add a `## group` there plus a pointer line under
+    "Area gotchas" below (`tests/test_agent_docs.py` checks both lists match). `HANDOFF.md` holds only
+    the current status.
+  - Edit in place: when a rule changes, rewrite the existing bullet instead of appending a newer one
+    that contradicts it; delete rules only once they are verified obsolete.
+  - Size: hard limit 22,000 bytes, checked by the test (Antigravity drops a rule file after 24,000 bytes,
+    Codex after 32 KiB). Once an edit takes the file over 20,000 bytes, move a whole area group verbatim
+    to `docs/gotchas.md` with a pointer line in the same commit. Never squeeze wording or drop rules
+    just to fit.
 
 ## Working Agreements (repository owner's standing instructions)
 
@@ -233,7 +242,7 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
 - `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
   parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
 
-### Moved to `docs/gotchas.md` (read the matching group first)
+### Area gotchas in `docs/gotchas.md` (read the matching group first)
 
 These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
 

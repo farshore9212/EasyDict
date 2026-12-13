@@ -1,8 +1,9 @@
 # Gotchas: Qt/UI, Win32, OCR, services, streaming cost, packaging
 
-Moved out of `AGENTS.md` (2026-12) to keep that file under Antigravity's 24,000-byte limit; every agent
-must read the matching group below **before** changing code in that area (`AGENTS.md` -> Gotchas says when).
-Add new gotchas for these areas here, to the matching group.
+Area-specific gotchas: every agent must read the matching group below **before** changing code in that
+area (`AGENTS.md` -> "Area gotchas" lists which files belong to which group). Add new gotchas for an area
+to its group here; a new group needs a pointer line in `AGENTS.md` with the same name
+(`tests/test_agent_docs.py` checks this).
 
 ## Qt and UI
 
@@ -137,7 +138,7 @@ Add new gotchas for these areas here, to the matching group.
   transactions (`record_start`). Rows are deleted automatically only through `discard_unused()` (never a
   starred or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
 
-## Streaming and per-query cost on the GUI thread
+## Streaming cost
 
 - A streamed answer is re-rendered whole on every partial, and a word-wrapped rich-text `QLabel` lays the
   document out several times per update (`sizeHint`, `minimumSizeHint`, `heightForWidth`, paint): ~120 ms
