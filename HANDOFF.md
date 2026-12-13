@@ -50,8 +50,9 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 ## Verification Status
 
 - **Latest verified release**: `776d484` (= `main` = `v0.2.5`).
-- **Branch head `08b79a9`** (streaming cost): local `ruff` clean, `mypy` 0 errors (41 files), `pytest` 298 passed /
-  1 skipped; CI run `49065585871` in progress (Windows not verified yet).
+- **Branch head `08b79a9`** (streaming cost, unreleased): local `ruff` clean, `mypy` 0 errors (41 files), `pytest`
+  298 passed / 1 skipped; CI run `49065585871` green: Linux job, Windows `296 passed, 3 skipped`, `43/43` e2e,
+  `132 binaries checked`, installer round trip OK.
 - **Local (Linux headless)**: `ruff check easydict_win tests scripts` clean; `mypy easydict_win` 0 errors (41 files); `QT_QPA_PLATFORM=offscreen python -m pytest -q` 285 passed, 1 skipped.
 - **GitHub Actions CI (tag run `48232524535`, `main` run `48232522223`) — ALL GREEN**:
   - `lint-test` (Ubuntu): `ruff` clean, `mypy` 0 errors, `284 passed, 2 skipped` (80% coverage).
