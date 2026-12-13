@@ -890,8 +890,11 @@ def _():
     sb = w.results_scroll.verticalScrollBar()
     max_scroll = sb.maximum()
     before_scroll = sb.value()
-    # Real mouse wheel over the _ResultView must scroll QueryWindow.results_scroll
-    center = card.content.mapToGlobal(card.content.rect().center())
+    # Real mouse wheel over the visible portion of _ResultView must scroll QueryWindow.results_scroll
+    vp = w.results_scroll.viewport()
+    center = vp.mapToGlobal(vp.rect().center())
+    over = qapp.widgetAt(center)
+    over_content = over is card.content or over is card.content.viewport()
     mouse_move(center.x(), center.y())
     pump(0.05)
     for _ in range(3):
@@ -908,10 +911,12 @@ def _():
         "max_scroll": max_scroll,
         "before_scroll": before_scroll,
         "after_scroll": after_scroll,
+        "over_content": over_content,
         "has_sections": "Section 0" in rendered and "Section 17" in rendered,
         "escaped_tag": "<tag>" in rendered,
     }
-    assert max_scroll > 0 and after_scroll > before_scroll and info["has_sections"] and info["escaped_tag"], info
+    assert (max_scroll > 0 and over_content and after_scroll > before_scroll
+            and info["has_sections"] and info["escaped_tag"]), info
     return info
 
 

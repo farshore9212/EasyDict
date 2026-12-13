@@ -907,14 +907,30 @@ def test_result_view_incremental_markdown_streaming_speed_and_wheel_propagation(
     assert "Section 0" in card.content.toPlainText() and "Section 94" in card.content.toPlainText()
     assert "<tag>" in card.content.toPlainText()
 
-    # Wheel events must pass through to the parent scroll area
-    ev = QWheelEvent(
-        QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, -120),
-        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
-    )
-    ev.accept()
-    card.content.wheelEvent(ev)
-    assert not ev.isAccepted()
+    # Wheel events arriving on _ResultView's viewport must pass all the way to a parent QScrollArea
+    from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.resize(400, 240)
+    qtbot.addWidget(sa)
+    holder = QWidget()
+    lay = QVBoxLayout(holder)
+    lay.addWidget(card)
+    sa.setWidget(holder)
+    sa.show()
+    qapp.processEvents()
+    assert sa.verticalScrollBar().maximum() > 0
+    w_target: QWidget | None = card.content.viewport()
+    while w_target is not None:
+        ev = QWheelEvent(
+            QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, -240),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        qapp.sendEvent(w_target, ev)
+        if ev.isAccepted():
+            break
+        w_target = w_target.parentWidget()
+    assert sa.verticalScrollBar().value() > 0
 
 
 def test_query_window_screen_none_swap_guard_empty_hint_and_collapse_flag(store, qtbot, monkeypatch):

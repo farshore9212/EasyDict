@@ -447,6 +447,18 @@ class _ResultView(QTextBrowser):
             self.document().setTextWidth(float(vw))
         super().paintEvent(e)
 
+    def event(self, e: QEvent) -> bool:
+        if e.type() == QEvent.Type.Wheel:
+            e.ignore()
+            return False
+        return super().event(e)
+
+    def viewportEvent(self, e: QEvent) -> bool:  # noqa: N802
+        if e.type() == QEvent.Type.Wheel:
+            e.ignore()
+            return False
+        return super().viewportEvent(e)
+
     def wheelEvent(self, e) -> None:  # noqa: N802
         e.ignore()
 

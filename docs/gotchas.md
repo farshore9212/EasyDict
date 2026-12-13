@@ -29,10 +29,12 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
 - `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
   view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
   the OS theme.
-- `ResultCard.content` is `_ResultView(QTextBrowser)` (not `QLabel`) with scrollbars off and `wheelEvent`
-  ignored so wheel scrolling passes to `QueryWindow.results_scroll`; `setTextWidth(w)` in Qt still does
-  layout work when called redundantly with the same `w`, so always guard with `if doc.textWidth() != float(w)`
-  and cache `(doc_rev, w) -> height`.
+- `ResultCard.content` is `_ResultView(QTextBrowser)` (not `QLabel`) with scrollbars off; in Qt 6,
+  `QAbstractScrollArea::event` accepts `QEvent::Wheel` even when `wheelEvent()` calls `e.ignore()`, so
+  `_ResultView` ignores `QEvent::Wheel` in `event()` and `viewportEvent()` (returning `False`) as well as
+  `wheelEvent()` so mouse-wheel scrolling passes through to `QueryWindow.results_scroll`. Also guard
+  `doc.setTextWidth(w)` with `if doc.textWidth() != float(w)` and cache `(doc_rev, w) -> height`, because
+  redundant calls with the same width still run layout work.
 - English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
   hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
 
