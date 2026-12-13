@@ -1,8 +1,35 @@
-# Gotchas: Win32, OCR, services, streaming cost
+# Gotchas: Qt/UI, Win32, OCR, services, streaming cost, packaging
 
 Moved out of `AGENTS.md` (2026-12) to keep that file under Antigravity's 24,000-byte limit; every agent
 must read the matching group below **before** changing code in that area (`AGENTS.md` -> Gotchas says when).
 Add new gotchas for these areas here, to the matching group.
+
+## Qt and UI
+
+- Don't name Qt dynamic properties after built-in ones: `setProperty("iconSize", …)` on a button
+  collided with `QAbstractButton.iconSize` and crashed startup. Custom ones use the `ed` prefix.
+- PySide6 stubs are wrong in places: `QImage.save(device, "PNG")` needs a `str` format at runtime although
+  the stub says `bytes` (kept with a commented `type: ignore`). Verify such "fixes" by running them.
+- AI results render as Markdown (`ResultCard(markdown=True)`); `markdown_with_line_breaks` adds hard
+  breaks so line-oriented answers survive, but never inside lists: Qt turns a hard break in a list item
+  into a separately numbered block. Inline `<br>` is worse (Qt drops text after it).
+- Qt's Markdown importer interprets raw HTML: `<input>` / `List<String>` in model output vanished and
+  swallowed the rest of the text. `result_card._neutralize_markup` escapes `<` (and `![`) outside code
+  spans/fences before rendering; keep that in front of any new Markdown path.
+- `WA_TranslucentBackground` can't be toggled after the native window exists, so `QueryWindow` decides
+  painted vs. native (Win11 DWM) frame in `__init__` via `win32.supports_native_corners()`.
+- Auto window height is driven by `LayoutRequest` events (event filter on the result list and root);
+  only user drags (not `_resize_programmatically`) change `_height_cap`, which is what gets saved. The
+  size grip's press state (`_grip_held`) is tracked so a drag still counts while a layout-driven fit
+  (`_fit_pending`) is queued.
+- In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
+- An *active* query window is hidden only by losing activation; the mouse-hook "outside click" path is for
+  a window shown without activation. Otherwise clicking an IME candidate list hides the window mid-typing.
+- `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
+  view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
+  the OS theme.
+- English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
+  hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
 
 ## Win32 integration
 
@@ -127,3 +154,22 @@ Add new gotchas for these areas here, to the matching group.
   prefix (`text()`), and `visible()` stays empty while the text may still be an opening tag.
 - `langdetect.detect` runs on the GUI thread for every query and is linear in the length (1M characters:
   0.7 s): it examines at most `DETECT_SAMPLE` characters, half from each end.
+
+## Packaging and release
+
+- The packaged app must not contain dev tools or Python ML stacks: PyInstaller follows optional imports
+  from the build environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see
+  `excludes` in `easydict.spec` (which excludes `PIL`, `numpy`, `yaml`, `cv2`, `onnxruntime`, `rapidocr`,
+  etc. — native RapidOCRLite needs none of them).
+- RapidOCRLite in the bundle: `easydict.spec` verifies `easydict_win/resources/ocr/` contains
+  `rapidocrlite.dll` (imports `KERNEL32.dll` only) + the 3 PP-OCRv6 model/dict files before building, and
+  bundles `easydict_win/resources` as data (which also carries the 4 pre-rendered QSS arrow SVGs in
+  `resources/icons/`). The packaged selftest's critical `rapidocr` check reads Chinese without network and
+  verifies `unload_rapidocr()`.
+- Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
+  (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
+  the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
+- `installer.iss` stops any running installed copy both before upgrade (`[Code] PrepareToInstall`, which
+  tries `Easydict.exe --quit` first and then PowerShell) and during uninstall (`[UninstallRun]`), passing
+  `{app}` via `WorkingDir` and reading `(Get-Location).ProviderPath` in PowerShell instead of interpolating
+  `{app}` into `-Command` or using `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).

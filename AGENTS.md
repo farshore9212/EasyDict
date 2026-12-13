@@ -35,12 +35,17 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
 - **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
   without the owner's explicit confirmation.
-- **Releasing from a Claude Code cloud session**: tag pushes and the REST releases API are refused (403).
-  After green CI on the release commit and syncing `main`, attach the owner's Mac (`request_computer_folder`)
-  and run its `gh`: `gh release create vX.Y.Z --repo farshore9212/EasyDict --target <full sha> --title
-  "Easydict vX.Y.Z" --notes "<CHANGELOG section>"`; tag CI adds files and notes. Fallback: the owner does
-  it on the web. If the tag's CI fails: fix on the branch, sync `main`, run CI on `main` via
-  `workflow_dispatch` with `release_tag=vX.Y.Z` (must match `__version__`).
+- **Releasing from a Claude Code cloud session**: the session can push branches, but tag pushes and the
+  REST releases API are refused (HTTP 403). Once CI is green on the release commit and `main` is synced,
+  attach the owner's Mac (`list_computer_folders`, then `request_computer_folder`) and create the release
+  there with the owner's own `gh` login:
+  `gh release create vX.Y.Z --repo farshore9212/EasyDict --target <full sha> --title "Easydict vX.Y.Z" --notes "<CHANGELOG section>"`.
+  The new tag starts the release CI, which attaches the zip, the installer and the notes. Fallback when the
+  Mac is offline: the owner creates the release on the web (Releases → Draft a new release → new tag
+  `vX.Y.Z`, target `main`, publish). If the tag's CI run fails, the tag cannot be moved from here: fix on
+  the branch, sync `main`, then run the CI workflow on `main` via `workflow_dispatch` with
+  `release_tag=vX.Y.Z`, which builds and attaches the files and notes to the existing release (the tag
+  must match `__version__`).
 - **Changelog**: a change in user-visible behaviour gets a line in `CHANGELOG.md` under the version that
   is not released yet, in the same commit.
 - **Scope decided by the owner** (do not re-propose unless asked): MDict dictionary support -- not now;
@@ -220,33 +225,6 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
   aren't classified as other languages (that would disable the English-only Youdao dictionary), and
   requires no Han/Hangul/Kana/Cyrillic/etc. characters before picking a Latin language.
 
-### Qt and UI
-
-- Don't name Qt dynamic properties after built-in ones: `setProperty("iconSize", …)` on a button
-  collided with `QAbstractButton.iconSize` and crashed startup. Custom ones use the `ed` prefix.
-- PySide6 stubs are wrong in places: `QImage.save(device, "PNG")` needs a `str` format at runtime although
-  the stub says `bytes` (kept with a commented `type: ignore`). Verify such "fixes" by running them.
-- AI results render as Markdown (`ResultCard(markdown=True)`); `markdown_with_line_breaks` adds hard
-  breaks so line-oriented answers survive, but never inside lists: Qt turns a hard break in a list item
-  into a separately numbered block. Inline `<br>` is worse (Qt drops text after it).
-- Qt's Markdown importer interprets raw HTML: `<input>` / `List<String>` in model output vanished and
-  swallowed the rest of the text. `result_card._neutralize_markup` escapes `<` (and `![`) outside code
-  spans/fences before rendering; keep that in front of any new Markdown path.
-- `WA_TranslucentBackground` can't be toggled after the native window exists, so `QueryWindow` decides
-  painted vs. native (Win11 DWM) frame in `__init__` via `win32.supports_native_corners()`.
-- Auto window height is driven by `LayoutRequest` events (event filter on the result list and root);
-  only user drags (not `_resize_programmatically`) change `_height_cap`, which is what gets saved. The
-  size grip's press state (`_grip_held`) is tracked so a drag still counts while a layout-driven fit
-  (`_fit_pending`) is queued.
-- In-app shortcuts live in one table, `ui/query_window.py:IN_APP_SHORTCUTS` (bindings + settings list).
-- An *active* query window is hidden only by losing activation; the mouse-hook "outside click" path is for
-  a window shown without activation. Otherwise clicking an IME candidate list hides the window mid-typing.
-- `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
-  view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
-  the OS theme.
-- English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
-  hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
-
 ### UI language (i18n)
 
 - `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
@@ -255,34 +233,19 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
 - `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
   parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
 
-### Win32, OCR, services, streaming (`docs/gotchas.md`)
+### Moved to `docs/gotchas.md` (read the matching group first)
 
 These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
 
+- **Qt and UI**: `easydict_win/ui/` (windows, result cards, Markdown rendering, theme/QSS, auto height,
+  shortcuts, frame).
 - **Win32 integration**: `easydict_win/platform/` (`win32.py`, `hotkey.py`, `mouse_hook.py`, `selection.py`,
   `autostart.py`, `dpapi.py`), ctypes structs, hooks, clipboard or window placement.
 - **OCR**: `easydict_win/platform/ocr.py`, `text_layout.py`, `scripts/fetch_ocr_assets.py` or the OCR models.
 - **Services, settings and history**: `easydict_win/services/`, `config.py`, `history.py`, `net.py`.
-- **Streaming cost**: `result_card.py`, `llm.py`, `langdetect.py`.
-
-### Packaging and release
-
-- The packaged app must not contain dev tools or Python ML stacks: PyInstaller follows optional imports
-  from the build environment (httpx CLI -> rich/pygments -> Pillow, setuptools, mypy helpers); see
-  `excludes` in `easydict.spec` (which excludes `PIL`, `numpy`, `yaml`, `cv2`, `onnxruntime`, `rapidocr`,
-  etc. — native RapidOCRLite needs none of them).
-- RapidOCRLite in the bundle: `easydict.spec` verifies `easydict_win/resources/ocr/` contains
-  `rapidocrlite.dll` (imports `KERNEL32.dll` only) + the 3 PP-OCRv6 model/dict files before building, and
-  bundles `easydict_win/resources` as data (which also carries the 4 pre-rendered QSS arrow SVGs in
-  `resources/icons/`). The packaged selftest's critical `rapidocr` check reads Chinese without network and
-  verifies `unload_rapidocr()`.
-- Bundle trimming (`easydict.spec`, `_DROP_*`): the FFmpeg multimedia plugin links against Qt6Quick/Qt6Qml
-  (removing them made `QMediaPlayer` report `NoMedia` without any error). Before dropping anything else,
-  the packaged selftest's `media`/`tts`/`qt_translation` checks and `scripts/check_bundle.py` must stay green.
-- `installer.iss` stops any running installed copy both before upgrade (`[Code] PrepareToInstall`, which
-  tries `Easydict.exe --quit` first and then PowerShell) and during uninstall (`[UninstallRun]`), passing
-  `{app}` via `WorkingDir` and reading `(Get-Location).ProviderPath` in PowerShell instead of interpolating
-  `{app}` into `-Command` or using `-like` wildcards (which break on apostrophes, `$`, or `[`/`]`).
+- **Streaming cost**: `ui/result_card.py` partial rendering, `services/llm.py` streaming, `langdetect.py`.
+- **Packaging and release**: `easydict.spec`, `installer.iss`, `scripts/check_bundle.py`, bundled resources,
+  the release jobs in `ci.yml`.
 
 ### Testing and CI
 
