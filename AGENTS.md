@@ -10,8 +10,8 @@ add tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, s
 
 This repository is worked on across multiple AI coding tools. To keep handoffs seamless:
 
-- **On session start**: read `AGENTS.md`, read `HANDOFF.md`, and check recent commits
-  (`git log -n 10 --oneline`) plus `git status`.
+- **On session start**: `git pull` (a checkout can be stale), read `AGENTS.md`, `HANDOFF.md`,
+  `git log -n 10 --oneline`, `git status`.
 - **Before finishing or handing off**:
   1. Run the relevant checks (`ruff`, `mypy`, `pytest`) and note exact pass/fail status (and
      whether Windows CI has run on the latest push).

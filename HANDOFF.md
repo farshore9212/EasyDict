@@ -30,7 +30,17 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- No active tasks; ready for next feature/fix request on `claude/keen-mccarthy-czy855`.
+- **Unreleased on the branch (`## 0.2.6` in `CHANGELOG.md`, `__version__` still 0.2.5)**: `08b79a9`
+  "Keep the GUI responsive while long answers stream" -- measured, see `docs/gotchas.md` -> streaming cost:
+  - `ResultCard` paces streamed renders by their measured cost (18K-char answer: GUI thread 90% -> 39% busy,
+    heartbeat p95 161 -> 26 ms).
+  - `llm.ReasoningFilter`: the 0.2.5 `partial_ready()` throttle never applied while a model thinks (nothing is
+    shown, so it stays true): 40K chars of `<think>` cost 3.4 s CPU; now ~0.
+  - `langdetect.detect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
+- A session working from a stale checkout (base `d8c8eb8`, 0.2.4) also re-did the bad-`service_options`,
+  Youdao error map and `_open_link` fixes; 0.2.5 already had them, so they were dropped (local only, never
+  pushed). Session start now begins with `git pull` (AGENTS.md).
+- Next: owner decides when to release 0.2.6 (bump `__version__`, sync `main`, tag on the web).
 
 ## Key Decisions (durable rules recorded in `AGENTS.md`)
 
@@ -40,6 +50,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 ## Verification Status
 
 - **Latest verified release**: `776d484` (= `main` = `v0.2.5`).
+- **Branch head `08b79a9`** (streaming cost): local `ruff` clean, `mypy` 0 errors (41 files), `pytest` 298 passed /
+  1 skipped; CI run `49065585871` in progress (Windows not verified yet).
 - **Local (Linux headless)**: `ruff check easydict_win tests scripts` clean; `mypy easydict_win` 0 errors (41 files); `QT_QPA_PLATFORM=offscreen python -m pytest -q` 285 passed, 1 skipped.
 - **GitHub Actions CI (tag run `48232524535`, `main` run `48232522223`) — ALL GREEN**:
   - `lint-test` (Ubuntu): `ruff` clean, `mypy` 0 errors, `284 passed, 2 skipped` (80% coverage).
