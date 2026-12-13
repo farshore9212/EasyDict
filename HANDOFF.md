@@ -47,9 +47,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Wait for Linux & Windows CI on the pushed `claude/keen-mccarthy-czy855` commit; verify all Windows pytest,
-  selftest, 44/44 e2e scenarios (incl. `app_streaming_markdown_card_and_wheel_scroll`), bundle check, and
-  installer round trip are green.
+- Overhaul complete on `claude/keen-mccarthy-czy855` (`088620e`) with both Linux and Windows CI green
+  (run `49109613853`).
 - Sync `main` or cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
 
 ## Key Decisions (durable rules recorded in `AGENTS.md` and `docs/gotchas.md`)
@@ -59,15 +58,20 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 - Kept `run_service(sid, force=False)`'s 2-argument signature (`_bypass_cache` stored on controller) and
   `get_selected_text_uia() -> str` (thread-local `_uia_state.password_blocked`) to stay 100% compatible with
   existing tests and e2e spies.
+- Qt 6 `QAbstractScrollArea::event` accepts `QEvent::Wheel` even when `wheelEvent()` calls `e.ignore()`, so
+  `_ResultView` ignores `QEvent::Wheel` in `event()`, `viewportEvent()`, and `wheelEvent()` (verified on real
+  Windows desktop by e2e `app_streaming_markdown_card_and_wheel_scroll`).
 
 ## Verification Status
 
-- **Local (Linux, Python 3.12)**: `ruff check easydict_win tests scripts` clean, `mypy easydict_win` 0 errors
-  (41 files), `QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win` → **320 passed, 1 skipped**
-  (80% coverage; 19/19 new bug-guard/perf assertions verified to fail against pre-fix code via stash check;
-  `test_no_first_imports_on_worker_threads` and direct-`QImage` `test_rapidocr_imports_nothing_on_the_worker_thread`
-  both passed).
-- **Windows CI**: pending push of this commit.
+- **Commit `088620e` (CI run `49109613853`, 2026-12-13, ALL GREEN)**:
+  - **Linux (`lint-test`, 59 s)**: `ruff` clean, `mypy easydict_win` 0 errors (41 files), `pytest --cov`
+    319 passed / 2 skipped (local Linux with `libpulse`: 320 passed / 1 skipped, 80% coverage; 19/19 new
+    bug-guard/perf assertions verified to fail against pre-fix code via stash check).
+  - **Windows (`windows`, 5m1s)**: `pytest` **318 passed, 3 skipped**, source & packaged `--selftest` OK,
+    **44/44 e2e scenarios passed** (including `app_streaming_markdown_card_and_wheel_scroll` scrolling 0→360 px
+    and `no_first_imports_on_worker_threads: none`), `132 binaries checked` (`143.6 MB in 157 files`),
+    installer silent/upgrade/`--quit`/uninstall round trip OK.
 
 ## Open Questions / Risks
 
