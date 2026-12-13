@@ -958,18 +958,26 @@ def test_query_window_screen_none_swap_guard_empty_hint_and_collapse_flag(store,
 
 
 def test_speaker_clears_fallback_on_playback_and_settings_done_cancels_test(settings, store, qtbot):
-    from PySide6.QtMultimedia import QMediaPlayer
+    from types import SimpleNamespace
+
+    try:
+        from PySide6.QtMultimedia import QMediaPlayer
+        playing: object = QMediaPlayer.PlaybackState.PlayingState
+        loaded: object = QMediaPlayer.MediaStatus.LoadedMedia
+    except ImportError:
+        playing = SimpleNamespace(name="PlayingState")
+        loaded = SimpleNamespace(name="LoadedMedia")
 
     sp = Speaker(settings)
     spoken = []
     sp.speak_system = lambda text, lang: spoken.append((text, lang))  # type: ignore[method-assign]
     sp._fallback = ("hello", "en")
-    sp._on_playback_state(QMediaPlayer.PlaybackState.PlayingState)
+    sp._on_playback_state(playing)
     sp._on_media_error()
     assert spoken == []
 
     sp._fallback = ("world", "en")
-    sp._on_media_status(QMediaPlayer.MediaStatus.LoadedMedia)
+    sp._on_media_status(loaded)
     sp._on_media_error()
     assert spoken == []
 

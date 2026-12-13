@@ -65,17 +65,11 @@ class Speaker(QObject):
 
     def _on_media_status(self, status: Any) -> None:
         """Clear fallback once media actually loaded/buffered so late errors don't re-speak."""
-        from PySide6.QtMultimedia import QMediaPlayer
-        if status in (
-            QMediaPlayer.MediaStatus.LoadedMedia,
-            QMediaPlayer.MediaStatus.BufferedMedia,
-            QMediaPlayer.MediaStatus.EndOfMedia,
-        ):
+        if getattr(status, "name", "") in ("LoadedMedia", "BufferedMedia", "EndOfMedia"):
             self._fallback = None
 
     def _on_playback_state(self, state: Any) -> None:
-        from PySide6.QtMultimedia import QMediaPlayer
-        if state == QMediaPlayer.PlaybackState.PlayingState:
+        if getattr(state, "name", "") == "PlayingState":
             self._fallback = None
 
     def _on_media_error(self, *_args) -> None:
