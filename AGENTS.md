@@ -35,12 +35,12 @@ This repository is worked on across multiple AI coding tools. To keep handoffs s
   when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
 - **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
   without the owner's explicit confirmation.
-- **Releasing from a Claude Code cloud session**: tag pushes and the REST releases API are refused (403;
-  branches are fine), so after syncing `main` the owner creates the release on the web (Releases → Draft
-  a new release → new tag `vX.Y.Z`, target `main`, publish; title and notes are filled by CI). If the
-  tag's CI run fails, the tag cannot be moved from here: fix on the branch, sync `main`, then run the CI
-  workflow on `main` via `workflow_dispatch` with `release_tag=vX.Y.Z`, which builds and attaches the
-  files and notes to the existing release (the tag must match `__version__`).
+- **Releasing from a Claude Code cloud session**: tag pushes and the REST releases API are refused (403).
+  After green CI on the release commit and syncing `main`, attach the owner's Mac (`request_computer_folder`)
+  and run its `gh`: `gh release create vX.Y.Z --repo farshore9212/EasyDict --target <full sha> --title
+  "Easydict vX.Y.Z" --notes "<CHANGELOG section>"`; tag CI adds files and notes. Fallback: the owner does
+  it on the web. If the tag's CI fails: fix on the branch, sync `main`, run CI on `main` via
+  `workflow_dispatch` with `release_tag=vX.Y.Z` (must match `__version__`).
 - **Changelog**: a change in user-visible behaviour gets a line in `CHANGELOG.md` under the version that
   is not released yet, in the same commit.
 - **Scope decided by the owner** (do not re-propose unless asked): MDict dictionary support -- not now;
