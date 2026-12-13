@@ -17,7 +17,7 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 - **Previous releases**: `v0.2.5` (`776d484`: proxy bypass, UIA selection, installer upgrade auto-stop,
   dropped `anthropic` SDK, incremental redetection, history WAL, multi-monitor fixes, ...), `v0.2.4`
   (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
-- **Branches**: develop & push on `claude/keen-mccarthy-czy855` (head `a4fff5f`, docs/tests only after
+- **Branches**: develop & push on `claude/keen-mccarthy-czy855` (head `f83492e`, docs/tests only after
   `0c29f92`); `main` is at `0c29f92`.
 - **Agent docs (2026-12-13)**: `AGENTS.md` is 19,703 bytes. All area gotchas (Qt/UI, Win32, OCR, services,
   streaming cost, packaging) live in `docs/gotchas.md`; `AGENTS.md` -> "Maintaining this file" says what goes
@@ -26,10 +26,10 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Branch `claude/fix-ocr-idle-timer-race` (not merged): `test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly`
+- `f83492e` (fast-forwarded here 2026-12-13, owner's choice, no PR): `test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly`
   no longer races its own 0.2 s idle timer (short timeout only while polling for the unload). The Dec 12 Windows
-  failure people blamed on it was `test_agent_docs` (CRLF size, already fixed). Waiting for the owner to decide
-  whether to merge it into `claude/keen-mccarthy-czy855`.
+  failure blamed on it was `test_agent_docs` (CRLF size, already fixed). CI green on the fix branch 3 times
+  (run `49079536079`, Windows job re-run twice) and on this branch (run `49080990406`). `main` not synced.
 - Biggest remaining performance lever (not started): render AI result cards with a
   fixed-width `QTextDocument` instead of a rich-text `QLabel`, so each streamed partial costs one layout pass.
 
