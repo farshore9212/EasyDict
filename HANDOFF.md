@@ -7,7 +7,7 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 ## Current Status
 
 - **Comprehensive performance & reliability overhaul (unreleased, after `v0.2.6` / `0c29f92`)** on branch
-  `claude/keen-mccarthy-czy855` (`main` still at `9bdcb8e` until owner asks to sync):
+  `claude/keen-mccarthy-czy855` (`main` fast-forwarded to this branch's head, 2026-12-13):
   - **Performance**:
     - `ResultCard.content` upgraded from `QLabel` to fixed-width `_ResultView(QTextBrowser)` with cached
       `heightForWidth` and block-incremental Markdown streaming (`~134 ms -> ~1.35 ms/update` on 18K chars,
@@ -47,9 +47,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## In Progress / Next Steps
 
-- Overhaul complete on `claude/keen-mccarthy-czy855` (`088620e`) with both Linux and Windows CI green
-  (run `49109613853`).
-- Sync `main` or cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
+- Overhaul complete and synced to `main` (code commit `088620e`, Linux & Windows CI run `49109613853` green).
+- Cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
 
 ## Key Decisions (durable rules recorded in `AGENTS.md` and `docs/gotchas.md`)
 
