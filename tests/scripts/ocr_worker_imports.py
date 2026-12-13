@@ -29,12 +29,11 @@ from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from easydict_win.app import image_to_png  # noqa: E402
 from easydict_win.platform import ocr  # noqa: E402
 
 app = QApplication([])
 TEXT = "截图翻译 Easydict 2026"
-img = QImage(720, 120, QImage.Format.Format_RGB32)
+img = QImage(720, 120, QImage.Format.Format_ARGB32)
 img.fill(QColor("white"))
 painter = QPainter(img)
 font = QFont()
@@ -44,9 +43,8 @@ painter.setFont(font)
 painter.setPen(QColor("black"))
 painter.drawText(QRect(0, 0, 720, 120), Qt.AlignmentFlag.AlignCenter, TEXT)
 painter.end()
-png = image_to_png(img)
 
-# exactly what EasydictApp._ocr_image does on the GUI thread (no blocking model load)
+# exactly what EasydictApp._ocr_image does on the GUI thread (no blocking model load, no PNG encode)
 ocr.preload("rapidocr")
 loaded_before = ocr.rapidocr_loaded()
 
@@ -64,7 +62,7 @@ result: dict[str, str] = {}
 
 def work():
     try:
-        result["text"] = ocr.recognize(png, "rapidocr")
+        result["text"] = ocr.recognize(img, "rapidocr")
     except Exception as e:  # reported in the JSON
         result["error"] = repr(e)
 

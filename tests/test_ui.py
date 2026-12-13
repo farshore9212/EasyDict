@@ -872,3 +872,113 @@ def test_popup_button_and_query_window_clamp_near_screen_edges(store, qtbot, qap
     assert w.x() < area.right() - 10 and w.y() < area.bottom() - 10
     assert w.x() >= area.left() and w.y() >= area.top()
     ctrl.shutdown()
+
+
+def test_result_view_incremental_markdown_streaming_speed_and_wheel_propagation(qtbot, qapp):
+    import time
+
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(card)
+    card.resize(400, 300)
+    card.show()
+    qapp.processEvents()
+
+    # Build ~18K Markdown document with headings, paragraphs, code fences, and lists
+    sections = [
+        f"### Section {i}\n\nParagraph {i} with **bold**, `code`, and <tag>.\nSecond line.\n\n- item a\n- item b"
+        for i in range(95)
+    ]
+    full = "\n\n".join(sections)
+    split = full.rfind("\n\n### Section 94")
+    card.content.set_streaming_markdown(full[:split])
+    tail = full[split:]
+
+    start = time.perf_counter()
+    steps = 0
+    for k in range(15, len(tail) + 1, 15):
+        card.content.set_streaming_markdown(full[:split + k])
+        steps += 1
+    avg_ms = (time.perf_counter() - start) * 1000 / steps
+    # Old QLabel re-parsed & re-laid out the whole 18K doc (~120 ms/update); incremental stays < 15 ms even on slow CI
+    assert avg_ms < 15.0, f"incremental streaming too slow: {avg_ms:.2f} ms/update"
+    assert "Section 0" in card.content.toPlainText() and "Section 94" in card.content.toPlainText()
+    assert "<tag>" in card.content.toPlainText()
+
+    # Wheel events must pass through to the parent scroll area
+    ev = QWheelEvent(
+        QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, -120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    ev.accept()
+    card.content.wheelEvent(ev)
+    assert not ev.isAccepted()
+
+
+def test_query_window_screen_none_swap_guard_empty_hint_and_collapse_flag(store, qtbot, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QGuiApplication
+
+    store.settings.enabled_services = []
+    w, ctrl = make_window(store, qtbot)
+    try:
+        # No screens available (e.g. RDP disconnect): _clamp, height_limit, show_at must not raise
+        monkeypatch.setattr(QGuiApplication, "screenAt", staticmethod(lambda _p: None))
+        monkeypatch.setattr(QGuiApplication, "primaryScreen", staticmethod(lambda: None))
+        monkeypatch.setattr(w, "screen", lambda: None)
+        assert w._clamp(QPoint(10, 20)) == QPoint(10, 20)
+        assert w.height_limit() >= 200
+        w.show_at(None)
+
+        # swap_languages ignores unknown language codes instead of selecting index -1
+        from easydict_win.services import QueryRequest
+        w._last_request = QueryRequest("x", "auto", "zh-Hans", "xx-unknown")
+        w.swap_languages()
+        assert w.source_combo.currentIndex() >= 0 and w.target_combo.currentIndex() >= 0
+
+        # Empty-service hint survives redetected emitted after services_updated
+        req = QueryRequest("hi", "auto", "zh-Hans", "en")
+        ctrl.current_id, ctrl.current_request = 1, req
+        w._on_services_updated(1, req, [], [], [])
+        assert "没有启用适用的服务" in w.detected_label.text()
+        w._on_redetected(1, req)
+        assert "没有启用适用的服务" in w.detected_label.text()
+
+        # Collapsing a card when skip_collapsed_services=False must not cancel the in-flight service
+        store.settings.skip_collapsed_services = False
+        cancelled = []
+        monkeypatch.setattr(ctrl, "cancel_service", lambda sid: cancelled.append(sid) or True)
+        w._on_started(2, req, ["google"], [])
+        w.cards["google"].toggle()
+        assert cancelled == [] and not w.cards["google"].is_pending()
+    finally:
+        ctrl.shutdown()
+
+
+def test_speaker_clears_fallback_on_playback_and_settings_done_cancels_test(settings, store, qtbot):
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    sp = Speaker(settings)
+    spoken = []
+    sp.speak_system = lambda text, lang: spoken.append((text, lang))  # type: ignore[method-assign]
+    sp._fallback = ("hello", "en")
+    sp._on_playback_state(QMediaPlayer.PlaybackState.PlayingState)
+    sp._on_media_error()
+    assert spoken == []
+
+    sp._fallback = ("world", "en")
+    sp._on_media_status(QMediaPlayer.MediaStatus.LoadedMedia)
+    sp._on_media_error()
+    assert spoken == []
+
+    from easydict_win.services.base import CancelEvent
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    ed = dlg.editors["google"]
+    cancel = CancelEvent()
+    ed._test_cancel = cancel
+    dlg.reject()
+    assert cancel.is_set()
+

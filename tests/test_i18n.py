@@ -173,6 +173,7 @@ def _ui_texts(widget) -> list[str]:
         QPlainTextEdit,
         QSpinBox,
         QTabWidget,
+        QTextBrowser,
         QTreeWidget,
         QWidget,
     )
@@ -181,6 +182,8 @@ def _ui_texts(widget) -> list[str]:
         texts.append(w.toolTip())
         if isinstance(w, QLabel | QAbstractButton):
             texts.append(w.text())
+        elif isinstance(w, QTextBrowser):
+            texts.append(w.toPlainText())
         elif isinstance(w, QLineEdit | QPlainTextEdit):
             texts.append(w.placeholderText())
         elif isinstance(w, QComboBox):

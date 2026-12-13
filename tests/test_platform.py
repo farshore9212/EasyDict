@@ -658,3 +658,77 @@ def test_text_layout_module_is_reexported_by_ocr():
     assert ocr.merge_lines is text_layout.merge_lines
     assert ocr.join_soft_breaks is text_layout.join_soft_breaks
     assert ocr.OcrLine is text_layout.OcrLine
+
+
+def test_join_soft_breaks_linear_performance_and_prose_semicolon():
+    import time
+
+    from easydict_win.platform.text_layout import join_soft_breaks
+
+    # 2,000 wrapped prose lines: O(N^2) took ~1.4 s; O(N) finishes in milliseconds.
+    text = "This is a wrapped prose line that continues\n" + "\n".join(
+        "cleanly across soft line breaks in a long paragraph" for _ in range(1999)
+    )
+    start = time.perf_counter()
+    joined = join_soft_breaks(text)
+    elapsed = time.perf_counter() - start
+    assert "\n" not in joined and elapsed < 0.3, f"took {elapsed:.3f}s"
+
+    # Prose with a semicolon or single first-line indent must not disable unwrapping for the document.
+    prose = "    First clause has a semicolon;\nsecond line wraps cleanly\nonto the third line."
+    assert join_soft_breaks(prose) == "    First clause has a semicolon;\nsecond line wraps cleanly onto the third line."
+    code = "def f(x):\n    y = x + 1\n    return y"
+    assert join_soft_breaks(code) == code
+
+
+def test_cursorinfo_uses_fixed_width_fields_and_uia_password_blocks_ctrl_c(monkeypatch):
+    import ctypes
+
+    from easydict_win.platform import selection
+    assert ctypes.sizeof(win32.CURSORINFO) == (24 if ctypes.sizeof(ctypes.c_void_p) == 8 else 20)
+
+    monkeypatch.setattr(win32, "IS_WINDOWS", True)
+    sent_copy = []
+    monkeypatch.setattr(selection, "send_copy", lambda: sent_copy.append(1))
+    monkeypatch.setattr(selection, "wait_modifiers_released", lambda: None)
+
+    def blocked_uia():
+        selection._uia_state.password_blocked = True
+        return ""
+
+    monkeypatch.setattr(selection, "get_selected_text_uia", blocked_uia)
+    assert selection.get_selected_text(restore=True) == ""
+    assert sent_copy == []  # password field must never fall back to Ctrl+C
+
+
+def test_rapid_lines_uses_row_mean_and_direct_qimage_ocr_works(qapp):
+    import sys
+
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+
+    from easydict_win.platform import ocr
+
+    # Gently sloping boxes that drift down 3px per box must stay split once outside the row mean
+    sloped = [
+        ([[0, 0], [40, 0], [40, 20], [0, 20]], "A"),
+        ([[50, 2], [90, 2], [90, 22], [50, 22]], "B"),
+        ([[100, 15], [140, 15], [140, 35], [100, 35]], "C"),
+    ]
+    rows = ocr.rapid_lines(sloped)
+    assert [r.text for r in rows] == ["A B", "C"]
+
+    if not ocr.rapidocr_available():
+        pytest.skip("RapidOCRLite assets not fetched")
+    img = QImage(320, 90, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setFont(QFont("DejaVu Sans", 22))
+    p.setPen(QColor("black"))
+    p.drawText(QRect(0, 0, 320, 90), Qt.AlignmentFlag.AlignCenter, "Direct OCR")
+    p.end()
+    text = ocr.recognize(img, "rapidocr")
+    assert isinstance(text, str)
+    if sys.platform != "win32":
+        assert "Direct" in text and "OCR" in text
+

@@ -161,8 +161,12 @@ def raw_button_events(button_flags: int) -> list[int]:
     return [msg for flag, msg in table if button_flags & flag]
 
 
+class POINT(ctypes.Structure):
+    _fields_ = [("x", _LONG), ("y", _LONG)]
+
+
 class CURSORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hCursor", HANDLE), ("ptScreenPos", wt.POINT)]
+    _fields_ = [("cbSize", _DWORD), ("flags", _DWORD), ("hCursor", HANDLE), ("ptScreenPos", POINT)]
 
 
 # Win32 DLL handles; None on other platforms (callers check IS_WINDOWS first).

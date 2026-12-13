@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from ..i18n import tr
 from . import win32
@@ -62,6 +63,8 @@ __all__ = [
     "normalize_ocr_text",
     "ocr_order",
     "preload",
+    "prepare_image",
+    "qimage_to_png",
     "rapid_lines",
     "rapid_ocr",
     "rapidocr_available",
@@ -72,6 +75,7 @@ __all__ = [
     "rapidocr_loaded",
     "recognize",
     "resolve_ocr_tag",
+    "shutdown_rapidocr",
     "unload_rapidocr",
     "warm_up_rapidocr",
     "windows_ocr",
@@ -94,10 +98,13 @@ def preload(engine: str = "auto") -> None:
     a worker thread: first imports on worker threads raced with the GC under PySide.
     RapidOCRLite runs purely in C++ via ctypes + Qt QImage, so loading models lazily on
     the worker thread imports no Python modules."""
+    _get_qt_types()
     if engine in ("auto", "windows") and windows_ocr_available():
         try:
-            # foundation(.collections) are loaded lazily by the projection while awaiting
-            # results; the Windows e2e import audit caught them on the OCR worker thread
+            # foundation(.collections) and asyncio's Windows proactor are loaded lazily while
+            # awaiting results; import them here so the OCR worker triggers zero first-imports.
+            if sys.platform == "win32":
+                import asyncio.windows_events  # noqa: F401
             import winrt.windows.foundation  # noqa: F401
             import winrt.windows.foundation.collections  # noqa: F401
             import winrt.windows.globalization  # noqa: F401
@@ -107,7 +114,6 @@ def preload(engine: str = "auto") -> None:
         except Exception:  # pragma: no cover
             log.debug("winrt preload failed", exc_info=True)
     if engine in ("auto", "rapidocr"):
-        _get_qt_types()
         if sys.platform == "win32":
             "".encode("mbcs")  # ensure encodings.mbcs is loaded on the GUI thread
         rapidocr_available()  # loads the tiny C shared library only (no model weights yet)
@@ -327,6 +333,7 @@ _rapid_lib_dir: Path | None = None
 _rapid_handle: int | None = None
 _rapid_last_used = 0.0
 _rapid_timer: threading.Timer | None = None
+_rapid_shutting_down = False
 _libc: ctypes.CDLL | None = None
 
 
@@ -382,23 +389,27 @@ def _bind_rapid_lib(lib: ctypes.CDLL) -> ctypes.CDLL:
     return lib
 
 
-def _load_rapid_lib() -> ctypes.CDLL | None:
+def _load_rapid_lib_locked() -> ctypes.CDLL | None:
     global _rapid_lib, _rapid_lib_dir
     base = rapidocr_dir()
     lib_path, det, rec, dct = rapidocr_files(base)
     if not (lib_path.is_file() and det.is_file() and rec.is_file() and dct.is_file()):
         return None
+    if _rapid_lib is not None and _rapid_lib_dir == base:
+        return _rapid_lib
+    try:
+        lib = _bind_rapid_lib(ctypes.CDLL(str(lib_path)))
+    except Exception:
+        log.warning("RapidOCRLite library could not be loaded from %s", lib_path, exc_info=True)
+        return None
+    _destroy_handle_locked()
+    _rapid_lib, _rapid_lib_dir = lib, base
+    return lib
+
+
+def _load_rapid_lib() -> ctypes.CDLL | None:
     with _rapid_lock:
-        if _rapid_lib is not None and _rapid_lib_dir == base:
-            return _rapid_lib
-        try:
-            lib = _bind_rapid_lib(ctypes.CDLL(str(lib_path)))
-        except Exception:
-            log.warning("RapidOCRLite library could not be loaded from %s", lib_path, exc_info=True)
-            return None
-        _destroy_handle_locked()
-        _rapid_lib, _rapid_lib_dir = lib, base
-        return lib
+        return _load_rapid_lib_locked()
 
 
 def rapidocr_available() -> bool:
@@ -486,6 +497,8 @@ def _schedule_idle_unload_locked(delay: float | None = None) -> None:
     if _rapid_timer is not None:
         _rapid_timer.cancel()
         _rapid_timer = None
+    if _rapid_shutting_down or sys.is_finalizing():
+        return
     timeout = RAPIDOCR_IDLE_UNLOAD_S if delay is None else delay
     if timeout <= 0:
         return
@@ -511,6 +524,14 @@ def _unload_if_idle() -> None:
 def unload_rapidocr() -> bool:
     """Release the loaded RapidOCRLite handle immediately (safe when already unloaded)."""
     with _rapid_lock:
+        return _destroy_handle_locked()
+
+
+def shutdown_rapidocr() -> bool:
+    """Permanently unload RapidOCRLite at process exit so daemon threads cannot reload it."""
+    global _rapid_shutting_down
+    with _rapid_lock:
+        _rapid_shutting_down = True
         return _destroy_handle_locked()
 
 
@@ -540,35 +561,73 @@ def _create_handle_locked(lib: ctypes.CDLL) -> int:
 
 def warm_up_rapidocr() -> None:
     """Optionally load the native RapidOCRLite models ahead of time (used by selftest/tests)."""
-    lib = _load_rapid_lib()
-    if lib is None:
-        return
     global _rapid_handle, _rapid_last_used
     with _rapid_lock:
+        if _rapid_shutting_down or sys.is_finalizing():
+            return
+        lib = _load_rapid_lib_locked()
+        if lib is None:
+            return
         if _rapid_handle is None:
             _rapid_handle = _create_handle_locked(lib)
         _rapid_last_used = time.monotonic()
         _schedule_idle_unload_locked()
 
 
-_qt_types: tuple[object, object] | None = None
+_qt_types: tuple[Any, ...] | None = None
 
 
 def _get_qt_types():
     global _qt_types
     if _qt_types is None:
-        from PySide6.QtCore import Qt
-        from PySide6.QtGui import QImage
-        _qt_types = (Qt, QImage)
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        from PySide6.QtGui import QImage, QPainter
+        _qt_types = (Qt, QImage, QPainter, QBuffer, QByteArray, QIODevice)
     return _qt_types
 
 
-def _decode_png_rgb(png: bytes, max_side: int = RAPIDOCR_MAX_SIDE) -> tuple[int, int, bytes]:
-    """Decode PNG bytes into tightly packed row-major RGB888 using Qt's built-in libpng
-    (thread-safe QImage; avoids Pillow, OpenCV and NumPy completely)."""
-    Qt, QImage = _get_qt_types()
+def prepare_image(img: Any, max_dim: int = 8000) -> Any:
+    """Flatten alpha onto white, upscale tiny captures, and cap maximum dimension.
 
-    img = QImage.fromData(png)
+    Safe to call on a worker thread (QImage + raster QPainter only; call ``preload()`` on
+    the GUI thread first so Qt modules are already imported).
+    """
+    Qt, QImage, QPainter, *_ = _get_qt_types()
+    if img.hasAlphaChannel():
+        # OCR engines drop the alpha channel: dark text on a transparent background would turn
+        # into dark text on black. Flatten onto white (pixel rect: ignores the device pixel ratio).
+        flat = QImage(img.width(), img.height(), QImage.Format.Format_RGB32)
+        flat.fill(Qt.GlobalColor.white)
+        painter = QPainter(flat)
+        painter.drawImage(flat.rect(), img)
+        painter.end()
+        img = flat
+    # OCR engines struggle with tiny text: upscale small captures.
+    if img.height() < 80 or img.width() < 120:
+        img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    if max(img.width(), img.height()) > max_dim:   # a huge clipboard image, a very wide strip
+        img = img.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    return img
+
+
+def qimage_to_png(img: Any, max_dim: int = 8000) -> bytes:
+    """Prepare ``img`` for OCR and encode as PNG bytes."""
+    _, _, _, QBuffer, QByteArray, QIODevice = _get_qt_types()
+    img = prepare_image(img, max_dim=max_dim)
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    # PySide's stubs say ``bytes``, but at runtime only ``str`` is accepted here
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(data.data())
+
+
+def _qimage_to_rgb(img: Any, max_side: int = RAPIDOCR_MAX_SIDE) -> tuple[int, int, bytes]:
+    """Convert a QImage directly into tightly packed row-major RGB888 (zero PNG roundtrip)."""
+    Qt, QImage, *_ = _get_qt_types()
     if img.isNull():
         raise OCRError(tr("无法解码图片数据"))
     if max(img.width(), img.height()) > max_side:
@@ -585,16 +644,30 @@ def _decode_png_rgb(png: bytes, max_side: int = RAPIDOCR_MAX_SIDE) -> tuple[int,
     return w, h, raw
 
 
-def _run_rapid(png: bytes) -> list[tuple[list[list[float]], str, float]]:
-    lib = _load_rapid_lib()
-    if lib is None:
-        raise OCRError(tr("RapidOCR 不可用：请运行 python scripts/fetch_ocr_assets.py 下载离线模型"))
-    w, h, raw = _decode_png_rgb(png)
-    c_buf = ctypes.create_string_buffer(raw, len(raw))
+def _decode_png_rgb(png: bytes, max_side: int = RAPIDOCR_MAX_SIDE) -> tuple[int, int, bytes]:
+    """Decode PNG bytes into tightly packed row-major RGB888 using Qt's built-in libpng
+    (thread-safe QImage; avoids Pillow, OpenCV and NumPy completely)."""
+    _, QImage, *_ = _get_qt_types()
+    img = QImage.fromData(png)
+    return _qimage_to_rgb(img, max_side=max_side)
+
+
+def _run_rapid(data: bytes | Any) -> list[tuple[list[list[float]], str, float]]:
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        w, h, raw = _decode_png_rgb(bytes(data))
+    else:
+        w, h, raw = _qimage_to_rgb(data)
+    # Zero-copy pointer into Python bytes; raw and c_buf stay alive across rpocr_recognize.
+    c_buf = ctypes.c_char_p(raw)
     rimg = _RpocrImage(w, h, ctypes.cast(c_buf, ctypes.c_void_p))
 
     global _rapid_handle, _rapid_last_used
     with _rapid_lock:  # one recognition at a time: bounded memory and serialized C handle
+        if _rapid_shutting_down or sys.is_finalizing():
+            return []
+        lib = _load_rapid_lib_locked()
+        if lib is None:
+            raise OCRError(tr("RapidOCR 不可用：请运行 python scripts/fetch_ocr_assets.py 下载离线模型"))
         if _rapid_handle is None:
             _rapid_handle = _create_handle_locked(lib)
         res = _RpocrResult()
@@ -626,12 +699,18 @@ def rapid_lines(result: list) -> list[OcrLine]:
         boxes.append(OcrLine(str(text), min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)))
     boxes.sort(key=lambda b: (b.y + b.h / 2, b.x))
     rows: list[list[OcrLine]] = []
+    row_centers: list[tuple[float, float]] = []  # (sum_cy, max_h)
     for b in boxes:
-        last = rows[-1][-1] if rows else None
-        if last is not None and abs((b.y + b.h / 2) - (last.y + last.h / 2)) < 0.5 * max(b.h, last.h):
-            rows[-1].append(b)
-        else:
-            rows.append([b])
+        cy = b.y + b.h / 2
+        if rows:
+            sum_cy, max_h = row_centers[-1]
+            mean_cy = sum_cy / len(rows[-1])
+            if abs(cy - mean_cy) < 0.5 * max(b.h, max_h):
+                rows[-1].append(b)
+                row_centers[-1] = (sum_cy + cy, max(max_h, b.h))
+                continue
+        rows.append([b])
+        row_centers.append((cy, b.h))
     lines = []
     for row in rows:
         row.sort(key=lambda b: b.x)
@@ -641,10 +720,10 @@ def rapid_lines(result: list) -> list[OcrLine]:
     return lines
 
 
-def rapid_ocr(png: bytes, merge: bool = True) -> str:
+def rapid_ocr(data: bytes | Any, merge: bool = True) -> str:
     if not rapidocr_available():
         raise OCRError(tr("RapidOCR 不可用：请运行 python scripts/fetch_ocr_assets.py 下载离线模型"))
-    result = _run_rapid(png)
+    result = _run_rapid(data)
     if not result:
         return ""
     lines = rapid_lines(result)
@@ -672,23 +751,30 @@ def ocr_order(engine: str, langs: list[str], language: str | None = None) -> lis
     return ["rapidocr", "windows"] if rapid_first else ["windows", "rapidocr"]
 
 
-def recognize(png: bytes, engine: str = "auto", lang: str | None = None,
-              langs: list[str] | None = None, *, merge: bool = True, language: str | None = None) -> str:
-    """Recognise text in a PNG image. Blocking; run in a worker thread (after ``preload``
-    on the GUI thread).
+def recognize(image: bytes | Any, engine: str = "auto", lang: str | None = None,
+              langs: list[str] | None = None, *, merge: bool = True, language: str | None = None,
+              max_dim: int = 8000) -> str:
+    """Recognise text in a PNG ``bytes`` buffer or a ``QImage``. Blocking; run in a worker
+    thread (after ``preload`` on the GUI thread).
 
-    ``langs``: the user's languages, most preferred first; ``lang`` is shorthand for a single
-    one. ``language``: a Windows recognizer tag chosen in the settings ("auto"/None = pick
-    from ``langs``). ``merge``: join wrapped lines into paragraphs (see merge_lines)."""
+    When given a ``QImage``, RapidOCR reads its RGB888 pixels directly without a PNG
+    encode/decode roundtrip; Windows OCR encodes to PNG lazily on this worker thread.
+    """
     preferred = list(langs or ([lang] if lang else []))
     available = {"windows": windows_ocr_available, "rapidocr": rapidocr_available}
     order = [e for e in ocr_order(engine, preferred, language) if available[e]()]
+    is_bytes = isinstance(image, (bytes, bytearray, memoryview))
+    prepared = image if is_bytes else prepare_image(image, max_dim=max_dim)
+    png_cache: bytes | None = bytes(image) if is_bytes else None
     error: OCRError | None = None
     for name in order:
         try:
             if name == "rapidocr":
-                return rapid_ocr(png, merge)
-            return windows_ocr(png, preferred, merge, language)
+                return rapid_ocr(prepared, merge)
+            if png_cache is None:
+                win_max = min(max_dim, max_image_dimension(max_dim))
+                png_cache = qimage_to_png(prepared, max_dim=win_max)
+            return windows_ocr(png_cache, preferred, merge, language)
         except OCRError as e:
             error = e
         except Exception as e:

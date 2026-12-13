@@ -53,7 +53,8 @@ class DeepLService(BaseService):
                            detected_source=_REVERSE.get(t.get("detected_source_language", "")))
 
     def _deeplx(self, endpoint, req, ctx, source, target) -> QueryResult:
-        body = {"text": req.text, "source_lang": source or "auto", "target_lang": target.split("-")[0]}
+        deeplx_target = target if target == "ZH-HANT" else target.split("-")[0]
+        body = {"text": req.text, "source_lang": source or "auto", "target_lang": deeplx_target}
         resp = ctx.http.post(endpoint, json=body)
         raise_for_status(resp)
         js = resp.json()

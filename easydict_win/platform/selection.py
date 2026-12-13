@@ -18,12 +18,14 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+import threading
 import time
 from typing import Any
 
 from . import win32
 
 log = logging.getLogger(__name__)
+_uia_state = threading.local()
 
 _MODIFIER_KEYS = (win32.VK_LSHIFT, win32.VK_RSHIFT, win32.VK_LCONTROL, win32.VK_RCONTROL,
                   win32.VK_LMENU, win32.VK_RMENU, win32.VK_LWIN, win32.VK_RWIN)
@@ -197,6 +199,7 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str
 
 
 def _uia_extract(trace: list[str] | None = None) -> str:
+    _uia_state.password_blocked = False
     if not win32.IS_WINDOWS or win32.ole32 is None or win32.oleaut32 is None:
         return ""
     hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
@@ -237,6 +240,7 @@ def _uia_extract(trace: list[str] | None = None) -> str:
             is_pw = ctypes.c_int(0)
             hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, cur.value, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
             if hr >= 0 and is_pw.value:
+                _uia_state.password_blocked = True
                 if trace is not None:
                     trace.append("password=1")
                 return ""
@@ -449,14 +453,16 @@ def restore_clipboard(items: list[tuple[int, bytes]], exclude_from_history: bool
         with _Clipboard():
             win32.user32.EmptyClipboard()
             for fmt, data in items:
-                handle = k32.GlobalAlloc(win32.GMEM_MOVEABLE, max(len(data), 1))
+                flags = win32.GMEM_MOVEABLE | (0x0040 if not data else 0)  # GMEM_ZEROINIT for empty blobs
+                handle = k32.GlobalAlloc(flags, max(len(data), 1))
                 if not handle:
                     continue
                 ptr = k32.GlobalLock(handle)
                 if not ptr:
                     k32.GlobalFree(handle)
                     continue
-                ctypes.memmove(ptr, data, len(data))
+                if data:
+                    ctypes.memmove(ptr, data, len(data))
                 k32.GlobalUnlock(handle)
                 if not win32.user32.SetClipboardData(fmt, handle):
                     k32.GlobalFree(handle)  # ownership not transferred
@@ -502,9 +508,12 @@ def get_selected_text(restore: bool = True, timeout: float = 0.5, use_uia: bool 
     if not win32.IS_WINDOWS:
         return ""
     if use_uia:
+        _uia_state.password_blocked = False
         uia_text = get_selected_text_uia()
         if uia_text:
             return uia_text
+        if getattr(_uia_state, "password_blocked", False):
+            return ""
     wait_modifiers_released()
     backup = backup_clipboard() if restore else None
     before = sequence_number()

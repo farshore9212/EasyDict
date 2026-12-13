@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .languages import LANGUAGE_CODES
 from .platform import dpapi
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,13 @@ _CLAMP_RANGES: dict[str, tuple[int | float, int | float]] = {
     "history_limit": (100, 100_000),
     "timeout": (3.0, 120.0),
 }
+_VALID_ENUMS: dict[str, set[str]] = {
+    "ui_language": {"system", "zh", "en"},
+    "theme": {"system", "light", "dark"},
+    "tts_engine": {"youdao", "system"},
+    "ocr_engine": {"auto", "windows", "rapidocr"},
+}
+_VALID_LANGUAGES = frozenset(LANGUAGE_CODES)
 
 DEFAULT_SERVICE_ORDER = [
     "youdao_dict",
@@ -128,7 +136,13 @@ class Settings:
 
     def ordered_enabled_services(self) -> list[str]:
         enabled = set(self.enabled_services)
-        return [s for s in self.service_order if s in enabled]
+        ordered = [s for s in self.service_order if s in enabled]
+        seen = set(ordered)
+        for s in self.enabled_services:
+            if s not in seen:
+                ordered.append(s)
+                seen.add(s)
+        return ordered
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -164,10 +178,18 @@ class Settings:
                     value = list(dict.fromkeys(x for x in value if isinstance(x, str)))
                 elif key == "service_options":
                     value = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, dict)}
+            if key in _VALID_ENUMS and value not in _VALID_ENUMS[key]:
+                log.warning("ignoring invalid config enum %s=%r", key, value)
+                continue
+            if key in ("first_language", "second_language") and value not in _VALID_LANGUAGES:
+                log.warning("ignoring unknown language code %s=%r", key, value)
+                continue
             if key in _CLAMP_RANGES:
                 lo, hi = _CLAMP_RANGES[key]
                 value = type(default)(min(hi, max(lo, value)))
             setattr(s, key, value)
+        if s.first_language == s.second_language:
+            s.second_language = "en" if s.first_language != "en" else "zh-Hans"
         # make sure newly added services show up in the order list
         for sid in DEFAULT_SERVICE_ORDER:
             if sid not in s.service_order:

@@ -126,7 +126,7 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
     app.clipboard_translate()
     qtbot.waitUntil(lambda: len(queried) == 2, timeout=3000)
     from PySide6.QtGui import QImage
-    assert QImage.fromData(pngs[1]).width() == 300
+    assert isinstance(pngs[1], QImage) and pngs[1].width() == 300
 
     mime = QMimeData()                                       # text wins over an image (e.g. cells copied from Excel)
     mime.setText("plain words")
@@ -544,3 +544,36 @@ def test_history_requery_preserves_target_and_nested_suppress_auto_hide(app):
     assert app.window.suppress_auto_hide
     app.window.suppress_auto_hide = False
     assert not app.window.suppress_auto_hide
+
+
+def test_open_settings_preserves_live_geometry_and_clears_cache(app, monkeypatch):
+    from easydict_win.ui.settings_dialog import SettingsDialog
+
+    app.store.settings.window_width = 420
+    app.store.settings.collapsed_services = ["deepl"]
+    app.controller._cache.put(("k",), QueryResult("google", translation="cached"))
+
+    def fake_exec(self):
+        # Simulate live geometry & card collapse changes while dialog was open
+        app.store.settings.window_width = 580
+        app.store.settings.collapsed_services = ["deepl", "openai"]
+        self.s.timeout += 1.0
+        self.removed_services.add("deepl")
+        return True
+
+    monkeypatch.setattr(SettingsDialog, "exec", fake_exec)
+    app.open_settings()
+    assert app.store.settings.window_width == 580
+    assert app.store.settings.collapsed_services == ["openai"]
+    assert app.controller._cache.get(("k",)) is None
+
+
+def test_snip_translate_after_quit_does_not_open_overlays(app, qtbot, monkeypatch):
+    started = []
+    from easydict_win.ui.screenshot import ScreenshotSession
+    monkeypatch.setattr(ScreenshotSession, "start", lambda self: started.append(1))
+    app.snip_translate(False)
+    app._cleanup()
+    qtbot.wait(60)
+    assert started == []
+

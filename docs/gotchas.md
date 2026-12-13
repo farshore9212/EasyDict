@@ -29,13 +29,18 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
 - `theme.py` sets `* { color: {p.text}; }` globally: any top-level widget (`#HistoryWindow`, etc.) or item
   view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from
   the OS theme.
+- `ResultCard.content` is `_ResultView(QTextBrowser)` (not `QLabel`) with scrollbars off and `wheelEvent`
+  ignored so wheel scrolling passes to `QueryWindow.results_scroll`; `setTextWidth(w)` in Qt still does
+  layout work when called redundantly with the same `w`, so always guard with `if doc.textWidth() != float(w)`
+  and cache `(doc_rev, w) -> height`.
 - English labels are much longer than the Chinese ones and check boxes cannot wrap: keep them short, give
   hint labels `setWordWrap(True)`; service forms use `WrapLongRows`.
 
 ## Win32 integration
 
-- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc.), not `wintypes.DWORD/LONG`,
-  which are 8 bytes on Linux — keeps `sizeof(INPUT)` (40 on x64) testable everywhere.
+- ctypes structs passed to Win32 use fixed-width types (`c_uint32` etc., including our own `POINT` inside
+  `CURSORINFO`), not `wintypes.DWORD/LONG/POINT`, which are 8 bytes per `LONG` on Linux — keeps struct sizes
+  (`sizeof(INPUT) == 40`, `sizeof(CURSORINFO) == 24` on x64) testable everywhere.
 - **Never use a `WH_MOUSE_LL` hook with a Python callback.** Windows waits for the callback on every mouse
   event and the callback needs the GIL, so whenever the app was busy (saving the settings re-polishes every
   widget in one C++ call that holds the GIL) the cursor stuttered and jumped. `mouse_hook` reads the
@@ -49,19 +54,20 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   foreground window, and presses outside the client area (title bar/borders) are ignored.
 - Selection capture tries Windows UI Automation first (`selection.get_selected_text_uia()` via direct
   ctypes COM vtable calls to `IUIAutomation::GetFocusedElement` → `TextPattern.GetSelection`, walking up
-  to 4 `ControlViewWalker` ancestors and skipping password fields via `get_CurrentIsPassword`), which
-  reads selected text without touching the clipboard. Always create **`CLSID_CUIAutomation8`**
-  (`{E22AD333-B25F-460C-83D0-0581107395C9}`) first and fall back to `CLSID_CUIAutomation` only on failure:
-  `CLSID_CUIAutomation` uses Win7-compatible proxy behavior where classic Win32 `Edit` returns `S_OK` +
-  `NULL` for `UIA_TextPatternId`, whereas `CLSID_CUIAutomation8` exposes `TextPattern` natively (verified
-  on Windows CI against Notepad; also tries `UIA_TextPattern2Id`).
+  to 4 `ControlViewWalker` ancestors and skipping password fields via `get_CurrentIsPassword` — setting
+  thread-local `_uia_state.password_blocked` so `get_selected_text()` returns `""` immediately without
+  falling back to `Ctrl+C`), which reads selected text without touching the clipboard. Always create
+  **`CLSID_CUIAutomation8`** (`{E22AD333-B25F-460C-83D0-0581107395C9}`) first and fall back to
+  `CLSID_CUIAutomation` only on failure: `CLSID_CUIAutomation` uses Win7-compatible proxy behavior where
+  classic Win32 `Edit` returns `S_OK` + `NULL` for `UIA_TextPatternId`, whereas `CLSID_CUIAutomation8`
+  exposes `TextPattern` natively (verified on Windows CI against Notepad; also tries `UIA_TextPattern2Id`).
   When UIA returns nothing (apps without `TextPattern`, e.g. legacy/custom controls), it falls back to
   back up clipboard → simulate Ctrl+C → poll the clipboard sequence number → read → restore. If the backup
   fails or is too large, `backup_clipboard()` returns `None` and the clipboard must not be restored
   (restoring would wipe user data).
 - `restore_clipboard(..., exclude_from_history=True)` must strip existing `CanIncludeInClipboardHistory`
-  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, and
-  `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
+  entries before appending `0` (Edge/Terminal store `1`), skip private/GDI/OLE/virtual formats, pass
+  `GMEM_ZEROINIT` for zero-length blobs, and `get_clipboard_text()` must bound `ctypes.wstring_at` by `GlobalSize`.
 - Default hotkeys are `Ctrl+Alt+…`, not macOS-style `Alt+letter` (which steals Alt+D/Alt+F/WeChat Alt+A).
 - `HKCU\...\CurrentVersion\Run` may not exist on a fresh profile (true on the CI runner): write with
   `winreg.CreateKeyEx`, not `OpenKey`.
@@ -72,8 +78,9 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
 ## OCR
 
 - OCR engines: native **RapidOCRLite** C ABI (`rapidocrlite.dll` 3.3 MB / `librapidocrlite.so` 4.8 MB,
-  Apache-2.0, zero Python ML deps; PNG decoded directly via Qt `QImage.Format_RGB888`) with PP-OCRv6
-  `det_tiny` (1.74 MB) + `rec_small` (20.25 MB) + `ppocrv6_dict.txt` (0.07 MB) is the default;
+  Apache-2.0, zero Python ML deps; reads `QImage.Format_RGB888` directly with zero PNG roundtrip when
+  `recognize()` is passed a `QImage`, or decodes PNG bytes via `QImage`) with PP-OCRv6 `det_tiny`
+  (1.74 MB) + `rec_small` (20.25 MB) + `ppocrv6_dict.txt` (0.07 MB) is the default;
   `ocr.ocr_order()` puts it first when every language the user reads is in `RAPIDOCR_LANGS` (Chinese,
   English, Japanese, Latin-script languages -- not Korean or Cyrillic, verified by rendering samples),
   else Windows OCR first. The other engine is the fallback when one raises.
@@ -87,11 +94,13 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   render samples by painting (`QPainter.drawText` with measured width): a `QLabel` with stylesheet padding
   sized by `adjustSize()` before polishing cut the text off, which looked exactly like an OCR bug.
 - RapidOCRLite runs purely in C++ via `ctypes` + `QImage`, so `EasydictApp._ocr_image` only calls
-  `ocr.preload()` on the GUI thread (loading the tiny C library + importing `QImage`) and lets the worker
-  thread load ONNX models lazily without blocking the UI and with **zero** first-imports on the worker
+  `ocr.preload()` on the GUI thread (loading the tiny C library + importing Qt image/buffer/painter types +
+  `asyncio.windows_events` on Windows) and passes the raw `QImage` to the worker thread, which flattens/scales
+  and loads ONNX models lazily without blocking the UI and with **zero** first-imports on the worker
   (`tests/scripts/ocr_worker_imports.py` audits this). Idle memory auto-unload (`RAPIDOCR_IDLE_UNLOAD_S = 300.0`)
   destroys the C handle (`rpocr_destroy`) after 5 minutes without OCR activity and reloads transparently on
-  the next call; `app.quit()` also calls `ocr.unload_rapidocr()`.
+  the next call; `app._cleanup()` calls `ocr.unload_rapidocr()`, and `main()` calls `ocr.shutdown_rapidocr()`
+  on final process exit so background OCR threads cannot reload the C++ handle during interpreter teardown.
 - RapidOCRLite's C++ loader uses `std::ifstream(const char*)` (Windows ANSI code page `mbcs`, not UTF-8):
   `ocr._c_path()` converts non-ASCII Windows paths via `GetShortPathNameW` (8.3 ASCII short path) first,
   then strict `mbcs`, then UTF-8 fallback.
@@ -104,11 +113,12 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   module `platform/text_layout.py` and are re-exported from `platform/ocr.py` (unit tested with synthetic
   boxes; real recognizer geometry is checked by e2e `ocr_merges_wrapped_lines`). Boxes hug the glyphs, so
   gaps and heights vary line to line; the longest line always "reaches" the right edge, hence `margin_known`.
-- Code that runs once per OCR line on the accumulated text must not rescan all of it (`_join_wrapped`
-  did, and was cubic on Chinese text). Performance tests must be sized to *finish* on the slow code.
+- Code that runs once per OCR line on the accumulated text must stay $O(N)$ (`join_soft_breaks` and
+  `merge_lines` accumulate chunks in a `list[str]` and inspect only `_tail()`). Performance tests must be
+  sized to *finish* on the slow code.
 - Transparent RGBA images (e.g. clipboard PNGs) turn black-on-black in OCR unless flattened onto white
-  first (`app.image_to_png`), and Windows OCR rejects sides over `OcrEngine.max_image_dimension` (4096 on
-  older Win10 builds).
+  first (`ocr.prepare_image` / `app.image_to_png`), and Windows OCR rejects sides over
+  `OcrEngine.max_image_dimension` (4096 on older Win10 builds), applied lazily inside `ocr.recognize()`.
 - Write Unicode ranges in regexes as `\uXXXX` escapes, not literal characters: a literal U+F900 had been
   normalised to U+8C48, which silently widened the "CJK" class to include Hangul (Korean lost its spaces).
 - Tests of the RapidOCR idle unload shorten `RAPIDOCR_IDLE_UNLOAD_S` only while polling for the unload:
@@ -129,6 +139,11 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   field default, and `services.normalize_options()` drops stored values equal to a current or retired
   default on load (`RETIRED_DEFAULTS`): when a provider retires a default model, change the default and add
   the old name there -- otherwise everyone who ever pressed Save keeps the dead model.
+- Streaming services wrap `ctx.http.stream(...)` in `with ctx.track_response(resp):` using `CancelEvent` so
+  cancelling a query, collapsing a card, or closing `SettingsDialog` closes the underlying socket immediately.
+- `QueryController` caches recent service results in memory (LRU 256, TTL 300 s); `force=True` (retry),
+  `bypass_cache=True` (`requery()`), and saving query-relevant settings (`clear_cache()`) bypass/clear it.
+  Keep `run_service(sid, force=False)`'s 2-argument signature intact because tests and e2e monkeypatch it.
 - LLM model names go stale within months (DeepSeek retired `deepseek-chat`, Gemini 2.5 was shut down):
   check the providers' docs instead of trusting memory, and keep the model field an editable combo.
   Reasoning models reject `temperature` and think slowly by default (`reasoning_effort`, DeepSeek `thinking`).
@@ -137,18 +152,21 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   raw body. Google's free endpoint answers 429/403 with that page when the network's exit IP (often a
   shared proxy/VPN node) looks like a bot: explain it and point to other nodes, the official API key or
   other services -- do not route around it with other endpoints or scraped tokens.
-- History uses SQLite WAL mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`) with batched start
-  transactions (`record_start`). Rows are deleted automatically only through `discard_unused()` (never a
-  starred or answered entry); everything the query window calls on the recorder must swallow `sqlite3.Error`.
+- History uses SQLite WAL mode (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`), an external-content FTS5
+  `trigram` table (`history_fts`, auto-rebuilt for legacy DBs; queries `< 3` chars fall back to `LIKE`), a
+  partial index + cached non-favorite count to avoid `COUNT(*)` scans, and batched start/favorite transactions.
+  Rows are deleted automatically only through `discard_unused()` (never a starred entry; automatic target-flipping
+  re-dispatch passes `discard_answered=True` to drop the wrong-target fresh row); everything the query window
+  calls on the recorder must swallow `sqlite3.Error`.
 
 ## Streaming cost
 
-- A streamed answer is re-rendered whole on every partial, and a word-wrapped rich-text `QLabel` lays the
-  document out several times per update (`sizeHint`, `minimumSizeHint`, `heightForWidth`, paint): ~120 ms
-  for 18K characters (Linux offscreen) while partials arrive every 60 ms, which kept the GUI thread ~90%
-  busy (heartbeat p95 160 ms). `ResultCard.set_partial` coalesces updates and paces the next render by
-  `PARTIAL_PACING` x its measured cost; computing both size hints right after `setText` is free (QLabel
-  caches them) and measures about half of the total. Do not time UI work with
+- `ResultCard.content` (`_ResultView(QTextBrowser)`) renders streamed Markdown incrementally: completed
+  top-level blocks before a safe blank-line boundary are committed once into the `QTextDocument` via a
+  sentinel-block `QTextDocumentFragment` (so headings, lists and tables preserve their block formats), and
+  subsequent partials only replace the trailing block (~1.35 ms/update on an 18K-char answer vs ~134 ms with
+  `QLabel`). `ResultCard.set_partial` still coalesces and paces updates by `PARTIAL_PACING` x measured cost
+  as a safety net for single unbreakable blocks (e.g. a giant code fence). Do not time UI work with
   `QAbstractEventDispatcher.aboutToBlock`: the glib dispatcher (Linux) emits it while events are still
   pending, Windows only right before it waits.
 - Work per streamed delta must not rescan the accumulated text. A thinking model shows nothing for a long
@@ -157,7 +175,7 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   `llm.ReasoningFilter` looks at each delta once; it is property-tested to equal `strip_reasoning` on every
   prefix (`text()`), and `visible()` stays empty while the text may still be an opening tag.
 - `langdetect.detect` runs on the GUI thread for every query and is linear in the length (1M characters:
-  0.7 s): it examines at most `DETECT_SAMPLE` characters, half from each end.
+  0.7 s): it examines at most `DETECT_SAMPLE` characters, half from each end, with an ASCII fast path.
 
 ## Packaging and release
 

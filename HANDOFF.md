@@ -6,48 +6,73 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Current Status
 
-- **`v0.2.6` released 2026-12-13** (`0c29f92` = `main` = tag `v0.2.6`,
-  https://github.com/farshore9212/EasyDict/releases/tag/v0.2.6). The release was created with the owner's
-  `gh` on the attached Mac (the cloud session cannot push tags or call the releases API); tag CI run
-  `49068113044` green attached `Easydict-0.2.6-setup.exe` (55.6 MB), `Easydict-0.2.6-win-x64-portable.zip`
-  (71.2 MB) and the `CHANGELOG.md` notes.
-  - Contents (`08b79a9`, see `docs/gotchas.md` -> Streaming cost): streamed renders paced by cost (GUI thread
-    90% -> 39% busy for an 18K-char answer), `llm.ReasoningFilter` (40K-char `<think>`: 3.4 s CPU -> ~0),
-    `langdetect` samples `DETECT_SAMPLE` chars (1M chars: 0.72 s -> 4 ms).
-- **Previous releases**: `v0.2.5` (`776d484`: proxy bypass, UIA selection, installer upgrade auto-stop,
-  dropped `anthropic` SDK, incremental redetection, history WAL, multi-monitor fixes, ...), `v0.2.4`
-  (`c1d8845`), `v0.2.3` (`a6e7ccc`), `v0.2.2` (`43678cb`), `v0.2.1` (`006c1d2`), `v0.2.0` (`2ab048c`).
-- **Branches**: develop & push on `claude/keen-mccarthy-czy855` (head `f83492e`, docs/tests only after
-  `0c29f92`); `main` = this branch's head (synced 2026-12-13).
-- **Agent docs (2026-12-13)**: `AGENTS.md` is 19,703 bytes. All area gotchas (Qt/UI, Win32, OCR, services,
-  streaming cost, packaging) live in `docs/gotchas.md`; `AGENTS.md` -> "Maintaining this file" says what goes
-  where and to move a whole group once the file passes 20,000 bytes; `tests/test_agent_docs.py` checks the
-  22,000-byte limit and that the pointer list matches the `docs/gotchas.md` groups.
+- **Comprehensive performance & reliability overhaul (unreleased, after `v0.2.6` / `0c29f92`)** on branch
+  `claude/keen-mccarthy-czy855` (`main` still at `9bdcb8e` until owner asks to sync):
+  - **Performance**:
+    - `ResultCard.content` upgraded from `QLabel` to fixed-width `_ResultView(QTextBrowser)` with cached
+      `heightForWidth` and block-incremental Markdown streaming (`~134 ms -> ~1.35 ms/update` on 18K chars,
+      **~99x faster**; preserves text selection while streaming).
+    - `HistoryStore`: SQLite FTS5 `trigram` external-content index (auto-rebuilt for legacy DBs; `< 3`-char
+      fallback to `LIKE`), partial non-favorite index + cached non-favorite count (`search` on 50K rows:
+      `27.2 ms -> 0.175 ms`, **155x faster**; `record_start`: `>6.4 ms -> 0.20 ms`, **>31x faster**),
+      batched `set_favorites()`, streaming CSV export with formula-injection neutralization.
+    - `text_layout.join_soft_breaks` / `merge_lines`: strictly $O(N)$ list-chunk accumulation
+      (5,000 lines: `8800 ms -> 37.7 ms`, **234x faster**); `_looks_like_code` avoids false positives on
+      prose semicolons and first-line indents.
+    - `langdetect`: ASCII fast path + `Counter(words)` (4K English: `4.56 ms -> 0.45 ms`, **10x faster**).
+    - OCR zero-PNG pipeline: `EasydictApp._ocr_image` passes `QImage` directly to `ocr.recognize()`
+      (RapidOCR reads RGB888 directly with zero PNG roundtrip; Windows OCR encodes lazily on worker with
+      `max_image_dimension` clamping; clipboard image files decode off the GUI thread).
+    - `QueryController`: in-memory LRU result cache (256 entries, 300 s TTL; bypassed by `force=True` /
+      `requery()` and cleared on query-relevant settings changes).
+  - **Latent bug fixes**:
+    - `CancelEvent` + `QueryContext.track_response()` aborts blocked streaming HTTP sockets immediately on
+      cancel, card collapse, and `SettingsDialog` close/service removal.
+    - Win32: fixed-width `POINT` + `_DWORD` in `CURSORINFO` (24 bytes on x64 everywhere), UIA password-field
+      guard blocks `Ctrl+C` fallback (`_uia_state.password_blocked`), `GMEM_ZEROINIT` on zero-length
+      clipboard restore, per-start local error dict in `HotkeyManager`, `ocr.shutdown_rapidocr()` on final
+      process exit, row-mean clustering in `ocr.rapid_lines()`.
+    - Services & TTS: null-safe JSON parsing in LLM/Google/Youdao streams/responses, Gemini `models/` prefix
+      strip, Claude legacy `claude-3-*` compatibility, DeepLX `ZH-HANT` preservation, Google free UTF-8 byte
+      threshold for POST, `Speaker` clears `_fallback` on playback/load and fetches online audio through
+      `Settings.proxy` when configured.
+    - Config & UI: `Settings.from_dict()` validates enum/language codes and distinct first/second languages;
+      `ordered_enabled_services()` keeps unlisted enabled services; `QueryWindow` guards `screen is None`,
+      `swap_languages()` unknown codes, empty-service hint after `redetected`, `skip_collapsed_services=False`
+      on collapse, `_grip_held` on hide; `open_settings()` preserves concurrent window size & collapsed cards;
+      `snip_translate()` guards timer after quit; `HistoryRecorder` updates summary on #1 retry and cleans
+      answered wrong-target row on automatic target-flipping re-dispatch.
+- **Latest released version**: `v0.2.6` (`0c29f92`, https://github.com/farshore9212/EasyDict/releases/tag/v0.2.6).
+- **Agent docs**: `AGENTS.md` unchanged (19,703 bytes); area gotchas updated in `docs/gotchas.md`.
 
 ## In Progress / Next Steps
 
-- `f83492e` (fast-forwarded here 2026-12-13, owner's choice, no PR): `test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly`
-  no longer races its own 0.2 s idle timer (short timeout only while polling for the unload). The Dec 12 Windows
-  failure blamed on it was `test_agent_docs` (CRLF size, already fixed). CI green on the fix branch 3 times
-  (run `49079536079`, Windows job re-run twice), on this branch (run `49080990406`)
-  and on `main` (run `49082656315`; `main` fast-forwarded, then to this HANDOFF commit).
-- Biggest remaining performance lever (not started): render AI result cards with a
-  fixed-width `QTextDocument` instead of a rich-text `QLabel`, so each streamed partial costs one layout pass.
+- Wait for Linux & Windows CI on the pushed `claude/keen-mccarthy-czy855` commit; verify all Windows pytest,
+  selftest, 44/44 e2e scenarios (incl. `app_streaming_markdown_card_and_wheel_scroll`), bundle check, and
+  installer round trip are green.
+- Sync `main` or cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
 
-## Key Decisions (durable rules recorded in `AGENTS.md`)
+## Key Decisions (durable rules recorded in `AGENTS.md` and `docs/gotchas.md`)
 
-- Dropped `anthropic` SDK (`httpx2`, `pydantic`, etc. — 12 packages total) in favour of direct `httpx` + `iter_sse()` in `ClaudeService`, unifying transports, proxy bypass, and `respx` testing.
-- Direct `ctypes` COM vtable calls for Windows UIA (`CLSID_CUIAutomation8` → `IUIAutomation::GetFocusedElement` → `TextPattern`/`TextPattern2::GetSelection`, walking up to 4 ancestors) to avoid external COM wrapper dependencies (`comtypes`/`uiautomation`), falling back to `Ctrl+C` cleanly.
+- Kept Python + PySide6 architecture (Route A chosen by owner) and delivered targeted 10x–230x algorithmic
+  & rendering speedups rather than a ground-up native rewrite.
+- Kept `run_service(sid, force=False)`'s 2-argument signature (`_bypass_cache` stored on controller) and
+  `get_selected_text_uia() -> str` (thread-local `_uia_state.password_blocked`) to stay 100% compatible with
+  existing tests and e2e spies.
 
 ## Verification Status
 
-- **Latest release `0c29f92` (`v0.2.6`)**: local `ruff` clean, `mypy` 0 errors (41 files), `pytest` 298 passed /
-  1 skipped; CI run `49067227989` and tag run `49068113044` green: Linux job, Windows `296 passed, 3 skipped`,
-  source & packaged `--selftest` OK, `43/43` e2e, `132 binaries checked`, exe version resource 0.2.6, installer
-  silent/upgrade/quit/uninstall round trip OK, release assets attached.
-- **`a4fff5f`** (agent docs + `tests/test_agent_docs.py` only): doc tests and `ruff` pass locally; CI pushed.
+- **Local (Linux, Python 3.12)**: `ruff check easydict_win tests scripts` clean, `mypy easydict_win` 0 errors
+  (41 files), `QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win` → **320 passed, 1 skipped**
+  (80% coverage; 19/19 new bug-guard/perf assertions verified to fail against pre-fix code via stash check;
+  `test_no_first_imports_on_worker_threads` and direct-`QImage` `test_rapidocr_imports_nothing_on_the_worker_thread`
+  both passed).
+- **Windows CI**: pending push of this commit.
 
 ## Open Questions / Risks
 
-- Still unverified on real desktop hardware outside CI: Chinese with *Windows* OCR, real responses of API-key services, multi-monitor / mixed-DPI setups, Windows 11 rounded frame look, audible playback, and non-ASCII Windows user profile paths.
-- Repository GitHub Actions artifact storage quota is currently full (`Upload build` logged quota exceeded with `continue-on-error: true`; does not affect job status or tag releases which attach `dist/` directly).
+- Still unverified on real desktop hardware outside CI: Chinese with *Windows* OCR, real responses of API-key
+  services, multi-monitor / mixed-DPI setups, Windows 11 rounded frame look, audible playback (including proxied
+  online TTS playback), and non-ASCII Windows user profile paths.
+- Repository GitHub Actions artifact storage quota may be full (`continue-on-error: true` on artifact uploads;
+  does not affect job status or tag releases).

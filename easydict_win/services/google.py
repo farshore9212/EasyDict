@@ -71,8 +71,8 @@ class GoogleService(BaseService):
             ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),
         ]
         url = f"https://{host}/translate_a/single"
-        if len(req.text) > 500:
-            # long text would make the URL too long: send q in the form body instead
+        if len(req.text) > 500 or len(req.text.encode("utf-8")) > 1200:
+            # long text (or CJK whose UTF-8 URL encoding is 9x wider) would make the URL too long
             resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
         else:
             resp = ctx.http.get(url, params=params)
@@ -93,19 +93,25 @@ class GoogleService(BaseService):
     def parse(self, data: dict) -> QueryResult:
         result = QueryResult(self.id)
         parts, translit = [], ""
-        for s in data.get("sentences", []):
-            if "trans" in s:
-                parts.append(s["trans"])
+        for s in data.get("sentences") or []:
+            if not isinstance(s, dict):
+                continue
+            if "trans" in s and s["trans"] is not None:
+                parts.append(str(s["trans"]))
             elif s.get("src_translit"):
-                translit = s["src_translit"]
+                translit = str(s["src_translit"])
         result.translation = "".join(parts)
         if translit:
             result.phonetics.append(Phonetic(tr("音标"), translit))
-        for d in data.get("dict", []) or []:
-            pos = _POS_ZH.get(d.get("pos", ""), d.get("pos", ""))
-            terms = d.get("terms") or [e.get("word") for e in d.get("entry", [])]
-            if terms:
-                result.definitions.append(Definition(pos, "；".join(t for t in terms if t)))
+        for d in data.get("dict") or []:
+            if not isinstance(d, dict):
+                continue
+            raw_pos = str(d.get("pos") or "")
+            pos = _POS_ZH.get(raw_pos, raw_pos)
+            terms = d.get("terms") or [e.get("word") for e in (d.get("entry") or []) if isinstance(e, dict)]
+            cleaned = [str(t) for t in terms if t]
+            if cleaned:
+                result.definitions.append(Definition(pos, "；".join(cleaned)))
         src = data.get("src")
         if src:
             result.detected_source = _REVERSE.get(src)

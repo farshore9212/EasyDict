@@ -270,15 +270,18 @@ class OpenAICompatService(LLMService):
         body.update(self.extra_body(model))
         timeout = _llm_timeout(self.settings.timeout)
         with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
-            raise_for_status(resp)
-            for chunk in iter_sse(resp, ctx):
-                if "error" in chunk:
-                    raise ServiceError(_error_text(chunk["error"]))
-                for choice in chunk.get("choices", []):
-                    delta = choice.get("delta") or {}
-                    content = delta.get("content")
-                    if content:
-                        yield content
+            with ctx.track_response(resp):
+                raise_for_status(resp)
+                for chunk in iter_sse(resp, ctx):
+                    if "error" in chunk:
+                        raise ServiceError(_error_text(chunk["error"]))
+                    for choice in chunk.get("choices") or []:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta") or {}
+                        content = delta.get("content")
+                        if content:
+                            yield content
 
 
 OpenAICompatService.config_fields = OpenAICompatService.make_fields()
@@ -361,7 +364,7 @@ class GeminiService(LLMService):
 
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
         base = self.option("base_url").rstrip("/")
-        model = self.option("model")
+        model = str(self.option("model") or "").removeprefix("models/")
         url = f"{base}/v1beta/models/{model}:streamGenerateContent"
         # No temperature: Google recommends the default for Gemini 3 and later (lower
         # values can cause looping).
@@ -372,14 +375,17 @@ class GeminiService(LLMService):
         timeout = _llm_timeout(self.settings.timeout)
         with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
                              headers={"x-goog-api-key": self.option("api_key")}) as resp:
-            raise_for_status(resp)
-            for chunk in iter_sse(resp, ctx):
-                if "error" in chunk:
-                    raise ServiceError(_error_text(chunk["error"]))
-                for cand in chunk.get("candidates", []):
-                    for part in (cand.get("content") or {}).get("parts", []):
-                        if part.get("text") and not part.get("thought"):
-                            yield part["text"]
+            with ctx.track_response(resp):
+                raise_for_status(resp)
+                for chunk in iter_sse(resp, ctx):
+                    if "error" in chunk:
+                        raise ServiceError(_error_text(chunk["error"]))
+                    for cand in chunk.get("candidates") or []:
+                        if not isinstance(cand, dict):
+                            continue
+                        for part in (cand.get("content") or {}).get("parts") or []:
+                            if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                                yield part["text"]
 
 
 class ClaudeService(LLMService):
@@ -408,36 +414,40 @@ class ClaudeService(LLMService):
 
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
         custom_base = bool(self.option("base_url"))
+        model = str(self.option("model") or "")
+        legacy_claude = model.lower().startswith("claude-3")
         headers = {
             "x-api-key": self.option("api_key"),
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
         body: dict[str, Any] = {
-            "model": self.option("model"),
-            "max_tokens": 64000,
+            "model": model,
+            "max_tokens": 8192 if legacy_claude else 64000,
             "stream": True,
             "system": system,
             "messages": [{"role": "user", "content": user}],
-            "output_config": {"effort": self.option("effort") or "low"},
         }
+        if not legacy_claude:
+            body["output_config"] = {"effort": self.option("effort") or "low"}
         if not custom_base:
             # Server-side refusal fallback (first-party API only; relays may reject it).
             headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
             body["fallbacks"] = "default"
         timeout = _llm_timeout(self.settings.timeout)
         with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
-            raise_for_status(resp)
-            for event in iter_sse(resp, ctx):
-                if "error" in event or event.get("type") == "error":
-                    raise ServiceError(_error_text(event.get("error", event)))
-                etype = event.get("type")
-                if etype == "content_block_delta":
-                    delta = event.get("delta") or {}
-                    if delta.get("type") == "text_delta" and delta.get("text"):
-                        yield delta["text"]
-                elif etype == "message_delta":
-                    if (event.get("delta") or {}).get("stop_reason") == "refusal":
-                        raise ServiceError(tr("Claude 拒绝了此请求"))
-                elif etype == "message_stop":
-                    return
+            with ctx.track_response(resp):
+                raise_for_status(resp)
+                for event in iter_sse(resp, ctx):
+                    if "error" in event or event.get("type") == "error":
+                        raise ServiceError(_error_text(event.get("error", event)))
+                    etype = event.get("type")
+                    if etype == "content_block_delta":
+                        delta = event.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            yield delta["text"]
+                    elif etype == "message_delta":
+                        if (event.get("delta") or {}).get("stop_reason") == "refusal":
+                            raise ServiceError(tr("Claude 拒绝了此请求"))
+                    elif etype == "message_stop":
+                        return

@@ -662,3 +662,65 @@ def test_error_details_are_short_and_readable():
     with pytest.raises(ServiceError) as info:
         make("deepl", api_key="k").run(SENT, ctx())
     assert route.called and str(info.value) == "HTTP 502: Bad gateway"
+
+
+@respx.mock
+def test_llm_null_tail_chunks_gemini_prefix_claude3_and_deeplx_zh_hant():
+    # OpenAI stream ending with {"choices": null, "usage": {...}} must not crash
+    respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
+        200, text=sse([
+            {"choices": [{"delta": {"content": "你好"}}]},
+            {"choices": None, "usage": {"total_tokens": 10}},
+        ])))
+    assert make("openai", api_key="k").run(SENT, ctx()).translation == "你好"
+
+    # Gemini strips accidental "models/" prefix and tolerates null candidates/parts
+    g_route = respx.post(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent"
+    ).mock(return_value=httpx.Response(
+        200, text=sse([
+            {"candidates": [{"content": {"parts": [{"text": "世界"}]}}]},
+            {"candidates": None},
+        ])))
+    assert make("gemini", api_key="k", model="models/gemini-3.5-flash-lite").run(SENT, ctx()).translation == "世界"
+    assert g_route.called
+
+    # Legacy claude-3-* omits output_config and caps max_tokens <= 8192
+    c_route = respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
+        200, text=sse([{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "好"}}])))
+    assert make("claude", api_key="k", model="claude-3-5-sonnet-20241022").run(SENT, ctx()).translation == "好"
+    c_body = json.loads(c_route.calls[0].request.content)
+    assert "output_config" not in c_body and c_body["max_tokens"] <= 8192
+
+    # DeepLX preserves ZH-HANT instead of truncating to ZH
+    dx = respx.post("https://deeplx.example/translate").mock(return_value=httpx.Response(
+        200, json={"code": 200, "data": "你好"}))
+    req_hant = QueryRequest("hello", "en", "zh-Hant", "en")
+    assert make("deepl", endpoint="https://deeplx.example/translate").run(req_hant, ctx()).translation == "你好"
+    assert json.loads(dx.calls[0].request.content)["target_lang"] == "ZH-HANT"
+
+    # Google free switches to POST for long CJK text (> 1200 UTF-8 bytes even with < 500 chars)
+    g_post = respx.post("https://translate.googleapis.com/translate_a/single").mock(
+        return_value=httpx.Response(200, json={"sentences": [{"trans": "ok"}], "src": "zh-CN"}))
+    long_zh = QueryRequest("测" * 450, "zh-Hans", "en", "zh-Hans")
+    assert make("google").run(long_zh, ctx()).translation == "ok"
+    assert g_post.called
+
+
+def test_cancel_event_closes_tracked_response_immediately():
+    from easydict_win.services.base import CancelEvent, Cancelled
+
+    closed = []
+
+    class FakeResp:
+        def close(self):
+            closed.append(1)
+
+    cancel = CancelEvent()
+    qctx = QueryContext(None, cancel_event=cancel)
+    with qctx.track_response(FakeResp()):
+        cancel.set()
+        assert closed == [1]
+        with pytest.raises(Cancelled):
+            qctx.check()
+

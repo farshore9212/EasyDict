@@ -118,10 +118,14 @@ class HotkeyManager(QObject):
             log.warning("global hotkeys are only supported on Windows")
             return {k: tr("仅支持 Windows") for k in self._bindings}
         ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(ready,), name="hotkeys", daemon=True)
+        errors: dict[str, str] = {}
+        self._thread = threading.Thread(target=self._run, args=(ready, errors), name="hotkeys", daemon=True)
         self._thread.start()
-        ready.wait(3)
-        return dict(self._errors)
+        if ready.wait(3):
+            self._errors = dict(errors)
+            return dict(self._errors)
+        log.warning("hotkey thread did not finish registration within 3 s")
+        return {}
 
     def stop(self) -> None:
         if self._thread and self._thread.is_alive() and self._thread_id:
@@ -131,7 +135,7 @@ class HotkeyManager(QObject):
         self._thread_id = 0
 
     # runs on the hotkey thread ------------------------------------------------
-    def _run(self, ready: threading.Event) -> None:  # pragma: no cover - Windows only
+    def _run(self, ready: threading.Event, errors: dict[str, str]) -> None:  # pragma: no cover - Windows only
         user32 = win32.user32
         msg = wt.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, win32.WM_USER, win32.WM_USER, win32.PM_NOREMOVE)
@@ -141,13 +145,13 @@ class HotkeyManager(QObject):
             try:
                 mods, vk = parse_hotkey(seq)
             except HotkeyParseError as e:
-                self._errors[action] = tr("无效的快捷键：{e}").format(e=e)
+                errors[action] = tr("无效的快捷键：{e}").format(e=e)
                 continue
             if user32.RegisterHotKey(None, i, mods | win32.MOD_NOREPEAT, vk):
                 ids[i] = action
             else:
                 err = win32.last_error()
-                self._errors[action] = tr("{seq} 已被其他程序占用").format(seq=seq) if err == 1409 else tr("注册失败 (错误码 {err})").format(err=err)
+                errors[action] = tr("{seq} 已被其他程序占用").format(seq=seq) if err == 1409 else tr("注册失败 (错误码 {err})").format(err=err)
         ready.set()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:

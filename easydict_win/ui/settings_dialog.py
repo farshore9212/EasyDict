@@ -41,6 +41,8 @@ from ..services import (
     CUSTOM_PREFIX,
     CUSTOM_PRESETS,
     BaseService,
+    CancelEvent,
+    Cancelled,
     ConfigField,
     QueryContext,
     ServiceError,
@@ -156,6 +158,7 @@ class ServiceEditor(QWidget):
         lay.addStretch(1)
         self._bridge = _TestBridge(self)
         self._bridge.done.connect(self._test_done)
+        self._test_cancel: CancelEvent | None = None
 
     def _value(self, f: ConfigField):
         return self.settings.service_option(self.cls.id, f.key, f.default)
@@ -207,7 +210,14 @@ class ServiceEditor(QWidget):
         if not options:
             del self.settings.service_options[self.cls.id]
 
+    def cancel_test(self) -> None:
+        """Abort any in-flight connectivity test immediately."""
+        if self._test_cancel is not None:
+            self._test_cancel.set()
+            self._test_cancel = None
+
     def run_test(self) -> None:
+        self.cancel_test()
         self.apply()
         service = self.cls(self.settings)
         self.test_btn.setEnabled(False)
@@ -226,19 +236,26 @@ class ServiceEditor(QWidget):
             self.test_result.setText(tr("✘ 代理设置无效：{e}").format(e=e))
             return
 
+        cancel = CancelEvent()
+        self._test_cancel = cancel
         bridge = self._bridge
 
         def work():
+            out: tuple[str, bool] | None = None
             try:
-                res = service.run(req, QueryContext(http))
+                res = service.run(req, QueryContext(http, cancel_event=cancel))
                 msg = res.copy_text()[:120] or tr("（成功，但结果为空）")
                 out = (f"✔ {msg}", True)
+            except Cancelled:
+                return
             except ServiceError as e:
                 out = (f"✘ {e}", False)
             except Exception as e:  # pragma: no cover
                 out = (f"✘ {e!r}", False)
             finally:
                 http.close()
+            if out is None or cancel.is_set():
+                return
             try:
                 bridge.done.emit(*out)
             except RuntimeError:  # dialog or custom service editor was closed/deleted while testing
@@ -611,7 +628,9 @@ class SettingsDialog(QDialog):
         if page is not None:
             self.service_stack.removeWidget(page)
             page.deleteLater()
-        self.editors.pop(sid, None)
+        editor = self.editors.pop(sid, None)
+        if editor is not None:
+            editor.cancel_test()
         self.removed_services.add(sid)
         self.s.service_options.pop(sid, None)
 
@@ -716,6 +735,11 @@ class SettingsDialog(QDialog):
     def _save(self) -> None:
         if self.collect() is not None:
             self.accept()
+
+    def done(self, r: int) -> None:
+        for editor in self.editors.created_values():
+            editor.cancel_test()
+        super().done(r)
 
     def result_settings(self) -> Settings:
         return self.s

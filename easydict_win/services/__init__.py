@@ -7,6 +7,7 @@ from .azure import AzureService
 from .baidu import BaiduService
 from .base import (
     BaseService,
+    CancelEvent,
     Cancelled,
     ConfigField,
     Definition,
@@ -123,7 +124,7 @@ def secret_keys(service_id: str) -> set[str]:
 
 
 __all__ = [
-    "SERVICE_CLASSES", "BaseService", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
+    "SERVICE_CLASSES", "BaseService", "CancelEvent", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
     "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
     "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "RETIRED_DEFAULTS", "is_custom_instance", "new_custom_id",
     "normalize_options", "secret_keys",

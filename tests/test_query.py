@@ -399,3 +399,35 @@ def test_worker_pool_reclaims_idle_threads():
     while pool.thread_count > 1 and time.monotonic() < deadline:
         time.sleep(0.02)
     assert pool.thread_count == 1
+
+
+@respx.mock
+def test_result_cache_hits_repeat_query_and_respects_bypass_and_force(store, qtbot):
+    store.settings.enabled_services = ["google"]
+    route = respx.get("https://translate.googleapis.com/translate_a/single").mock(
+        return_value=httpx.Response(200, json={"sentences": [{"trans": "你好"}], "src": "en"}))
+    ctrl = QueryController(store)
+    results = []
+    ctrl.finished.connect(lambda qid, sid, r: results.append((qid, sid, r.translation)))
+    try:
+        ctrl.query("hello")
+        qtbot.waitUntil(lambda: len(results) == 1, timeout=5000)
+        assert route.call_count == 1
+
+        # Same query hits in-memory cache (0 extra HTTP requests)
+        ctrl.query("hello")
+        qtbot.waitUntil(lambda: len(results) == 2, timeout=5000)
+        assert route.call_count == 1 and results[-1][2] == "你好"
+
+        # bypass_cache=True (e.g. Ctrl+R requery) fetches fresh
+        ctrl.query("hello", bypass_cache=True)
+        qtbot.waitUntil(lambda: len(results) == 3, timeout=5000)
+        assert route.call_count == 2
+
+        # Single-card retry (force=True) also bypasses cache
+        ctrl.run_service("google", force=True)
+        qtbot.waitUntil(lambda: len(results) == 4, timeout=5000)
+        assert route.call_count == 3
+    finally:
+        ctrl.shutdown()
+

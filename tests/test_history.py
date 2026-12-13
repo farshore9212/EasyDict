@@ -297,3 +297,76 @@ def test_history_wal_mode_and_favorite_keeps_summary_when_history_disabled(store
     assert entry.result == "adj. 短暂的" and entry.service == "有道词典"
     mem.close()
     ctrl.shutdown()
+
+
+def test_history_fts5_migration_batch_favorites_and_csv_formula_neutralization(tmp_path):
+    import csv
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    # Simulate an older history.db created before FTS5 existed
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+            result TEXT NOT NULL DEFAULT '', service TEXT NOT NULL DEFAULT '',
+            favorite INTEGER NOT NULL DEFAULT 0, count INTEGER NOT NULL DEFAULT 1,
+            created REAL NOT NULL, updated REAL NOT NULL,
+            UNIQUE(text, target)
+        )
+    """)
+    conn.execute(
+        "INSERT INTO history (text, source, target, result, service, favorite, count, created, updated) "
+        "VALUES ('=SUM(A1:A2)', 'en', 'zh-Hans', '+cmd|calc', 'google', 0, 1, 1.0, 1.0),"
+        "('serendipity', 'en', 'zh-Hans', '意外发现', 'google', 0, 1, 2.0, 2.0)"
+    )
+    conn.commit()
+    conn.close()
+
+    h = HistoryStore(db_path)
+    try:
+        # FTS5 trigram search finds migrated rows (and short <3-char queries fall back cleanly)
+        assert [e.text for e in h.search("endip")] == ["serendipity"]
+        assert [e.text for e in h.search("意外")] == ["serendipity"]
+
+        ids = [e.id for e in h.search()]
+        h.set_favorites(ids, True)
+        assert all(e.favorite for e in h.search())
+        h.set_favorites(ids, False)
+        assert not any(e.favorite for e in h.search())
+
+        out_csv = tmp_path / "export.csv"
+        h.export_csv(out_csv)
+        with out_csv.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        formula_row = next(r for r in rows if "SUM" in r["text"])
+        assert formula_row["text"].startswith("'=")
+        assert formula_row["result"].startswith("'+")
+    finally:
+        h.close()
+
+
+def test_recorder_retry_updates_winner_and_redispatch_cleans_wrong_target_row(store):
+    ctrl, history, rec = _recorder(store)
+    req = QueryRequest("bonjour", "auto", "zh-Hans", "fr")
+    ctrl.started.emit(1, req, ["google", "deepl"], [])
+    ctrl.finished.emit(1, "google", QueryResult("google", translation="旧译文"))
+    assert history.find("bonjour", "zh-Hans").result == "旧译文"
+    # Retrying the #1 service must update the stored summary in history.db
+    ctrl.finished.emit(1, "google", QueryResult("google", translation="新译文"))
+    assert history.find("bonjour", "zh-Hans").result == "新译文"
+
+    # Automatic target-flipping re-dispatch removes the mis-detected unstarred fresh row
+    # even if a fast service already answered on the wrong target
+    wrong = QueryRequest("你好 world", "auto", "zh-Hans", "en")
+    ctrl.started.emit(2, wrong, ["google"], [])
+    ctrl.finished.emit(2, "google", QueryResult("google", translation="你好 世界"))
+    assert history.find("你好 world", "zh-Hans") is not None
+    ctrl.redispatched = True
+    right = QueryRequest("你好 world", "auto", "en", "zh-Hans")
+    ctrl.started.emit(3, right, ["google"], [])
+    assert history.find("你好 world", "zh-Hans") is None
+    assert history.find("你好 world", "en") is not None
+    ctrl.shutdown()
+

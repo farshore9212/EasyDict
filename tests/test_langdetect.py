@@ -98,3 +98,21 @@ def test_sample_takes_both_ends_of_a_long_text():
     # an English document with a long Chinese appendix: the end counts too
     text = "word " * DETECT_SAMPLE + "这是附录。" * DETECT_SAMPLE
     assert detect(text) == "zh-Hans"
+
+
+@pytest.mark.parametrize("text,lang", [
+    ("This is a long English paragraph mentioning の once in passing.", "en"),
+    ("This is a long English paragraph mentioning 한 once in passing.", "en"),
+    ("Привет, это русский текст с символом の внутри предложения.", "ru"),
+    ("مرحبا بالعالم هذا نص عربي طويل مع حرف 한 واحد.", "ar"),
+    ("これは日本語の文章 with some English words.", "ja"),
+    ("안녕하세요 한국어 문장 with English words.", "ko"),
+])
+def test_stray_kana_or_hangul_does_not_override_dominant_script(text, lang):
+    assert detect(text) == lang
+
+
+def test_trad_and_simp_tables_are_disjoint():
+    from easydict_win.langdetect import _SIMP_ONLY, _TRAD_ONLY
+    assert not (_TRAD_ONLY & _SIMP_ONLY)
+

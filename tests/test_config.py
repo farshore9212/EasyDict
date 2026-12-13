@@ -291,3 +291,25 @@ def test_save_retries_permission_error_and_cleans_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError("locked")))
     assert store.save() is False
     assert not (tmp_path / "config.json.tmp").exists()
+
+
+def test_from_dict_validates_enums_languages_and_ordered_enabled_keeps_unlisted():
+    defaults = Settings()
+    s = Settings.from_dict({
+        "ui_language": "fr",
+        "theme": "neon",
+        "tts_engine": "bogus",
+        "ocr_engine": "tesseract",
+        "first_language": "xx-invalid",
+        "second_language": "zh-Hans",
+    })
+    assert s.ui_language == defaults.ui_language
+    assert s.theme == defaults.theme
+    assert s.tts_engine == defaults.tts_engine
+    assert s.ocr_engine == defaults.ocr_engine
+    # first_language rejected -> stayed "zh-Hans", colliding with second_language="zh-Hans" -> resolved to "en"
+    assert s.first_language == "zh-Hans" and s.second_language == "en"
+
+    s2 = Settings(service_order=["google"], enabled_services=["deepl", "google"])
+    assert s2.ordered_enabled_services() == ["google", "deepl"]
+

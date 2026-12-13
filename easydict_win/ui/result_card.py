@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import html
+import math
 import re
 import time
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QTextCursor, QTextDocument, QTextDocumentFragment
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QTextBrowser,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..i18n import tr
 from ..services import QueryResult
@@ -33,11 +43,9 @@ def _open_web_link(url: str) -> None:
         QDesktopServices.openUrl(qurl)
 
 
-#: Streaming answers are re-rendered as a whole, and the GUI thread's cost grows with the
-#: length (Markdown parsing plus several QLabel layout passes: ~120 ms for 18K characters,
-#: while partial results arrive every 60 ms). Updates are coalesced, and the next one waits
-#: PARTIAL_PACING times the measured cost, which keeps rendering to ~1/4 of the GUI thread's
-#: time on any machine (the measured part is about half of the total, see _render_partial).
+#: Streaming answers are rendered incrementally by block via _ResultView, and updates are
+#: still coalesced and paced by PARTIAL_PACING times the measured render cost so even a
+#: single huge unbreakable block (e.g. one giant code fence) cannot starve the GUI thread.
 PARTIAL_PACING = 8.0
 PARTIAL_MIN_INTERVAL = 0.05
 PARTIAL_MAX_INTERVAL = 1.0
@@ -54,6 +62,7 @@ class _Header(QFrame):
 
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LIST_RE = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
+_REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*")
 # CommonMark code span: opening and closing backtick runs must have the exact same length.
 _CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # "<" that could open an HTML tag/comment (but not an autolink such as <https://...>)
@@ -81,6 +90,58 @@ def _fence_close(line: str, char: str, length: int) -> bool:
         return False
     rest = stripped.rstrip(" \t")
     return len(rest) >= length and set(rest) == {char}
+
+
+def _find_safe_commit_offset(text: str, start: int) -> tuple[int, int] | None:
+    """Return ``(commit_end, next_start)`` for the latest safe top-level block boundary in ``text[start:]``.
+
+    ``start`` must already sit at a clean top-level boundary (outside any fence). A boundary is
+    committed only after a subsequent non-empty, non-indented top-level line arrives so loose
+    lists, indented continuations, blockquotes, tables, and reference definitions are not split.
+    """
+    fence: tuple[str, int] | None = None
+    prev_nonempty = ""
+    saw_blank = False
+    blank_start = -1
+    last_safe: tuple[int, int] | None = None
+    pos = start
+    for raw_line in text[start:].splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        if fence is not None:
+            if _fence_close(line, *fence):
+                fence = None
+            saw_blank = False
+            prev_nonempty = line
+            pos += len(raw_line)
+            continue
+        opened = _fence_open(line)
+        if opened is not None:
+            if saw_blank and blank_start > start and not _REF_DEF_RE.match(prev_nonempty):
+                last_safe = (blank_start, pos)
+            fence = opened
+            saw_blank = False
+            prev_nonempty = line
+            pos += len(raw_line)
+            continue
+        if not line.strip():
+            if not saw_blank and prev_nonempty:
+                saw_blank = True
+                blank_start = pos
+            pos += len(raw_line)
+            continue
+        if (
+            saw_blank
+            and blank_start > start
+            and line[0] not in (" ", "\t", ">", "|")
+            and not _LIST_RE.match(line)
+            and not _REF_DEF_RE.match(prev_nonempty)
+            and not _REF_DEF_RE.match(line)
+        ):
+            last_safe = (blank_start, pos)
+        saw_blank = False
+        prev_nonempty = line
+        pos += len(raw_line)
+    return last_safe
 
 
 def _neutralize_markup(line: str) -> str:
@@ -190,6 +251,206 @@ def render_result_html(result: QueryResult, p: Palette) -> str:
     return "".join(out)
 
 
+class _ResultView(QTextBrowser):
+    """Auto-sizing, fixed-width QTextBrowser with cached heightForWidth and incremental streaming."""
+
+    linkActivated = Signal(str)  # noqa: N815  (mirrors QLabel.linkActivated)
+
+    def __init__(self, palette: Palette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ResultContent")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.viewport().setAutoFillBackground(False)
+        self.document().setDocumentMargin(0)
+        self.set_link_color(palette.accent)
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+        self.anchorClicked.connect(lambda url: self.linkActivated.emit(url.toString()))
+
+        self._format = Qt.TextFormat.RichText
+        self._raw_text = ""
+        self._doc_rev = 0
+        self._height_cache: dict[tuple[int, int], int] = {}
+        self._last_height = 0
+        self._streaming = False
+        self._stream_prefix = ""
+        self._commit_len = 0
+        self._commit_doc_pos = 0
+        self._scratch = QTextDocument(self)
+
+    def set_link_color(self, color: str) -> None:
+        self.document().setDefaultStyleSheet(f"a {{ color: {color}; }}")
+
+    def textFormat(self) -> Qt.TextFormat:  # noqa: N802
+        return self._format
+
+    def setTextFormat(self, fmt: Qt.TextFormat) -> None:  # noqa: N802
+        self._format = fmt
+
+    def text(self) -> str:
+        return self._raw_text
+
+    def _reset_stream(self) -> None:
+        self._streaming = False
+        self._stream_prefix = ""
+        self._commit_len = 0
+        self._commit_doc_pos = 0
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._reset_stream()
+        self._raw_text = text
+        doc = self.document()
+        if not text:
+            doc.clear()
+        elif self._format == Qt.TextFormat.MarkdownText:
+            doc.setMarkdown(text)
+        else:
+            doc.setHtml(text)
+        self._on_doc_changed()
+
+    def _replace_markdown_tail(self, pos: int, md_text: str) -> None:
+        doc = self.document()
+        cur = QTextCursor(doc)
+        cur.setPosition(pos)
+        cur.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        cur.removeSelectedText()
+        if not md_text:
+            return
+        prepared = markdown_with_line_breaks(md_text)
+        if pos == 0:
+            doc.setMarkdown(prepared)
+            return
+        # Prepend a sentinel block so every block in ``prepared`` (headings, lists, tables)
+        # starts on its own fresh block inside the fragment rather than inheriting the tail block.
+        self._scratch.setDefaultFont(doc.defaultFont())
+        self._scratch.setMarkdown("_\n\n" + prepared)
+        sc = QTextCursor(self._scratch)
+        sc.setPosition(self._scratch.begin().length() - 1)
+        sc.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        cur.setPosition(pos)
+        cur.insertFragment(QTextDocumentFragment(sc))
+
+    def set_streaming_markdown(self, raw_text: str) -> None:
+        """Incrementally render streamed Markdown, committing finished top-level blocks once."""
+        self._format = Qt.TextFormat.MarkdownText
+        doc = self.document()
+        max_pos = max(0, doc.characterCount() - 1)
+        if (
+            not self._streaming
+            or not raw_text.startswith(self._stream_prefix)
+            or self._commit_doc_pos > max_pos
+        ):
+            self._reset_stream()
+            self._streaming = True
+            doc.clear()
+
+        safe = _find_safe_commit_offset(raw_text, self._commit_len)
+        if safe is not None:
+            commit_end, next_start = safe
+            chunk = raw_text[self._commit_len:commit_end].rstrip("\r\n")
+            if chunk:
+                self._replace_markdown_tail(self._commit_doc_pos, chunk)
+                end_cur = QTextCursor(doc)
+                end_cur.movePosition(QTextCursor.MoveOperation.End)
+                self._commit_doc_pos = end_cur.position()
+            self._commit_len = next_start
+            self._stream_prefix = raw_text[:next_start]
+
+        tail = raw_text[self._commit_len:]
+        self._replace_markdown_tail(self._commit_doc_pos, tail)
+        self._raw_text = raw_text
+        self._on_doc_changed()
+
+    def set_streaming_plain(self, raw_text: str) -> None:
+        """Incrementally append streamed plain text."""
+        self._format = Qt.TextFormat.RichText
+        doc = self.document()
+        if self._streaming and raw_text.startswith(self._raw_text):
+            delta = raw_text[len(self._raw_text):]
+            if delta:
+                cur = QTextCursor(doc)
+                cur.movePosition(QTextCursor.MoveOperation.End)
+                cur.insertText(delta)
+            self._raw_text = raw_text
+            self._on_doc_changed()
+            return
+        self._reset_stream()
+        self._streaming = True
+        self._raw_text = raw_text
+        doc.setPlainText(raw_text)
+        self._on_doc_changed()
+
+    def _effective_width(self) -> int:
+        w = self.viewport().width()
+        return w if w > 1 else 360
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        if not self._raw_text:
+            return 0
+        w = max(1, width)
+        key = (self._doc_rev, w)
+        cached = self._height_cache.get(key)
+        if cached is not None:
+            return cached
+        doc = self.document()
+        if doc.textWidth() != float(w):
+            doc.setTextWidth(float(w))
+        h = math.ceil(doc.size().height())
+        if len(self._height_cache) > 8:
+            self._height_cache.clear()
+        self._height_cache[key] = h
+        return h
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        w = self._effective_width()
+        return QSize(w, self.heightForWidth(w))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self.heightForWidth(self._effective_width()))
+
+    def _on_doc_changed(self) -> None:
+        self._doc_rev += 1
+        self._height_cache.clear()
+        self.verticalScrollBar().setValue(0)
+        self.horizontalScrollBar().setValue(0)
+        h = self.heightForWidth(self._effective_width())
+        if h != self._last_height:
+            self._last_height = h
+            self.updateGeometry()
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self.verticalScrollBar().setValue(0)
+        h = self.heightForWidth(self._effective_width())
+        if h != self._last_height:
+            self._last_height = h
+            self.updateGeometry()
+
+    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._scratch.setDefaultFont(self.document().defaultFont())
+            self._on_doc_changed()
+
+    def paintEvent(self, e) -> None:  # noqa: N802
+        vw = self.viewport().width()
+        if vw > 1 and self.document().textWidth() != float(vw):
+            self.document().setTextWidth(float(vw))
+        super().paintEvent(e)
+
+    def wheelEvent(self, e) -> None:  # noqa: N802
+        e.ignore()
+
+
 class ResultCard(QFrame):
     """Signals: ``speak(text, lang, audio_url)``, ``toggled(service_id, collapsed)``, ``retry(service_id)``."""
 
@@ -242,11 +503,7 @@ class ResultCard(QFrame):
         self.word_layout.setSpacing(6)
         bl.addWidget(self.word_row)
 
-        self.content = QLabel()
-        self.content.setWordWrap(True)
-        self.content.setTextFormat(Qt.TextFormat.RichText)
-        self.content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
-                                             | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.content = _ResultView(palette)
         self.content.linkActivated.connect(_open_web_link)
         bl.addWidget(self.content)
 
@@ -299,6 +556,7 @@ class ResultCard(QFrame):
     def set_palette(self, palette: Palette) -> None:
         """Re-render the current state with new theme colors (no re-query)."""
         self.palette_ = palette
+        self.content.set_link_color(palette.accent)
         for b in self.findChildren(QToolButton):
             if b.property("edIconName"):
                 b.setIcon(icon(b.property("edIconName"), palette.secondary, b.property("edIconSize") or 16))
@@ -356,11 +614,9 @@ class ResultCard(QFrame):
         start = time.monotonic()
         self.status.setText(tr("生成中…"))
         if self.markdown:
-            self._set_markdown(text)
+            self.content.set_streaming_markdown(text)
         else:
-            self._set_rich(html.escape(text).replace("\n", "<br>"))
-        # The layout needs both hints anyway and QLabel caches them: computing them here
-        # costs nothing extra and measures about half of what this update costs in total.
+            self.content.set_streaming_plain(text)
         self.content.sizeHint()
         self.content.minimumSizeHint()
         cost = time.monotonic() - start

@@ -75,15 +75,56 @@ def _first_token_units(text: str) -> int:
     return min(20, _units(word.group(0)) if word else 1) + 1   # + the space before it
 
 
+_MULTI_WORD_RE = re.compile(r"\S\s+\S")
+_HYPHEN_END_RE = re.compile(r"(\S*[A-Za-z])-$")
+
+
+def _tail(parts: list[str], limit: int = 64) -> str:
+    """Return up to the last ``limit`` characters across ``parts`` in O(1) time."""
+    if not parts:
+        return ""
+    if len(parts[-1]) >= limit:
+        return parts[-1][-limit:]
+    chunks: list[str] = []
+    need = limit
+    for p in reversed(parts):
+        if len(p) >= need:
+            chunks.append(p[-need:])
+            break
+        chunks.append(p)
+        need -= len(p)
+    chunks.reverse()
+    return "".join(chunks)
+
+
+def _append_wrapped(parts: list[str], b: str) -> None:
+    """Append wrapped continuation ``b`` to ``parts`` in O(1) amortized time."""
+    if not parts:
+        parts.append(b)
+        return
+    tail = _tail(parts)
+    if tail.endswith("-"):
+        hyphenated = _HYPHEN_END_RE.search(tail)
+        if hyphenated and b and "a" <= b[0] <= "z":
+            # "transla-" + "tion"; a compound that was broken at its own hyphen keeps it
+            if "-" not in hyphenated.group(1):
+                for idx in range(len(parts) - 1, -1, -1):
+                    if parts[idx]:
+                        parts[idx] = parts[idx][:-1]
+                        break
+            parts.append(b)
+            return
+    if _NOSPACE_RE.match(tail[-1]) or _NOSPACE_RE.match(b[0]):
+        parts.append(b)
+        return
+    parts.append(" ")
+    parts.append(b)
+
+
 def _join_wrapped(a: str, b: str) -> str:
-    # only the tail: this runs once per joined line, on the whole text so far
-    hyphenated = re.search(r"(\S*[A-Za-z])-$", a[-64:]) if a.endswith("-") else None
-    if hyphenated and re.match(r"[a-z]", b):
-        # "transla-" + "tion"; a compound that was broken at its own hyphen keeps it
-        return (a if "-" in hyphenated.group(1) else a[:-1]) + b
-    if _NOSPACE_RE.match(a[-1]) or _NOSPACE_RE.match(b[0]):
-        return a + b
-    return a + " " + b
+    parts = [a]
+    _append_wrapped(parts, b)
+    return "".join(parts)
 
 
 def continues_sentence(prev: str, cur: str) -> bool:
@@ -97,11 +138,42 @@ def continues_sentence(prev: str, cur: str) -> bool:
     end = prev[:-1] if prev[-1] in ",-" else prev
     if not end or not end[-1].isalpha() or _NOSPACE_RE.match(end[-1]):
         return False
-    return end is not prev or len(prev.split()) >= 2
+    return end is not prev or bool(_MULTI_WORD_RE.search(prev))
 
 
-# lines of code (indented, assignments, ending with a brace or semicolon) keep their breaks
-_CODE_RE = re.compile(r"^[ \t]+\S|[{};=]$|\s=\s", re.M)
+# Lines that strongly signal source code rather than wrapped prose.
+_CODE_LINE_RE = re.compile(r"[{}=]$|\s=\s|^\s*(?:def |class |import |from \S+ import |return\b|function |const |let |var |#include\b)")
+_CODE_SEMICOLON_RE = re.compile(r"(?:[()\[\]{}=]|->|::|\b(?:return|int|float|double|char|void|const|let|var|auto|import|using)\b).*;[ \t]*$")
+
+
+def _looks_like_code(lines: list[str]) -> bool:
+    """True when ``lines`` look like source code (keep original line breaks).
+
+    Unlike a single global regex, this avoids treating prose with a single line-ending
+    semicolon or a single first-line paragraph indent as code.
+    """
+    indented = 0
+    semicolons = 0
+    prev_opened = False
+    for line in lines:
+        if _CODE_LINE_RE.search(line):
+            return True
+        stripped = line.rstrip()
+        if stripped.endswith(";"):
+            if _CODE_SEMICOLON_RE.search(stripped):
+                return True
+            semicolons += 1
+            if semicolons >= 2:
+                return True
+        is_indented = bool(stripped) and line[0] in (" ", "\t")
+        if is_indented:
+            if prev_opened:
+                return True
+            indented += 1
+            if indented >= 2:
+                return True
+        prev_opened = stripped.endswith((":", "{", "(", "\\"))
+    return False
 
 
 def join_soft_breaks(text: str) -> str:
@@ -109,16 +181,43 @@ def join_soft_breaks(text: str) -> str:
     ``continues_sentence``): text selected in PDFs and web pages often carries the visual
     line breaks, which translation services translate as separate segments. Text that
     looks like code is returned unchanged; empty lines (paragraphs) are kept."""
-    if "\n" not in text or _CODE_RE.search(text):
+    if "\n" not in text:
         return text
-    out: list[str] = []
-    for line in text.splitlines():
+    raw_lines = text.splitlines()
+    if _looks_like_code(raw_lines):
+        return text
+    paragraphs: list[str] = []
+    cur_parts: list[str] = []
+    cur_has_multiword = False
+
+    def flush() -> None:
+        nonlocal cur_has_multiword
+        if cur_parts:
+            paragraphs.append("".join(cur_parts))
+            cur_parts.clear()
+            cur_has_multiword = False
+
+    for line in raw_lines:
         stripped = line.strip()
-        if out and out[-1] and stripped and continues_sentence(out[-1], stripped):
-            out[-1] = _join_wrapped(out[-1], stripped)
+        if cur_parts and stripped and stripped[0].islower() and not _LIST_RE.match(stripped):
+            tail = _tail(cur_parts)
+            # If the paragraph already spans multiple words (or multiple joined pieces), we only
+            # need to check the trailing characters instead of rescanning the entire paragraph.
+            end = tail[:-1] if tail[-1] in ",-" else tail
+            if end and end[-1].isalpha() and not _NOSPACE_RE.match(end[-1]):
+                if end is not tail or cur_has_multiword or _MULTI_WORD_RE.search(tail):
+                    _append_wrapped(cur_parts, stripped)
+                    cur_has_multiword = True
+                    continue
+        flush()
+        rstripped = line.rstrip()
+        if rstripped:
+            cur_parts.append(rstripped)
+            cur_has_multiword = bool(_MULTI_WORD_RE.search(rstripped))
         else:
-            out.append(line.rstrip())
-    return "\n".join(out)
+            paragraphs.append("")
+    flush()
+    return "\n".join(paragraphs)
 
 
 def merge_lines(lines: list[OcrLine]) -> str:
@@ -136,22 +235,24 @@ def merge_lines(lines: list[OcrLine]) -> str:
     lines = [ln for ln in lines if ln.text]
     if not lines:
         return ""
+    widths = [_units(ln.text) for ln in lines]
     line_h = median(ln.h for ln in lines) or 1.0
-    unit = median(ln.w / max(1, _units(ln.text)) for ln in lines) or 1.0
+    unit = median(ln.w / max(1, w) for ln, w in zip(lines, widths, strict=True)) or 1.0
     right_edge = max(ln.right for ln in lines)
     # The longest line always "reaches" the right edge, so a single long label in a menu
     # would look wrapped: trust the edge when several lines reach it or there are only two.
     reaching = sum(1 for ln in lines if right_edge - ln.right < 3 * unit)
     margin_known = reaching >= 2 or len(lines) == 2
-    pairs = list(pairwise(lines))
-    gaps = [b.y - a.bottom for a, b in pairs if b.y >= a.y + a.h * 0.5]
+    idx_pairs = list(pairwise(range(len(lines))))
+    gaps = [lines[j].y - lines[i].bottom for i, j in idx_pairs if lines[j].y >= lines[i].y + lines[i].h * 0.5]
     typical_gap = median(gaps) if len(gaps) >= 3 else None
     # Verse, lyrics, one sentence per line: (nearly) every line ends with punctuation;
     # wrapped prose only does by chance.
-    ends = [a.text[-1] in _PUNCT_END for a, _ in pairs]
+    ends = [lines[i].text[-1] in _PUNCT_END for i, _ in idx_pairs]
     verse = len(ends) >= 2 and sum(ends) >= (len(ends) if len(ends) < 4 else 0.75 * len(ends))
 
-    def relation(prev: OcrLine, cur: OcrLine) -> str:
+    def relation(i: int, j: int) -> str:
+        prev, cur = lines[i], lines[j]
         if abs((cur.y + cur.h / 2) - (prev.y + prev.h / 2)) < 0.5 * max(prev.h, cur.h):
             return "row"                         # same visual row (table cells, columns)
         gap = cur.y - prev.bottom
@@ -166,7 +267,7 @@ def merge_lines(lines: list[OcrLine]) -> str:
             return "para"
         if not verse and continues_sentence(prev.text, cur.text):
             return "wrap"                        # "meet" / "your bridge to the": language says so
-        width = _units(prev.text)
+        width = widths[i]
         if verse or _LIST_RE.match(cur.text) or width < MIN_WRAPPED_UNITS:
             return "line"
         if not margin_known and width < 2 * MIN_WRAPPED_UNITS:
@@ -177,19 +278,21 @@ def merge_lines(lines: list[OcrLine]) -> str:
         ended = prev.text[-1] in _SENTENCE_END
         if ended and indent > 3 * unit:
             return "line"                        # first-line indent of a new paragraph
-        cur_unit = cur.w / max(1, _units(cur.text)) or unit
+        cur_unit = cur.w / max(1, widths[j]) or unit
         needed = _first_token_units(cur.text) * cur_unit
         # Glyph widths vary, so be lenient in the middle of a sentence.
         room = right_edge - prev.right
         return "wrap" if room < needed * (1.0 if ended else 1.5) else "line"
 
-    relations = [relation(a, b) for a, b in pairs]
+    relations = [relation(i, j) for i, j in idx_pairs]
     if relations and all(r == "para" for r in relations):
         relations = ["line"] * len(relations)    # evenly spaced lines (menus, lists): no empty lines
-    out = lines[0].text
-    for (_prev, cur), rel in zip(pairs, relations, strict=True):
+    sep_map = {"row": " ", "line": "\n", "para": "\n\n"}
+    parts: list[str] = [lines[0].text]
+    for (_i, j), rel in zip(idx_pairs, relations, strict=True):
         if rel == "wrap":
-            out = _join_wrapped(out, cur.text)
+            _append_wrapped(parts, lines[j].text)
         else:
-            out += {"row": " ", "line": "\n", "para": "\n\n"}[rel] + cur.text
-    return out
+            parts.append(sep_map[rel])
+            parts.append(lines[j].text)
+    return "".join(parts)

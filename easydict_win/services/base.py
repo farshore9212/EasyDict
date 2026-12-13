@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import re
@@ -36,11 +37,48 @@ class Cancelled(Exception):
     pass
 
 
+class CancelEvent(threading.Event):
+    """A ``threading.Event`` that runs registered cleanup callbacks (e.g. closing an
+    in-flight HTTP stream) as soon as ``set()`` is called."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cb_lock = threading.Lock()
+        self._callbacks: list[Callable[[], None]] = []
+
+    def on_cancel(self, callback: Callable[[], None]) -> None:
+        fire_now = False
+        with self._cb_lock:
+            if self.is_set():
+                fire_now = True
+            else:
+                self._callbacks.append(callback)
+        if fire_now:
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def remove_callback(self, callback: Callable[[], None]) -> None:
+        with self._cb_lock:
+            self._callbacks = [cb for cb in self._callbacks if cb is not callback]
+
+    def set(self) -> None:
+        super().set()
+        with self._cb_lock:
+            callbacks, self._callbacks = self._callbacks, []
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+
 @dataclass
 class ConfigField:
     key: str
     label: str
-    kind: str = "text"  # text | secret | choice | bool | multiline
+    kind: str = "text"  # text | secret | choice | bool
     default: Any = ""
     required: bool = False
     choices: tuple[str, ...] = ()
@@ -120,6 +158,19 @@ class QueryContext:
         if self._cancel.is_set():
             raise Cancelled()
 
+    @contextlib.contextmanager
+    def track_response(self, resp: httpx.Response) -> Iterator[httpx.Response]:
+        """Close ``resp`` immediately if this query is cancelled, unblocking slow streams."""
+        cancel = self._cancel
+        if isinstance(cancel, CancelEvent):
+            cancel.on_cancel(resp.close)
+        try:
+            self.check()
+            yield resp
+        finally:
+            if isinstance(cancel, CancelEvent):
+                cancel.remove_callback(resp.close)
+
     def partial_ready(self) -> bool:
         """True when a streaming service should build and emit a partial update."""
         if self._on_partial is None or self.cancelled:
@@ -189,17 +240,29 @@ def raise_for_status(resp: httpx.Response) -> None:
 
 def iter_sse(resp: httpx.Response, ctx: QueryContext) -> Iterator[dict[str, Any]]:
     """Yield JSON payloads from a ``text/event-stream`` response."""
-    for line in resp.iter_lines():
-        ctx.check()
-        if not line or not line.startswith("data:"):
-            continue
-        data = line[5:].strip()
-        if data == "[DONE]":
-            return
-        try:
-            yield json.loads(data)
-        except json.JSONDecodeError:
-            continue
+    first = True
+    try:
+        for line in resp.iter_lines():
+            ctx.check()
+            if first:
+                line = line.lstrip("\ufeff")
+                first = False
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                return
+            try:
+                payload = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                yield payload
+    except (httpx.HTTPError, OSError, ValueError):
+        if ctx.cancelled:
+            raise Cancelled() from None
+        raise
+    ctx.check()
 
 
 class BaseService:
@@ -285,8 +348,14 @@ class BaseService:
         except (ServiceError, Cancelled):
             raise
         except httpx.TimeoutException as e:
+            if ctx.cancelled:
+                raise Cancelled() from None
             raise ServiceError(tr("请求超时，请检查网络或代理设置")) from e
         except httpx.HTTPError as e:
+            if ctx.cancelled:
+                raise Cancelled() from None
             raise ServiceError(tr("网络错误：{e}").format(e=e)) from e
         except (KeyError, IndexError, TypeError, ValueError) as e:
+            if ctx.cancelled:
+                raise Cancelled() from None
             raise ServiceError(tr("解析返回结果失败：{e!r}").format(e=e)) from e

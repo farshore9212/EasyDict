@@ -115,12 +115,16 @@ class HistoryWindow(QWidget):
         delete.activated.connect(self.delete_selected)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
+        self._loaded_fresh = False
         self.refresh()
+        self._loaded_fresh = True
 
     # ------------------------------------------------------------- content
     def refresh_if_visible(self) -> None:
         if self.isVisible():
             self.refresh()
+        else:
+            self._loaded_fresh = False
 
     def refresh(self) -> None:
         selected = {e.id for e in self.selected_entries()}
@@ -150,10 +154,14 @@ class HistoryWindow(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self.refresh()
+        if self._loaded_fresh:
+            self._loaded_fresh = False
+        else:
+            self.refresh()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._search_timer.stop()  # no refresh behind the scenes (the store may be closed by then)
+        self._loaded_fresh = False
         super().hideEvent(event)
 
     def selected_entries(self) -> list[HistoryEntry]:
@@ -186,11 +194,7 @@ class HistoryWindow(QWidget):
         if not entries:
             return
         favorite = not all(e.favorite for e in entries)   # mixed selection: star them all
-
-        def apply() -> None:
-            for e in entries:
-                self.history.set_favorite(e.id, favorite)
-        self._mutate(apply)
+        self._mutate(lambda: self.history.set_favorites([e.id for e in entries], favorite))
 
     def delete_selected(self) -> None:
         entries = self.selected_entries()

@@ -360,8 +360,11 @@ class QueryWindow(QWidget):
         if pos is None:
             if not self.isVisible():
                 screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-                area = screen.availableGeometry()
-                pos = QPoint(area.center().x() - self.width() // 2, area.top() + area.height() // 6)
+                if screen is not None:
+                    area = screen.availableGeometry()
+                    pos = QPoint(area.center().x() - self.width() // 2, area.top() + area.height() // 6)
+                else:
+                    pos = self.pos()
             else:
                 pos = self.pos()
         self.move(self._clamp(pos))
@@ -391,6 +394,8 @@ class QueryWindow(QWidget):
 
     def _clamp(self, pos: QPoint) -> QPoint:
         screen = QGuiApplication.screenAt(pos) or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return pos
         area: QRect = screen.availableGeometry()
         # max() last: if the window is larger than the work area, keep its top-left (and
         # so the title bar, the only drag handle) on screen
@@ -419,7 +424,7 @@ class QueryWindow(QWidget):
         if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
             self.deactivated_at = time.monotonic()
             # delay: a combo-box popup or our own dialogs may be taking focus
-            QTimer.singleShot(150, self._check_deactivated)
+            QTimer.singleShot(150, self, self._check_deactivated)
         super().changeEvent(e)
 
     def _check_deactivated(self) -> None:
@@ -437,7 +442,7 @@ class QueryWindow(QWidget):
     def schedule_fit(self) -> None:
         if self.store.settings.window_auto_height and not self._fit_pending:
             self._fit_pending = True
-            QTimer.singleShot(0, self._fit_height)
+            QTimer.singleShot(0, self, self._fit_height)
 
     def desired_height(self) -> int:
         """Window height that shows all results without scrolling (uncapped)."""
@@ -452,6 +457,8 @@ class QueryWindow(QWidget):
 
     def height_limit(self) -> int:
         screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return max(200, self._height_cap)
         return max(200, min(self._height_cap, screen.availableGeometry().height() - 40))
 
     def _fit_height(self) -> None:
@@ -497,6 +504,7 @@ class QueryWindow(QWidget):
             self.store.save()
 
     def hideEvent(self, e) -> None:  # noqa: N802
+        self._grip_held = False
         self.save_size()
         self.speaker.stop()
         self.hidden.emit()
@@ -544,8 +552,9 @@ class QueryWindow(QWidget):
         self.controller.query(text, self.source, self.target)
 
     def requery(self) -> None:
-        if self.input.toPlainText().strip():
-            self.submit()
+        text = self.input.toPlainText().strip()
+        if text:
+            self.controller.query(text, self.source, self.target, bypass_cache=True)
 
     def swap_languages(self) -> None:
         req = self._last_request
@@ -553,8 +562,12 @@ class QueryWindow(QWidget):
         tgt = self.target if self.target != AUTO else (req.target if req else AUTO)
         if src == AUTO or tgt == AUTO:
             return
-        self.source_combo.setCurrentIndex(self.source_combo.findData(tgt))
-        self.target_combo.setCurrentIndex(self.target_combo.findData(src))
+        src_idx = self.source_combo.findData(tgt)
+        tgt_idx = self.target_combo.findData(src)
+        if src_idx < 0 or tgt_idx < 0:
+            return
+        self.source_combo.setCurrentIndex(src_idx)
+        self.target_combo.setCurrentIndex(tgt_idx)
         self.requery()
 
     def _remove_card(self, sid: str) -> None:
@@ -600,8 +613,6 @@ class QueryWindow(QWidget):
                 card.set_pending()
             else:
                 card.set_loading()
-        if not service_ids:
-            self.detected_label.setText(self.detected_label.text() + tr("（没有启用适用的服务）"))
         self.results_scroll.verticalScrollBar().setValue(0)
 
     def _on_services_updated(self, qid: int, req: QueryRequest, service_ids: list[str],
@@ -610,8 +621,8 @@ class QueryWindow(QWidget):
         if qid != self.controller.current_id:
             return
         self._last_request = req
-        self._show_languages(req)
         self._service_order = list(service_ids)
+        self._show_languages(req)
         added_set = set(added)
         deferred_set = set(deferred)
         self._deferred_services = (self._deferred_services & set(service_ids)) | deferred_set
@@ -630,13 +641,12 @@ class QueryWindow(QWidget):
                     card.set_pending()
                 else:
                     card.set_loading()
-        if not service_ids:
-            self.detected_label.setText(self.detected_label.text() + tr("（没有启用适用的服务）"))
         self._maybe_auto_copy(qid)
 
     def _show_languages(self, req: QueryRequest) -> None:
         prefix = tr("识别为 ") if req.source == AUTO else ""
-        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
+        suffix = tr("（没有启用适用的服务）") if not self._service_order else ""
+        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}{suffix}")
 
     def _on_redetected(self, qid: int, req: QueryRequest) -> None:
         """A translation service corrected the offline language guess (same target)."""
@@ -710,7 +720,7 @@ class QueryWindow(QWidget):
         card = self.cards.get(sid)
         if collapsed:
             items.add(sid)
-            if self.controller.cancel_service(sid):
+            if s.skip_collapsed_services and self.controller.cancel_service(sid):
                 self._deferred_services.add(sid)
                 if card is not None:
                     card.set_pending()

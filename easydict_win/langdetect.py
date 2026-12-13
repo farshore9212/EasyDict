@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 
 # A small set of characters that only exist in Traditional Chinese.
 # (Not exhaustive; good enough to tell zh-Hans from zh-Hant in practice.)
 _TRAD_ONLY = set(
-    "們個這來時會說對從開關學國發後過還應裡麼將與義們頭聽點樣門題問見間長電話認經動體幾"
-    "車書東讓歡氣師買賣讀寫錢產業專實網際傳譯語詞簡繁辦處當號機場華藝劇視習區醫藥壓價"
-    "線圖鐘錯飛鳥龍魚馬髮聲響雲風雙廣張計設論進運還邊遠連達選陽隊雜難顯願類歲歷")
+    "們個這來時會說對從開關學國發後過還應裡麼將與義頭聽點樣門題問見間長電話認經動體幾"
+    "車書東讓歡氣師買賣讀寫錢產業專實網際傳譯語詞簡辦處當號機場華藝劇視習區醫藥壓價"
+    "線圖鐘錯飛鳥龍魚馬髮聲響雲風雙廣張計設論進運邊遠連達選陽隊雜難顯願類歲歷")
 _SIMP_ONLY = set(
     "们个这来时会说对从开关学国发后过还应里么将与义头听点样门题问见间长电话认经动体几"
-    "车书东让欢气师买卖读写钱产业专实网际传译语词简繁办处当号机场华艺剧视习区医药压价"
-    "线图钟错飞鸟龙鱼马发声响云风双广张计设论进运边远连达选阳队杂难显愿类岁历")
+    "车书东让欢气师买卖读写钱产业专实网际传译语词简办处当号机场华艺剧视习区医药压价"
+    "线图钟错飞鸟龙鱼马声响云风双广张计设论进运边远连达选阳队杂难显愿类岁历")
 
 _LATIN_HINTS: list[tuple[str, re.Pattern[str], set[str]]] = [
     ("fr", re.compile(r"[àâæçéèêëîïôœùûüÿ]"), {"le", "la", "les", "est", "et", "un", "une", "des", "je", "vous", "pas", "pour", "dans", "que", "qui", "avec", "sur", "ce"}),
@@ -42,12 +43,20 @@ _CONTEXT_ONLY_HINTS = {"nl"}
 
 def _script_of(ch: str) -> str | None:
     cp = ord(ch)
+    if cp < 0x80:
+        if 0x41 <= cp <= 0x5A or 0x61 <= cp <= 0x7A:
+            return "latin"
+        return None
+    if 0x00C0 <= cp <= 0x024F and cp not in (0x00D7, 0x00F7):
+        return "latin"
+    if 0x1E00 <= cp <= 0x1EFF:
+        return "latin"
+    if 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x2FA1F:
+        return "han"
     if 0x3040 <= cp <= 0x30FF or 0x31F0 <= cp <= 0x31FF:
         return "kana"
     if 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F:
         return "hangul"
-    if 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x2FA1F:
-        return "han"
     if 0x0400 <= cp <= 0x04FF:
         return "cyrillic"
     if 0x0600 <= cp <= 0x06FF or 0x0750 <= cp <= 0x077F:
@@ -89,10 +98,16 @@ def _detect_latin(text: str) -> str:
     # Stop words are only meaningful with some context: single short words such as
     # "do", "no", "die", "van" are far more likely to be English look-ups.
     use_stopwords = len(words) >= 3
-    best, best_score = "en", (sum(1 for w in words if w in _EN_WORDS) * 1.0 if use_stopwords else 0.0)
+    word_counts = Counter(words) if use_stopwords else None
+    is_ascii = lower.isascii()
+    best = "en"
+    best_score = float(sum(word_counts[w] for w in _EN_WORDS if w in word_counts)) if word_counts else 0.0
     for code, diacritics, stopwords in _LATIN_HINTS:
-        score = sum(1 for w in words if w in stopwords) * 1.0 if use_stopwords else 0.0
-        if use_stopwords or code not in _CONTEXT_ONLY_HINTS:
+        score = float(sum(word_counts[w] for w in stopwords if w in word_counts)) if word_counts else 0.0
+        if code in _CONTEXT_ONLY_HINTS:
+            if use_stopwords:
+                score += len(diacritics.findall(lower)) * 0.8
+        elif not is_ascii:
             score += len(diacritics.findall(lower)) * 0.8
         if score > best_score:
             best, best_score = code, score
@@ -113,6 +128,8 @@ def detect(text: str) -> str:
     if len(text) > DETECT_SAMPLE:
         half = DETECT_SAMPLE // 2
         text = text[:half] + "\n" + text[-half:]
+    if text.isascii():
+        return _detect_latin(text) if any(c.isalpha() for c in text) else "en"
     counts: dict[str, int] = {}
     for ch in text:
         s = _script_of(ch)
@@ -121,19 +138,22 @@ def detect(text: str) -> str:
     if not counts:
         return "en"
 
-    # Japanese mixes kana and han; any noticeable kana means Japanese.
+    script = max(counts, key=lambda k: counts[k])
     kana = counts.get("kana", 0)
     han = counts.get("han", 0)
-    if kana and kana * 10 >= (kana + han):
-        return "ja"
-    if counts.get("hangul", 0) >= max(1, han // 2):
-        if counts.get("hangul", 0):
-            return "ko"
+    hangul = counts.get("hangul", 0)
+    latin = counts.get("latin", 0)
 
-    script = max(counts, key=lambda k: counts[k])
+    # Japanese mixes kana and han; any noticeable kana means Japanese, unless another
+    # script dominates (e.g. an English paragraph mentioning one kana character).
+    if kana and script in ("kana", "han", "latin") and kana * 10 >= (kana + han) and (kana + han) * 3 >= latin:
+        return "ja"
+    if hangul and script in ("hangul", "han", "latin") and hangul >= max(1, han // 2) and (hangul + han) * 3 >= latin:
+        return "ko"
+
     # Chinese text often contains latin words; prefer han once it is significant,
     # but only when han or latin dominates (a lone Han char in Russian/Arabic/Thai is not Chinese).
-    if han and script in ("han", "latin") and han * 3 >= counts.get("latin", 0):
+    if han and script in ("han", "latin") and han * 3 >= latin:
         return _chinese_variant(text)
 
     mapping = {

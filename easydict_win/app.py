@@ -17,9 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QBuffer,
-    QByteArray,
-    QIODevice,
     QLibraryInfo,
     QLocale,
     QLockFile,
@@ -29,7 +26,7 @@ from PySide6.QtCore import (
     QTranslator,
     Signal,
 )
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage, QPainter
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -70,8 +67,8 @@ def _server_name() -> str:
     return f"EasydictWin-SingleInstance-{safe}"
 
 
-SERVER_NAME = _server_name()
 PRELOAD_DELAY_MS = 1500
+_LIVE_UI_SETTINGS = frozenset({"window_width", "window_height", "collapsed_services"})
 
 
 class _Bridge(QObject):
@@ -85,29 +82,8 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".ti
 
 
 def image_to_png(img: QImage, max_dim: int = OCR_MAX_DIMENSION) -> bytes:
-    if img.hasAlphaChannel():
-        # OCR engines drop the alpha channel: dark text on a transparent background would turn
-        # into dark text on black. Flatten onto white (pixel rect: ignores the device pixel ratio).
-        flat = QImage(img.width(), img.height(), QImage.Format.Format_RGB32)
-        flat.fill(Qt.GlobalColor.white)
-        painter = QPainter(flat)
-        painter.drawImage(flat.rect(), img)
-        painter.end()
-        img = flat
-    # OCR engines struggle with tiny text: upscale small captures.
-    if img.height() < 80 or img.width() < 120:
-        img = img.scaled(img.width() * 2, img.height() * 2, Qt.AspectRatioMode.KeepAspectRatio,
-                         Qt.TransformationMode.SmoothTransformation)
-    if max(img.width(), img.height()) > max_dim:   # a huge clipboard image, a very wide strip
-        img = img.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio,
-                         Qt.TransformationMode.SmoothTransformation)
-    data = QByteArray()
-    buf = QBuffer(data)
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    # PySide's stubs say ``bytes``, but at runtime only ``str`` is accepted here
-    img.save(buf, "PNG")  # type: ignore[call-overload]
-    buf.close()
-    return bytes(data.data())
+    """Flatten alpha, upscale small captures, clamp max_dim, and encode as PNG bytes."""
+    return ocr.qimage_to_png(img, max_dim=max_dim)
 
 
 class EasydictApp(QObject):
@@ -173,13 +149,13 @@ class EasydictApp(QObject):
         self.apply_settings(initial=True)
         if store.undecryptable:
             names = tr("、").join(dict.fromkeys(service_name(sid, store.settings) for sid, _ in store.undecryptable))
-            QTimer.singleShot(1500, lambda: self.notify(
+            QTimer.singleShot(1500, self, lambda: self.notify(
                 tr("无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}").format(names=names)))
         if not background and store.settings.show_window_on_startup:
-            QTimer.singleShot(0, self.input_translate)
+            QTimer.singleShot(0, self, self.input_translate)
         # Imports must happen on this thread (see BaseService.preload); doing them while
         # the app is idle after launch keeps the first query from freezing the window.
-        QTimer.singleShot(PRELOAD_DELAY_MS, self.preload_services)
+        QTimer.singleShot(PRELOAD_DELAY_MS, self, self.preload_services)
 
     def preload_services(self) -> None:
         if self._quitting:
@@ -213,7 +189,7 @@ class EasydictApp(QObject):
         threading.Thread(target=work, daemon=True).start()
 
     def notify(self, message: str, title: str = APP_NAME) -> None:
-        if self.tray.isVisible():
+        if not self._quitting and self.tray.isVisible():
             self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)
 
     def _hk(self, key: str) -> str:
@@ -307,7 +283,7 @@ class EasydictApp(QObject):
         if not initial:
             if bindings != self._applied_tray_hotkeys:
                 self._build_tray_menu()
-            QTimer.singleShot(0, self.preload_services)  # newly enabled services
+            QTimer.singleShot(0, self, self.preload_services)  # newly enabled services
         if initial or s.launch_at_login != self._applied_autostart:
             autostart.sync(s.launch_at_login)
             self._applied_autostart = s.launch_at_login
@@ -351,14 +327,23 @@ class EasydictApp(QObject):
                 accepted = True
                 old = self.store.settings.to_dict()
                 new: Settings = dlg.result_settings()
+                # Preserve live window geometry & collapsed cards updated while the dialog was open
                 for f in fields(Settings):
+                    if f.name in _LIVE_UI_SETTINGS:
+                        continue
                     setattr(self.store.settings, f.name, getattr(new, f.name))
+                if dlg.removed_services:
+                    self.store.settings.collapsed_services = [
+                        x for x in self.store.settings.collapsed_services if x not in dlg.removed_services
+                    ]
                 self.store.save()
                 self.apply_settings()
                 if old.get("ui_language") != self.store.settings.ui_language:
                     self.notify(tr("界面语言将在重新启动 Easydict 后生效。"))
-                if self._query_settings_changed(old, self.store.settings.to_dict()) and self.window.isVisible():
-                    self.window.requery()
+                if self._query_settings_changed(old, self.store.settings.to_dict()):
+                    self.controller.clear_cache()
+                    if self.window.isVisible():
+                        self.window.requery()
         finally:
             self._settings_open = False
             self.window.suppress_auto_hide = False
@@ -411,6 +396,8 @@ class EasydictApp(QObject):
         }.get(action, lambda: None)()
 
     def input_translate(self) -> None:
+        if self._quitting:
+            return
         self._hide_popup()
         if self.store.settings.clear_input_on_show:
             self.window.clear()
@@ -447,17 +434,19 @@ class EasydictApp(QObject):
         """Translate the clipboard: text as is, an image (bitmap or a copied image file) via OCR."""
         clipboard = QGuiApplication.clipboard()
         mime = clipboard.mimeData()
-        image = QImage()
         urls = mime.urls() if mime is not None and mime.hasUrls() else []
         # A file copied in Explorer also shows up as text (its URL): check for it first.
-        if len(urls) == 1 and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(IMAGE_SUFFIXES):
-            image = QImage(urls[0].toLocalFile())
-        text = clipboard.text().strip() if image.isNull() else ""
+        if len(urls) == 1 and urls[0].isLocalFile():
+            local_path = urls[0].toLocalFile()
+            if local_path.lower().endswith(IMAGE_SUFFIXES) and os.path.isfile(local_path):
+                self._hide_popup()
+                self._ocr_file(local_path, silent=False)
+                return
+        text = clipboard.text().strip()
         if text:
             self._show_for_text(ocr.join_soft_breaks(text))
             return
-        if image.isNull() and mime is not None and mime.hasImage():
-            image = clipboard.image()
+        image = clipboard.image() if mime is not None and mime.hasImage() else QImage()
         if image.isNull():
             self.input_translate()
         else:
@@ -482,7 +471,7 @@ class EasydictApp(QObject):
         self.run_bg(lambda: selection.get_selected_text(restore=restore), done)
 
     def snip_translate(self, silent: bool = False) -> None:
-        if self._snip is not None:
+        if self._snip is not None or self._quitting:
             return
         self._hide_popup()
         was_visible = self.window.isVisible()
@@ -504,10 +493,14 @@ class EasydictApp(QObject):
             if was_visible and not silent:
                 self.window.show_at(None)
 
+        def start_snip() -> None:
+            if not self._quitting and self._snip is session:
+                session.start()
+
         session.finished.connect(finished)
         session.cancelled.connect(cancelled)
         # give the window time to disappear before grabbing the screen
-        QTimer.singleShot(150 if was_visible else 10, session.start)
+        QTimer.singleShot(150 if was_visible else 10, self, start_snip)
 
     def _ocr_image(self, img: QImage, silent: bool) -> None:
         s = self.store.settings
@@ -515,13 +508,27 @@ class EasydictApp(QObject):
         # Windows recognizer (a CJK one wins: it also reads Latin) unless one is chosen.
         engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
         ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
-        order = ocr.ocr_order(engine, langs, language)
-        max_dim = min(OCR_MAX_DIMENSION, ocr.max_image_dimension(OCR_MAX_DIMENSION)) if "windows" in order else OCR_MAX_DIMENSION
-        png = image_to_png(img, max_dim=max_dim)
         self._ocr_seq += 1
         seq = self._ocr_seq
-        self.run_bg(lambda: ocr.recognize(png, engine, langs=langs, merge=merge, language=language),
+        # Pass QImage directly so RapidOCR reads RGB888 without PNG encode/decode and
+        # image prep/scaling runs off the GUI thread.
+        self.run_bg(lambda: ocr.recognize(img, engine, langs=langs, merge=merge, language=language),
                     lambda r: self._ocr_done(r, silent, seq))
+
+    def _ocr_file(self, path: str, silent: bool) -> None:
+        s = self.store.settings
+        engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
+        ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
+        self._ocr_seq += 1
+        seq = self._ocr_seq
+
+        def work() -> str:
+            img = QImage(path)
+            if img.isNull():
+                return ""
+            return ocr.recognize(img, engine, langs=langs, merge=merge, language=language)
+
+        self.run_bg(work, lambda r: self._ocr_done(r, silent, seq))
 
     def _ocr_done(self, result, silent: bool, seq: int | None = None) -> None:
         if seq is not None and seq != self._ocr_seq:
@@ -829,5 +836,6 @@ def main(argv: list[str] | None = None) -> int:
         return qapp.exec()
     finally:
         app._cleanup()
+        ocr.shutdown_rapidocr()
         server.close()
         lock.unlock()

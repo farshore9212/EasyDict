@@ -70,7 +70,7 @@ class YoudaoDictService(BaseService):
         ce = data.get("ce")
         if ec and ec.get("word"):
             w = ec["word"][0] if isinstance(ec["word"], list) else ec["word"]
-            head = _text_of((w.get("return-phrase") or {}).get("l", {}).get("i", "")) or word
+            head = _text_of(((w.get("return-phrase") or {}).get("l") or {}).get("i", "")) or word
             result.word = head
             if w.get("ukphone"):
                 result.phonetics.append(Phonetic(tr("英"), f"/{w['ukphone']}/", voice_url(head, 1)))
@@ -78,9 +78,9 @@ class YoudaoDictService(BaseService):
                 result.phonetics.append(Phonetic(tr("美"), f"/{w['usphone']}/", voice_url(head, 2)))
             if not result.phonetics and w.get("phone"):
                 result.phonetics.append(Phonetic(tr("音标"), f"/{w['phone']}/", voice_url(head, 2)))
-            for group in w.get("trs", []):
-                for item in group.get("tr", []):
-                    raw_i = item.get("l", {}).get("i", [])
+            for group in w.get("trs") or []:
+                for item in (group.get("tr") or []):
+                    raw_i = (item.get("l") or {}).get("i")
                     lines = [raw_i] if isinstance(raw_i, str) else (raw_i or [])
                     for line in lines:
                         text = _text_of(line).strip()
@@ -91,18 +91,18 @@ class YoudaoDictService(BaseService):
                             result.definitions.append(Definition(m.group(1), m.group(2)))
                         else:
                             result.definitions.append(Definition("", text))
-            for wf in w.get("wfs", []) or []:
-                f = wf.get("wf", {})
+            for wf in w.get("wfs") or []:
+                f = wf.get("wf") or {}
                 if f.get("name") and f.get("value"):
                     result.forms.append((f["name"], f["value"]))
-            result.tags = list(ec.get("exam_type", []) or [])
+            result.tags = list(ec.get("exam_type") or [])
         elif ce and ce.get("word"):
             w = ce["word"][0] if isinstance(ce["word"], list) else ce["word"]
             if w.get("phone"):
                 result.phonetics.append(Phonetic(tr("拼音"), w["phone"], lang="zh-Hans", speak_text=word))
-            for group in w.get("trs", []):
-                for item in group.get("tr", []):
-                    entry = item.get("l", {})
+            for group in w.get("trs") or []:
+                for item in (group.get("tr") or []):
+                    entry = item.get("l") or {}
                     en = _text_of(entry.get("i", "")).strip()
                     tran = str(entry.get("#tran", "")).strip()
                     if en:
@@ -110,8 +110,8 @@ class YoudaoDictService(BaseService):
         if result.definitions or result.phonetics:
             return result
         # fall back to web translations
-        for wt in (data.get("web_trans") or {}).get("web-translation", [])[:1]:
-            values = [t.get("value", "") for t in wt.get("trans", []) if t.get("value")]
+        for wt in ((data.get("web_trans") or {}).get("web-translation") or [])[:1]:
+            values = [t.get("value", "") for t in (wt.get("trans") or []) if isinstance(t, dict) and t.get("value")]
             if values:
                 result.translation = "；".join(values[:5])
         return result
@@ -180,14 +180,14 @@ class YoudaoService(BaseService):
             raise ServiceError(tr("有道翻译错误码 {code}").format(code=code))
         lang_pair = str(js.get("l") or "")
         detected = _API_REVERSE.get(lang_pair.split("2", 1)[0]) if "2" in lang_pair else None
-        result = QueryResult(self.id, translation="\n".join(js.get("translation", [])), detected_source=detected)
+        result = QueryResult(self.id, translation="\n".join(js.get("translation") or []), detected_source=detected)
         basic = js.get("basic") or {}
         word = req.text.strip()
         if basic.get("uk-phonetic"):
             result.phonetics.append(Phonetic(tr("英"), f"/{basic['uk-phonetic']}/", voice_url(word, 1), speak_text=word))
         if basic.get("us-phonetic"):
             result.phonetics.append(Phonetic(tr("美"), f"/{basic['us-phonetic']}/", voice_url(word, 2), speak_text=word))
-        for ex in basic.get("explains", []) or []:
+        for ex in basic.get("explains") or []:
             m = _POS_RE.match(ex)
             result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", ex))
         return result

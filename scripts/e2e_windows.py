@@ -863,6 +863,58 @@ def _():
     return info
 
 
+@scenario("app_streaming_markdown_card_and_wheel_scroll")
+def _():
+    from easydict_win.services import QueryResult as QR
+    MOUSEEVENTF_WHEEL = 0x0800
+    a = app()
+    w = a.window
+    store.settings.enabled_services = []
+    a.input_translate()
+    pump(0.2)
+    req = a.controller.make_request("stream test")
+    a.controller.current_id, a.controller.current_request = 1001, req
+    w._on_started(1001, req, ["openai"], [])
+    blocks = [
+        f"### Section {i}\n\nParagraph {i} with **bold** and `code` and <tag>.\nLine two.\n\n- bullet a\n- bullet b"
+        for i in range(18)
+    ]
+    partial_text = ""
+    for b in blocks:
+        partial_text = (partial_text + "\n\n" + b) if partial_text else b
+        w._on_partial(1001, "openai", partial_text)
+        qapp.processEvents()
+    w._on_finished(1001, "openai", QR("openai", translation=partial_text))
+    pump(0.4)
+    card = w.cards["openai"]
+    sb = w.results_scroll.verticalScrollBar()
+    max_scroll = sb.maximum()
+    before_scroll = sb.value()
+    # Real mouse wheel over the _ResultView must scroll QueryWindow.results_scroll
+    center = card.content.mapToGlobal(card.content.rect().center())
+    mouse_move(center.x(), center.y())
+    pump(0.05)
+    for _ in range(3):
+        inp = win32.INPUT()
+        inp.type = 0
+        inp.mi.dwFlags = MOUSEEVENTF_WHEEL
+        inp.mi.mouseData = (-240) & 0xFFFFFFFF
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(win32.INPUT))
+        pump(0.05)
+    after_scroll = sb.value()
+    rendered = card.content.toPlainText()
+    w.hide()
+    info = {
+        "max_scroll": max_scroll,
+        "before_scroll": before_scroll,
+        "after_scroll": after_scroll,
+        "has_sections": "Section 0" in rendered and "Section 17" in rendered,
+        "escaped_tag": "<tag>" in rendered,
+    }
+    assert max_scroll > 0 and after_scroll > before_scroll and info["has_sections"] and info["escaped_tag"], info
+    return info
+
+
 @scenario("ocr_chinese")
 def _():
     from easydict_win.app import image_to_png

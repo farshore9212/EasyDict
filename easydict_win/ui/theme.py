@@ -88,6 +88,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QToolButton:checked {{ background: {p.badge}; }}
     #InputCard, #ResultCard {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 8px; }}
     QPlainTextEdit#InputEdit {{ background: transparent; border: none; selection-background-color: {p.accent}; selection-color: {p.accent_text}; }}
+    QTextBrowser#ResultContent {{ background: transparent; border: none; padding: 0; selection-background-color: {p.accent}; selection-color: {p.accent_text}; }}
     QLabel#Secondary, QLabel#Status {{ color: {p.secondary}; font-size: {font_size - 2}px; }}
     QLabel#ServiceName {{ font-weight: 600; }}
     QLabel#Error {{ color: {p.error}; }}
@@ -106,7 +107,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 3px; min-height: 30px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
-    QLineEdit, QSpinBox, QDoubleSpinBox, QKeySequenceEdit, QPlainTextEdit#Multiline {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 6px; }}
+    QLineEdit, QSpinBox, QDoubleSpinBox, QKeySequenceEdit {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 6px; }}
     QLineEdit:focus, QSpinBox:focus, QKeySequenceEdit:focus {{ border-color: {p.accent}; }}
     QPushButton {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 6px; padding: 5px 14px; }}
     QPushButton:hover {{ border-color: {p.accent}; }}
