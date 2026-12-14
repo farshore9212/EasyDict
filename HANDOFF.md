@@ -49,10 +49,10 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 - Overhaul complete and synced to `main` (code commit `088620e`, Linux & Windows CI run `49109613853` green).
 - Cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
-- **CI artifact storage (2026-12-13, branch `claude/ci-upload-build-manual-only`, PR to
-  `claude/keen-mccarthy-czy855` for the owner to review)**: `Upload build` now runs only on a manual
-  `workflow_dispatch` without `release_tag`, retention 3 days (was every push, 7 days: ~140 MB each on the
-  dev branch, `main` and the tag per release). Not merged yet.
+- **CI artifact storage (PR #2, squash-merged 2026-12-14 as `14e98ef`; `main` not synced yet)**: `Upload
+  build` now runs only on a manual `workflow_dispatch` without `release_tag`, retention 3 days (was every
+  push, 7 days: ~140 MB each on the dev branch, `main` and the tag per release). CI run `49211641537` green
+  on the second attempt (first attempt: e2e `single_instance_messaging` failed, see risks).
 
 ## Key Decisions (durable rules recorded in `AGENTS.md` and `docs/gotchas.md`)
 
@@ -86,3 +86,6 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
   2026-12-12. Likely cause (not verified, the billing API is not reachable from the cloud session): GitHub
   counts storage over the billing month, so space used earlier in December still counts until the cycle
   resets. Uploads are `continue-on-error`; releases are unaffected.
+- Flaky e2e `single_instance_messaging` (2026-12-14, run `49211641537` attempt 1): the second instance's
+  "another instance is running" line reached the console but not the shared `easydict.log` read 1 s later;
+  the same tree passed in three other runs. Probably two processes writing one log file; not investigated.
