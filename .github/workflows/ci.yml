@@ -208,7 +208,9 @@ jobs:
           "installer round trip OK"
 
       # Artifacts are a convenience (the release attaches dist/ directly): a full artifact storage
-      # quota must not fail the job and skip the release.
+      # quota must not fail the job and skip the release. The ~140 MB build is uploaded only on a
+      # manual run without release_tag: uploading it on every branch, main and tag push filled the
+      # account's 0.5 GB Actions storage.
       - name: Upload test reports
         if: always()
         continue-on-error: true
@@ -220,12 +222,13 @@ jobs:
             selftest-*.json
             e2e-report.json
 
-      - name: Upload build
+      - name: Upload build (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == ''
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Easydict-${{ env.VERSION }}-windows
-          retention-days: 7
+          retention-days: 3
           path: |
             dist/*.zip
             dist/*-setup.exe

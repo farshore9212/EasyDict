@@ -137,7 +137,8 @@ recovery and cursor latency while busy, popup focus, in-app shortcuts, single-ca
 screenshot OCR incl. paragraph merging, clipboard images, history window, settings save and layout in both
 languages, encrypted secrets, single instance), 5. PyInstaller build (prints `pip freeze`, checks the exe
 version resource), bundle dependency check and size report, `--selftest` of the packaged exe, 6. zip +
-installer artifacts and an installer round trip (release on `v*` tags).
+installer and an installer round trip (release on `v*` tags; the build is uploaded as an artifact only on a
+manual `workflow_dispatch` without `release_tag`).
 
 After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
 lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
@@ -258,10 +259,11 @@ These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching gro
 
 ### Testing and CI
 
-- The repository's Actions artifact storage quota can fill up (each build artifact is ~140 MB;
-  "Artifact storage quota has been hit" on 2026-11-29). The upload steps in `ci.yml` are
-  `continue-on-error` with short `retention-days`, so a full quota does not fail the job and skip the
-  release (which attaches `dist/` directly, not the artifact).
+- The account's Actions artifact storage is 0.5 GB, shared by all its repositories, and each build
+  artifact is ~140 MB ("Artifact storage quota has been hit" on 2026-11-29 and again in December). So
+  `Upload build` runs only on a manual `workflow_dispatch` without `release_tag` (3-day retention): run
+  the workflow by hand when a test build is needed; releases attach `dist/` directly. Both upload steps
+  are `continue-on-error`, so a full quota never fails the job or skips the release.
 
 - Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
   then run them): several "passing" checks here originally could not fail.

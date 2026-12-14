@@ -49,6 +49,10 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 - Overhaul complete and synced to `main` (code commit `088620e`, Linux & Windows CI run `49109613853` green).
 - Cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
+- **CI artifact storage (2026-12-13, branch `claude/ci-upload-build-manual-only`, PR to
+  `claude/keen-mccarthy-czy855` for the owner to review)**: `Upload build` now runs only on a manual
+  `workflow_dispatch` without `release_tag`, retention 3 days (was every push, 7 days: ~140 MB each on the
+  dev branch, `main` and the tag per release). Not merged yet.
 
 ## Key Decisions (durable rules recorded in `AGENTS.md` and `docs/gotchas.md`)
 
@@ -77,5 +81,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 - Still unverified on real desktop hardware outside CI: Chinese with *Windows* OCR, real responses of API-key
   services, multi-monitor / mixed-DPI setups, Windows 11 rounded frame look, audible playback (including proxied
   online TTS playback), and non-ASCII Windows user profile paths.
-- Repository GitHub Actions artifact storage quota may be full (`continue-on-error: true` on artifact uploads;
-  does not affect job status or tag releases).
+- The account's Actions artifact storage quota was still reported full on 2026-12-13 (all runs that day,
+  incl. tag `v0.2.6`), although only ~0.2 MB of test reports remain after the 29 old builds were deleted on
+  2026-12-12. Likely cause (not verified, the billing API is not reachable from the cloud session): GitHub
+  counts storage over the billing month, so space used earlier in December still counts until the cycle
+  resets. Uploads are `continue-on-error`; releases are unaffected.
