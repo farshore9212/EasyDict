@@ -426,6 +426,16 @@ def _render_png(text, families, px=40, width=None):
 CJK_FONTS = ["Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Micro Hei", "PingFang SC"]
 
 
+def _require_rapidocr_assets():
+    """Skip without the fetched RapidOCRLite library + models (e.g. macOS, which the fetch script does not
+    support); CI fetches them, so there a missing asset stays a failure instead of a silent skip."""
+    import os
+
+    from easydict_win.platform import ocr
+    if not ocr.rapidocr_available() and not os.environ.get("CI"):
+        pytest.skip("RapidOCRLite assets not fetched")
+
+
 def test_rapidocr_reads_chinese_english_and_paragraphs(qapp):
     """The real bundled models, no network (they must not be downloaded)."""
     import socket
@@ -433,6 +443,7 @@ def test_rapidocr_reads_chinese_english_and_paragraphs(qapp):
     from PySide6.QtGui import QFontDatabase
 
     from easydict_win.platform import ocr
+    _require_rapidocr_assets()
     if not any(f in QFontDatabase.families() for f in CJK_FONTS):
         pytest.skip("no CJK font to render the test images")
     real_connect = socket.socket.connect
@@ -464,6 +475,7 @@ def test_rapidocr_imports_nothing_on_the_worker_thread():
     import subprocess
     import sys
     from pathlib import Path
+    _require_rapidocr_assets()
     root = Path(__file__).resolve().parents[1]
     proc = subprocess.run([sys.executable, str(root / "tests" / "scripts" / "ocr_worker_imports.py")],
                           cwd=root, capture_output=True, text=True, timeout=240,

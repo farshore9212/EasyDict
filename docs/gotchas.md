@@ -108,6 +108,8 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   then strict `mbcs`, then UTF-8 fallback.
 - OCR assets are gitignored (`easydict_win/resources/ocr/`) and fetched with SHA256 verification by
   `python scripts/fetch_ocr_assets.py` (cached in CI with `actions/cache@v4`, required by `easydict.spec`).
+  The script only knows `win32/amd64` and `linux/x86_64` (macOS cannot fetch them), so the real-model tests
+  call `_require_rapidocr_assets()` in `tests/test_platform.py`: skip locally, but fail when `CI` is set.
 - OCR language: `ocr.choose_ocr_language([first, second], installed)` prefers an installed CJK
   recognizer (it also reads Latin), else the first installed match, else the Windows profile language.
   It only applies to Windows OCR, whose list shows only recognizers installed on the system.

@@ -68,6 +68,11 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 ## Verification Status
 
+- **2026-12-19, owner's Mac (macOS arm64, uv `.venv` Python 3.12)**: `ruff` clean, `mypy` 0 errors (41 files),
+  `pytest` 315 passed / 6 skipped. The two real-model RapidOCR tests now skip without fetched assets (the fetch
+  script has no macOS build) unless `CI` is set; checked that with `CI=true` they still fail. Test-only change,
+  pushed; CI not yet read for it.
+
 - **Commit `088620e` (CI run `49109613853`, 2026-12-13, ALL GREEN)**:
   - **Linux (`lint-test`, 59 s)**: `ruff` clean, `mypy easydict_win` 0 errors (41 files), `pytest --cov`
     319 passed / 2 skipped (local Linux with `libpulse`: 320 passed / 1 skipped, 80% coverage; 19/19 new
