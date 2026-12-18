@@ -49,7 +49,8 @@ long log. Durable rules, pitfalls and the owner's standing decisions belong in `
 
 - Overhaul complete and synced to `main` (code commit `088620e`, Linux & Windows CI run `49109613853` green).
 - Cut next release (`v0.2.7` / `v0.3.0`) only when explicitly requested by the owner.
-- **CI artifact storage (PR #2, squash-merged 2026-12-14 as `14e98ef`; `main` not synced yet)**: `Upload
+- **CI artifact storage (PR #2, squash-merged 2026-12-14 as `14e98ef`; `main` fast-forwarded to `fb6dee8`
+  on 2026-12-19)**: `Upload
   build` now runs only on a manual `workflow_dispatch` without `release_tag`, retention 3 days (was every
   push, 7 days: ~140 MB each on the dev branch, `main` and the tag per release). CI run `49211641537` green
   on the second attempt (first attempt: e2e `single_instance_messaging` failed, see risks).
