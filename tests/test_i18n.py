@@ -336,26 +336,25 @@ def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lan
     i18n.set_language(lang)
     # Two sizes up from the default 14 px: fonts differ between machines (the first version of
     # this test passed locally and failed by 8 px on CI), so the layout must have room to spare.
-    qapp.setStyleSheet(stylesheet(LIGHT, 16))
-    try:
-        dlg = SettingsDialog(store.settings)
-        qtbot.addWidget(dlg)
-        dlg.show()
-        qtbot.waitExposed(dlg)
-        tabs = dlg.findChildren(QTabWidget)[0]
-        overflow = {}
-        for index in range(tabs.count()):
-            tabs.setCurrentIndex(index)
-            services_tab = index == 2
-            for row in (range(dlg.service_list.count()) if services_tab else [0]):
-                if services_tab:
-                    dlg.service_list.setCurrentRow(row)
-                qapp.processEvents()
-                page = tabs.currentWidget()
-                for area in [page, *page.findChildren(QScrollArea)]:
-                    if isinstance(area, QScrollArea) and area.isVisible() and area.horizontalScrollBar().maximum() > 0:
-                        overflow[(tabs.tabText(index), row)] = area.horizontalScrollBar().maximum()
-        assert not overflow, f"too wide by (px): {overflow}"
-        assert dlg.service_list.horizontalScrollBar().maximum() == 0
-    finally:
-        qapp.setStyleSheet("")
+    # Apply to the dialog instead of toggling qapp.setStyleSheet(""): clearing QApplication's
+    # stylesheet in Qt 6.12 unwraps QStyleSheetStyle and can segfault on later setStyleSheet() calls.
+    dlg = SettingsDialog(store.settings)
+    dlg.setStyleSheet(stylesheet(LIGHT, 16))
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitExposed(dlg)
+    tabs = dlg.findChildren(QTabWidget)[0]
+    overflow = {}
+    for index in range(tabs.count()):
+        tabs.setCurrentIndex(index)
+        services_tab = index == 2
+        for row in (range(dlg.service_list.count()) if services_tab else [0]):
+            if services_tab:
+                dlg.service_list.setCurrentRow(row)
+            qapp.processEvents()
+            page = tabs.currentWidget()
+            for area in [page, *page.findChildren(QScrollArea)]:
+                if isinstance(area, QScrollArea) and area.isVisible() and area.horizontalScrollBar().maximum() > 0:
+                    overflow[(tabs.tabText(index), row)] = area.horizontalScrollBar().maximum()
+    assert not overflow, f"too wide by (px): {overflow}"
+    assert dlg.service_list.horizontalScrollBar().maximum() == 0

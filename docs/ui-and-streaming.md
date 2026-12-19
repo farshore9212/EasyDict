@@ -16,6 +16,9 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
 - `theme.py` applies `* { color: {p.text}; }` globally: any top-level window (`#HistoryWindow`, etc.) or item
   view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from the
   OS theme.
+- **Never clear `QApplication.setStyleSheet("")`** in Qt 6.12 (e.g. in test teardowns): unwrapping the global
+  `QStyleSheetStyle` leaves stale style state that segfaults when a later `qapp.setStyleSheet(...)` runs;
+  apply per-test QSS directly to the target widget (`dlg.setStyleSheet(...)`) instead.
 - `_ResultView(QTextBrowser)` (used for `ResultCard.content` with scrollbars disabled): in Qt 6,
   `QAbstractScrollArea::event` accepts `QEvent::Wheel` even when `wheelEvent()` calls `e.ignore()`. Ignore
   `QEvent::Wheel` in `event()`, `viewportEvent()` (returning `False`), and `wheelEvent()` so mouse-wheel
