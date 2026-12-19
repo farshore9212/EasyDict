@@ -724,3 +724,89 @@ def test_cancel_event_closes_tracked_response_immediately():
         with pytest.raises(Cancelled):
             qctx.check()
 
+
+def test_gemini_endpoint_handles_existing_version_and_option_none_uses_default():
+    s = Settings()
+    s.set_service_option("gemini", "api_key", "k")
+    s.set_service_option("gemini", "model", None)  # explicit null in JSON falls back to default
+    svc = SERVICE_CLASSES["gemini"](s)
+    default_model = next(f.default for f in svc.config_fields if f.key == "model")
+    assert svc.option("model") == default_model
+
+    s.set_service_option("gemini", "model", "gemini-3.5-flash-lite")
+    for base, expected_prefix in [
+        ("https://relay.example/v1beta", "https://relay.example/v1beta/models/"),
+        ("https://relay.example/v1beta/", "https://relay.example/v1beta/models/"),
+        ("https://relay.example/v1", "https://relay.example/v1/models/"),
+        ("https://relay.example/proxy", "https://relay.example/proxy/v1beta/models/"),
+    ]:
+        s.set_service_option("gemini", "base_url", base)
+        assert svc.endpoint().startswith(expected_prefix), (base, svc.endpoint())
+
+
+def test_abort_sync_response_unblocks_stalled_sse_stream_immediately():
+    """Real loopback TCP server stalling mid-SSE: CancelEvent aborts via socket.shutdown without waiting."""
+    import socket
+    import threading
+    import time
+
+    from easydict_win.services.base import CancelEvent, Cancelled
+
+    streaming = threading.Event()
+    release = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = srv.accept()
+            conn.recv(4096)
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+                b'39\r\ndata: {"choices":[{"delta":{"content":"hi"}}]}\n\n\r\n'
+            )
+            streaming.set()
+            release.wait(10)
+            conn.close()
+        except OSError:
+            pass
+
+    server_t = threading.Thread(target=serve, daemon=True)
+    server_t.start()
+
+    cancel = CancelEvent()
+    outcome: list[object] = []
+
+    def worker() -> None:
+        with httpx.Client(timeout=20.0) as client:
+            try:
+                make("ollama", base_url=f"http://127.0.0.1:{port}/v1").run(
+                    SENT, QueryContext(client, cancel_event=cancel)
+                )
+                outcome.append("done")
+            except Cancelled:
+                outcome.append("cancelled")
+            except Exception as e:
+                outcome.append(e)
+
+    worker_t = threading.Thread(target=worker, daemon=True)
+    worker_t.start()
+    try:
+        assert streaming.wait(5), "server never started streaming"
+        time.sleep(0.05)  # let client read first chunk and block on the next read
+        t0 = time.monotonic()
+        cancel.set()
+        worker_t.join(2.0)
+        elapsed = time.monotonic() - t0
+        assert not worker_t.is_alive(), "sync stream worker stayed blocked after cancel"
+        assert outcome == ["cancelled"] and elapsed < 0.8, (outcome, elapsed)
+    finally:
+        release.set()
+        srv.close()
+        server_t.join(2)
+
+

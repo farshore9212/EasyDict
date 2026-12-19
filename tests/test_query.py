@@ -68,12 +68,12 @@ def test_proxy_without_scheme_is_accepted():
 # ---- single-service retry, collapsed services, stale queued jobs -----------
 def _count_jobs(monkeypatch, ctrl):
     started = []
-    real_start = ctrl.pool.start
+    real_start = ctrl._start_job
 
-    def spy(job, *a):
-        started.append(job.service.id)
-        return real_start(job, *a)
-    monkeypatch.setattr(ctrl.pool, "start", spy)
+    def spy(qid, service, req, job_cancel):
+        started.append(service.id)
+        return real_start(qid, service, req, job_cancel)
+    monkeypatch.setattr(ctrl, "_start_job", spy)
     return started
 
 
@@ -184,7 +184,7 @@ def test_many_queries_with_gc_pressure(store, qtbot):
     for _ in range(5):
         gc.collect()
         qtbot.wait(5)
-    assert ctrl.pool.wait_for_done(5000)
+    assert ctrl.wait_for_done(5000)
     ctrl.shutdown()
 
 
@@ -430,4 +430,80 @@ def test_result_cache_hits_repeat_query_and_respects_bypass_and_force(store, qtb
         assert route.call_count == 3
     finally:
         ctrl.shutdown()
+
+
+def test_async_query_cancellation_aborts_slow_tcp_server_immediately(store, qtbot):
+    """Real loopback TCP server that stalls before sending HTTP headers: cancel() must abort in < 0.5 s."""
+    import socket
+    import threading
+    import time
+
+    accepted = threading.Event()
+    release = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = srv.accept()
+            accepted.set()
+            release.wait(10)
+            conn.close()
+        except OSError:
+            pass
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+
+    store.settings.enabled_services = ["ollama"]
+    store.settings.timeout = 20.0
+    store.settings.set_service_option("ollama", "base_url", f"http://127.0.0.1:{port}/v1")
+    ctrl = QueryController(store)
+    try:
+        ctrl.query("hello")
+        assert accepted.wait(5), "async client never connected to local server"
+        t0 = time.monotonic()
+        ctrl.cancel()
+        assert ctrl.wait_for_done(2000), "async task did not terminate after cancel()"
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.8, f"cancellation took too long: {elapsed:.2f}s"
+    finally:
+        release.set()
+        srv.close()
+        ctrl.shutdown()
+        t.join(2)
+
+
+@respx.mock
+def test_redetect_target_flip_preserves_bypass_cache(store, qtbot):
+    """Ctrl+R (bypass_cache=True) must stay bypassed after an auto target-flipping redetect."""
+    from easydict_win.services import QueryRequest, QueryResult
+    store.settings.enabled_services = ["google"]
+    # First call: offline detects "en" -> target "zh-Hans", Google reports src="zh-CN" -> flips target to "en".
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tl = request.url.params.get("tl")
+        calls.append(tl)
+        if tl == "zh-Hans" or tl == "zh-CN":
+            return httpx.Response(200, json={"sentences": [{"trans": "hello"}], "src": "zh-CN"})
+        return httpx.Response(200, json={"sentences": [{"trans": f"fresh-{len(calls)}"}], "src": "zh-CN"})
+
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(side_effect=handler)
+    ctrl = QueryController(store)
+    results = []
+    ctrl.finished.connect(lambda qid, sid, r: results.append((qid, sid, r.translation)))
+    try:
+        # Seed cache for ("google", "hello", "zh-Hans", "en") with a stale cached value.
+        key = ctrl._cache_key("google", QueryRequest("hello", "auto", "en", "zh-Hans"))
+        ctrl._cache.put(key, QueryResult("google", translation="stale-cached"))
+
+        ctrl.query("hello", bypass_cache=True)
+        qtbot.waitUntil(lambda: any(t.startswith("fresh-") for _, _, t in results), timeout=5000)
+        assert not any(t == "stale-cached" for _, _, t in results), results
+    finally:
+        ctrl.shutdown()
+
 

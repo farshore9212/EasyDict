@@ -313,3 +313,51 @@ def test_from_dict_validates_enums_languages_and_ordered_enabled_keeps_unlisted(
     s2 = Settings(service_order=["google"], enabled_services=["deepl", "google"])
     assert s2.ordered_enabled_services() == ["google", "deepl"]
 
+
+def test_load_retries_permission_error_preserves_file_and_sets_posix_mode(tmp_path, monkeypatch):
+    import os
+    import stat
+    from pathlib import Path
+
+    store = ConfigStore(tmp_path)
+    store.settings.font_size = 18
+    store.settings.popup_ignored_apps = ["WindowsTerminal.exe", "mstsc.exe"]
+    assert store.save() is True
+    if os.name != "nt":
+        assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+
+    # Transient PermissionError on load retries and recovers without backing up/wiping config.json
+    orig_read_text = Path.read_text
+    calls = {"n": 0}
+
+    def flaky_read(self, *args, **kwargs):
+        if self == store.path:
+            calls["n"] += 1
+            if calls["n"] < 2:
+                raise PermissionError("locked by antivirus")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+    loaded = ConfigStore(tmp_path)
+    assert calls["n"] == 2
+    assert loaded.settings.font_size == 18
+    assert loaded.settings.popup_ignored_apps == ["WindowsTerminal.exe", "mstsc.exe"]
+    assert not store.path.with_suffix(".json.bak").exists()
+
+    # Persistent PermissionError must NOT move or wipe config.json
+    def always_locked(self, *args, **kwargs):
+        if self == store.path:
+            raise PermissionError("permanently locked")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", always_locked)
+    fallback = ConfigStore(tmp_path)
+    assert fallback.settings.font_size == Settings().font_size
+    assert store.path.exists()
+    assert not store.path.with_suffix(".json.bak").exists()
+
+    # Normalized popup_ignored_apps strips whitespace and deduplicates
+    s3 = Settings.from_dict({"popup_ignored_apps": ["  WindowsTerminal.exe ", "", "WindowsTerminal.exe", 123, "mstsc.exe"]})
+    assert s3.popup_ignored_apps == ["WindowsTerminal.exe", "mstsc.exe"]
+
+

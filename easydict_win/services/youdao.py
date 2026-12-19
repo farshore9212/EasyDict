@@ -12,6 +12,7 @@ from ..i18n import N_, tr
 from ..langdetect import is_word_like
 from ..languages import is_chinese
 from .base import (
+    AsyncQueryContext,
     BaseService,
     ConfigField,
     Definition,
@@ -20,6 +21,8 @@ from .base import (
     QueryRequest,
     QueryResult,
     ServiceError,
+    araise_for_status,
+    builtin_sync_query,
     raise_for_status,
 )
 
@@ -56,13 +59,23 @@ class YoudaoDictService(BaseService):
     def supports(self, req: QueryRequest) -> bool:
         return True
 
+    def _finish(self, word: str, data: dict) -> QueryResult:
+        result = self.parse(word, data)
+        result.link = f"https://dict.youdao.com/result?word={quote(word)}&lang=en"
+        return result
+
+    @builtin_sync_query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         word = req.text.strip()
         resp = ctx.http.get("https://dict.youdao.com/jsonapi", params={"q": word, "le": "eng"})
         raise_for_status(resp)
-        result = self.parse(word, resp.json())
-        result.link = f"https://dict.youdao.com/result?word={quote(word)}&lang=en"
-        return result
+        return self._finish(word, resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        word = req.text.strip()
+        resp = await ctx.http.get("https://dict.youdao.com/jsonapi", params={"q": word, "le": "eng"})
+        await araise_for_status(resp)
+        return self._finish(word, resp.json())
 
     def parse(self, word: str, data: dict) -> QueryResult:
         result = QueryResult(self.id, word=word)
@@ -162,17 +175,16 @@ class YoudaoService(BaseService):
         ConfigField("app_secret", N_("应用密钥"), kind="secret", required=True),
     ]
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+    def _data(self, req: QueryRequest) -> dict[str, str]:
         app_key, app_secret = self.option("app_key"), self.option("app_secret")
         salt, curtime = uuid.uuid4().hex, str(int(time.time()))
-        data = {
+        return {
             "q": req.text, "from": self.lang(req.source), "to": self.lang(req.target),
             "appKey": app_key, "salt": salt, "curtime": curtime, "signType": "v3",
             "sign": youdao_sign(app_key, app_secret, req.text, salt, curtime),
         }
-        resp = ctx.http.post("https://openapi.youdao.com/api", data=data)
-        raise_for_status(resp)
-        js = resp.json()
+
+    def _parse(self, req: QueryRequest, js: dict) -> QueryResult:
         code = str(js.get("errorCode", ""))
         if code != "0":
             if code in _ERRORS:
@@ -191,3 +203,14 @@ class YoudaoService(BaseService):
             m = _POS_RE.match(ex)
             result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", ex))
         return result
+
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        resp = ctx.http.post("https://openapi.youdao.com/api", data=self._data(req))
+        raise_for_status(resp)
+        return self._parse(req, resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        resp = await ctx.http.post("https://openapi.youdao.com/api", data=self._data(req))
+        await araise_for_status(resp)
+        return self._parse(req, resp.json())

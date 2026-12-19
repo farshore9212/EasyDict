@@ -6,7 +6,18 @@ import hashlib
 import random
 
 from ..i18n import N_, tr
-from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
+from .base import (
+    AsyncQueryContext,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    araise_for_status,
+    builtin_sync_query,
+    raise_for_status,
+)
 
 _MAP = {
     "zh-Hans": "zh", "zh-Hant": "cht", "en": "en", "ja": "jp", "ko": "kor", "fr": "fra", "de": "de",
@@ -39,18 +50,29 @@ class BaiduService(BaseService):
         ConfigField("secret", N_("密钥"), kind="secret", required=True),
     ]
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+    def _params(self, req: QueryRequest) -> dict[str, str]:
         appid, secret = self.option("app_id"), self.option("secret")
         salt = str(random.randint(32768, 65536))
-        params = {
+        return {
             "q": req.text, "from": self.lang(req.source), "to": self.lang(req.target),
             "appid": appid, "salt": salt, "sign": baidu_sign(appid, req.text, salt, secret),
         }
-        resp = ctx.http.post("https://fanyi-api.baidu.com/api/trans/vip/translate", data=params)
-        raise_for_status(resp)
-        js = resp.json()
+
+    def _parse(self, js: dict) -> QueryResult:
         if "error_code" in js and str(js["error_code"]) != "52000":
             code = str(js["error_code"])
-            raise ServiceError(tr("百度翻译错误 {code}：{message}").format(code=code, message=tr(_ERRORS[code]) if code in _ERRORS else js.get('error_msg', '')))
+            raise ServiceError(tr("百度翻译错误 {code}：{message}").format(
+                code=code, message=tr(_ERRORS[code]) if code in _ERRORS else js.get("error_msg", "")))
         text = "\n".join(item["dst"] for item in js["trans_result"])
         return QueryResult(self.id, translation=text, detected_source=_REVERSE.get(js.get("from", "")))
+
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        resp = ctx.http.post("https://fanyi-api.baidu.com/api/trans/vip/translate", data=self._params(req))
+        raise_for_status(resp)
+        return self._parse(resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        resp = await ctx.http.post("https://fanyi-api.baidu.com/api/trans/vip/translate", data=self._params(req))
+        await araise_for_status(resp)
+        return self._parse(resp.json())

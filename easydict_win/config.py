@@ -90,6 +90,7 @@ class Settings:
     mouse_select_translate: bool = True     # show the floating query icon after selecting text
     popup_query_on_hover: bool = True       # icon triggers on hover (otherwise on click)
     popup_require_text_cursor: bool = True  # only after selecting where the cursor is the text I-beam
+    popup_ignored_apps: list[str] = field(default_factory=list)  # process names where mouse popup is suppressed
     auto_query_ocr: bool = True
     auto_copy_ocr_text: bool = False
     auto_copy_first_result: bool = False
@@ -175,7 +176,10 @@ class Settings:
                         log.warning("ignoring bad config value %s=%r", key, value)
                         continue
                 elif isinstance(default, list):
-                    value = list(dict.fromkeys(x for x in value if isinstance(x, str)))
+                    if key == "popup_ignored_apps":
+                        value = list(dict.fromkeys(x.strip() for x in value if isinstance(x, str) and x.strip()))
+                    else:
+                        value = list(dict.fromkeys(x for x in value if isinstance(x, str)))
                 elif key == "service_options":
                     value = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, dict)}
             if key in _VALID_ENUMS and value not in _VALID_ENUMS[key]:
@@ -221,21 +225,43 @@ class ConfigStore:
             # report undecryptable ones only once (their ciphertext is in the backup)
             self.save()
 
+    def _backup_corrupt(self) -> None:
+        try:
+            self.path.replace(self.path.with_suffix(".json.bak"))
+        except OSError:
+            pass
+
     def load(self) -> Settings:
         settings = Settings()
+        raw: str | None = None
+        for attempt in range(3):
+            try:
+                # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
+                raw = self.path.read_text(encoding="utf-8-sig")
+                break
+            except FileNotFoundError:
+                return settings
+            except PermissionError:
+                if attempt == 2:
+                    log.exception("cannot read %s after retries; leaving file untouched", self.path)
+                    return Settings()
+                time.sleep(0.02 * (attempt + 1))
+            except UnicodeDecodeError:  # corrupt file: keep a backup and start fresh
+                log.exception("corrupt encoding in %s", self.path)
+                self._backup_corrupt()
+                return Settings()
+            except OSError:
+                log.exception("failed to read %s; leaving file untouched", self.path)
+                return Settings()
+        if raw is None:
+            return settings
         try:
-            # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
-            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
+            data = json.loads(raw)
             if isinstance(data, dict):
                 settings = Settings.from_dict(data)
-        except FileNotFoundError:
-            return settings
-        except Exception:  # corrupt file: keep a backup and start fresh
-            log.exception("failed to read %s", self.path)
-            try:
-                self.path.replace(self.path.with_suffix(".json.bak"))
-            except OSError:
-                pass
+        except json.JSONDecodeError:  # corrupt JSON: keep a backup and start fresh
+            log.exception("corrupt JSON in %s", self.path)
+            self._backup_corrupt()
             return Settings()
         try:  # a problem here must not be mistaken for a corrupt file (which would reset everything)
             self._decrypt(settings)
@@ -308,6 +334,11 @@ class ConfigStore:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 data = self._encrypted(self.settings.to_dict())
                 tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                if os.name != "nt":
+                    try:
+                        os.chmod(tmp, 0o600)
+                    except OSError:
+                        pass
                 for attempt in range(3):
                     try:
                         os.replace(tmp, self.path)

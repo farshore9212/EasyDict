@@ -262,7 +262,7 @@ class HistoryStore:
     def search(self, query: str = "", favorites_only: bool = False, limit: int = 500) -> list[HistoryEntry]:
         query = query.strip()
         # FTS5 trigram handles >= 3-char substring searches in O(matches) instead of scanning all rows.
-        if query and self._has_fts and len(query) >= 3:
+        if query and self._has_fts and len(query) >= 3 and "\x00" not in query:
             fts_query = '"' + query.replace('"', '""') + '"'
             fav_clause = " AND h.favorite = 1" if favorites_only else ""
             cols = ", ".join(f"h.{c.strip()}" for c in _COLUMNS.split(","))
@@ -272,7 +272,10 @@ class HistoryStore:
                 f"WHERE history_fts MATCH ?{fav_clause} "
                 f"ORDER BY h.updated DESC, h.id DESC LIMIT ?"
             )
-            return [_entry(r) for r in self._db.execute(sql, (fts_query, limit))]
+            try:
+                return [_entry(r) for r in self._db.execute(sql, (fts_query, limit))]
+            except sqlite3.OperationalError:
+                log.warning("FTS5 search failed for query %r; falling back to LIKE", query, exc_info=True)
         where, params = [], []
         if query:
             pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

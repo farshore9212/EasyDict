@@ -278,6 +278,9 @@ EN: dict[str, str] = {
     "Windows 系统 OCR": "Windows OCR",
     " 条": " entries",
     "历史记录上限": "History size",
+    "划词忽略应用": "Ignore popup apps",
+    "进程名用逗号分隔，例如 WindowsTerminal.exe, mstsc.exe":
+        "Comma-separated executables, e.g. WindowsTerminal.exe, mstsc.exe",
     "留空使用系统代理，例如 http://127.0.0.1:7890": "Empty = system proxy; e.g. http://127.0.0.1:7890",
     "网络代理": "Proxy",
     " 秒": " s",

@@ -577,3 +577,142 @@ def test_snip_translate_after_quit_does_not_open_overlays(app, qtbot, monkeypatc
     qtbot.wait(60)
     assert started == []
 
+
+def test_open_history_hides_or_demotes_query_window_and_restores_topmost(app, monkeypatch):
+    from easydict_win.platform import win32
+
+    topmost_calls: list[bool] = []
+    monkeypatch.setattr(win32, "set_topmost", lambda _hwnd, flag: topmost_calls.append(flag))
+
+    # Unpinned QueryWindow with hide_on_deactivate=True hides when HistoryWindow opens
+    app.store.settings.hide_on_deactivate = True
+    app.window.set_pinned(False)
+    app.window.show_at(None)
+    assert app.window.isVisible()
+    app.open_history()
+    assert not app.window.isVisible() and topmost_calls == []
+    assert app.history_window is not None
+    app.history_window.close()
+
+    # Pinned QueryWindow stays visible but temporarily drops topmost until HistoryWindow closes
+    app.window.set_pinned(True)
+    app.window.show_at(None)
+    app.open_history()
+    assert app.window.isVisible() and topmost_calls == [False]
+    app.history_window.close()
+    assert topmost_calls == [False, True]
+    app.window.set_pinned(False)
+    app.window.hide()
+
+
+def test_on_gesture_suppresses_fullscreen_and_ignored_apps(app, monkeypatch):
+    from easydict_win.platform import win32
+
+    app.store.settings.mouse_select_translate = True
+    app.store.settings.popup_require_text_cursor = False
+    app.store.settings.popup_ignored_apps = ["WindowsTerminal.exe"]
+
+    # Fullscreen window suppresses popup
+    monkeypatch.setattr(win32, "root_window_at", lambda x, y: (100, (0, 0, 1920, 1080), 42))
+    monkeypatch.setattr(win32, "is_fullscreen_window", lambda hwnd: True)
+    app.on_gesture(50, 50, True)
+    assert not app._popup_timer.isActive()
+
+    # Ignored process name suppresses popup
+    monkeypatch.setattr(win32, "is_fullscreen_window", lambda hwnd: False)
+    monkeypatch.setattr(win32, "process_name", lambda pid: "windowsterminal.exe")
+    app.on_gesture(50, 50, True)
+    assert not app._popup_timer.isActive()
+
+    # Normal app allows popup
+    monkeypatch.setattr(win32, "process_name", lambda pid: "notepad.exe")
+    app.on_gesture(50, 50, True)
+    assert app._popup_timer.isActive()
+    app._popup_timer.stop()
+
+
+def test_run_bg_swallows_bridge_runtime_error_and_deferred_file_logging(app, monkeypatch, tmp_path):
+    import logging
+    import threading
+    from logging.handlers import RotatingFileHandler
+
+    from easydict_win import app as app_module
+
+    # Bridge signal raising RuntimeError during teardown must not bubble out of daemon thread
+    errors: list[BaseException] = []
+    orig_hook = threading.excepthook
+    threading.excepthook = lambda args: errors.append(args.exc_value)
+    try:
+        class DeadBridge:
+            class _Sig:
+                def emit(self, *_a):
+                    raise RuntimeError("C++ object already deleted")
+
+            call = _Sig()
+
+        monkeypatch.setattr(app, "_bridge", DeadBridge())
+        done_evt = threading.Event()
+
+        def work():
+            done_evt.set()
+            return "val"
+
+        app.run_bg(work, lambda _v: None)
+        assert done_evt.wait(2)
+        import time
+        time.sleep(0.05)
+        assert errors == []
+    finally:
+        threading.excepthook = orig_hook
+
+    # setup_logging(..., file_logging=False) creates no log file until enable_file_logging()
+    monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path / "logtest"))
+    root = logging.getLogger()
+    saved_handlers = list(root.handlers)
+    try:
+        root.handlers.clear()
+        app_module.setup_logging(verbose=False, file_logging=False)
+        assert not (tmp_path / "logtest" / "logs" / "easydict.log").exists()
+        assert not any(isinstance(h, RotatingFileHandler) for h in root.handlers)
+        app_module.enable_file_logging(verbose=False)
+        assert (tmp_path / "logtest" / "logs" / "easydict.log").exists()
+        assert any(isinstance(h, RotatingFileHandler) for h in root.handlers)
+    finally:
+        for h in list(root.handlers):
+            if h not in saved_handlers:
+                root.removeHandler(h)
+                h.close()
+        root.handlers[:] = saved_handlers
+
+
+def test_clipboard_translate_missing_image_file_stats_off_gui_thread(app, qtbot, monkeypatch, tmp_path):
+    import os
+    import threading
+
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QGuiApplication
+
+    gui_tid = threading.get_ident()
+    stat_threads: list[int] = []
+    orig_isfile = os.path.isfile
+
+    def spy_isfile(p):
+        stat_threads.append(threading.get_ident())
+        return orig_isfile(p)
+
+    queried: list[str] = []
+    monkeypatch.setattr(os.path, "isfile", spy_isfile)
+    monkeypatch.setattr(app.window, "query", lambda text: queried.append(text))
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "missing.png"))])
+    mime.setText("fallback words")
+    clipboard = QGuiApplication.clipboard()
+    clipboard.setMimeData(mime)
+    app.clipboard_translate()
+    qtbot.waitUntil(lambda: queried == ["fallback words"], timeout=3000)
+    assert stat_threads and all(tid != gui_tid for tid in stat_threads)
+    clipboard.clear()
+    app.window.hide()
+
+

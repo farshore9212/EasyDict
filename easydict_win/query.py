@@ -1,7 +1,15 @@
-"""Runs a query against all enabled services concurrently (worker threads)."""
+"""Runs a query against all enabled services concurrently.
+
+Native async services run as ``asyncio.Task``s on a single dedicated background I/O thread
+(``AsyncLoopThread`` + shared ``httpx.AsyncClient``), allowing clean cancellation at any
+stage (DNS, TCP, TLS, response headers, streaming or non-streaming body) without spawning
+per-service OS threads or closing sockets cross-thread. Custom/monkeypatched sync services
+fall back transparently to :class:`WorkerPool`.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import itertools
 import json
@@ -15,13 +23,20 @@ from typing import Any, Protocol
 import httpx
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import __version__
 from .config import ConfigStore
 from .i18n import language, tr
 from .langdetect import detect
 from .languages import AUTO, pick_target
-from .net import loopback_bypass_mounts, normalize_proxy
+from .net import (
+    AsyncLoopThread,
+    build_async_http_client,
+    loopback_bypass_mounts,
+    normalize_proxy,
+    preload_async_http,
+    user_agent,
+)
 from .services import (
+    AsyncQueryContext,
     BaseService,
     CancelEvent,
     Cancelled,
@@ -30,6 +45,7 @@ from .services import (
     QueryResult,
     ServiceError,
     service_class,
+    supports_native_async,
 )
 
 log = logging.getLogger(__name__)
@@ -83,7 +99,7 @@ def build_http_client(proxy: str, timeout: float, transport: httpx.BaseTransport
         mounts=mounts,
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
         follow_redirects=True,
-        headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Easydict-Win/{__version__}"},
+        headers={"User-Agent": user_agent()},
     )
 
 
@@ -188,7 +204,7 @@ class _Job:
 
     def _on_partial(self, text: str) -> None:
         if not self.cancel.is_set():
-            self.controller._job_event.emit(self.cancel, "partial", self.qid, self.service.id, text)
+            self.controller._emit_job_event(self.cancel, "partial", self.qid, self.service.id, text)
 
     def run(self) -> None:
         sid = self.service.id
@@ -198,7 +214,7 @@ class _Job:
             http = self.controller.http()
         except Exception as e:  # invalid proxy URL (ValueError, httpx.InvalidURL), missing SOCKS support...
             if not self.cancel.is_set():
-                self.controller._job_event.emit(
+                self.controller._emit_job_event(
                     self.cancel, "failed", self.qid, sid, tr("代理设置无效：{e}").format(e=e))
             return
         try:
@@ -208,16 +224,16 @@ class _Job:
             return
         except ServiceError as e:
             if not self.cancel.is_set():
-                self.controller._job_event.emit(self.cancel, "failed", self.qid, sid, str(e))
+                self.controller._emit_job_event(self.cancel, "failed", self.qid, sid, str(e))
             return
         except Exception as e:  # never let a worker crash silently (e.g. a bad proxy URL)
             log.exception("service %s crashed", sid)
             if not self.cancel.is_set():
-                self.controller._job_event.emit(
+                self.controller._emit_job_event(
                     self.cancel, "failed", self.qid, sid, tr("内部错误：{e!r}").format(e=e))
             return
         if not self.cancel.is_set():
-            self.controller._job_event.emit(self.cancel, "finished", self.qid, sid, result)
+            self.controller._emit_job_event(self.cancel, "finished", self.qid, sid, result)
 
 
 class QueryController(QObject):
@@ -234,13 +250,16 @@ class QueryController(QObject):
     _job_event = Signal(object, str, int, str, object)
 
     #: selftest/tests inject an ``httpx.MockTransport`` here
-    transport: httpx.BaseTransport | None = None
+    transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None
 
     def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
-        # Superseded jobs blocked in connect/read keep their thread until they time out,
-        # so leave plenty of headroom for the newest query's services.
+        # Primary I/O path: one daemon asyncio thread + shared httpx.AsyncClient.
+        self._async = AsyncLoopThread(name="query-io")
+        self._async_cond = threading.Condition()
+        self._async_outstanding = 0
+        # Fallback pool for custom/monkeypatched sync services.
         self.pool = WorkerPool(32)
         self._ids = itertools.count(1)
         self._cancel: CancelEvent | None = None
@@ -249,8 +268,12 @@ class QueryController(QObject):
         self._http: httpx.Client | None = None
         self._http_key: tuple | None = None
         self._http_error: tuple[tuple, Exception] | None = None
+        self._async_http: httpx.AsyncClient | None = None
+        self._async_http_key: tuple | None = None
+        self._async_http_error: tuple[tuple, Exception] | None = None
         self._http_lock = threading.Lock()
         self._stale_clients: list[tuple[threading.Timer, httpx.Client]] = []
+        self._stale_async_clients: list[tuple[threading.Timer, httpx.AsyncClient]] = []
         self._cache = _ResultCache()
         self._job_cache_keys: dict[tuple[int, str], tuple[Any, ...]] = {}
         self.current_id = 0
@@ -262,12 +285,25 @@ class QueryController(QObject):
         self._ran: set[str] = set()  # services started for the current query
         self._bypass_cache = False
         self._warned_http_key: tuple | None = None
+        self._shutting_down = False
         self._job_event.connect(self._on_job_event)
         self.finished.connect(self._maybe_redetect)
         self.warm_up()
 
+    @property
+    def async_runner(self) -> AsyncLoopThread:
+        return self._async
+
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    def _emit_job_event(self, cancel: CancelEvent, kind: str, qid: int, sid: str, payload: Any) -> None:
+        if self._shutting_down or cancel.is_set():
+            return
+        try:
+            self._job_event.emit(cancel, kind, qid, sid, payload)
+        except RuntimeError:  # controller QObject destroyed during teardown
+            pass
 
     def _cache_key(self, service_id: str, req: QueryRequest) -> tuple[Any, ...]:
         opts = self.store.settings.service_options.get(service_id)
@@ -293,10 +329,11 @@ class QueryController(QObject):
             self.failed.emit(qid, sid, payload)
 
     def warm_up(self) -> None:
-        """Build the HTTP client on this (GUI) thread so its lazy imports (httpcore,
-        certifi, socksio...) never run first on a worker thread; see BaseService.preload."""
+        """Build the async HTTP client on this (GUI) thread so lazy imports (asyncio, anyio,
+        httpcore, certifi, socksio...) never run first on a worker thread; see BaseService.preload."""
+        preload_async_http()
         try:
-            self.http()
+            self.async_http()
         except Exception as e:  # bad proxy: each job reports the error itself
             s = self.store.settings
             key = (s.proxy, s.timeout)
@@ -304,37 +341,69 @@ class QueryController(QObject):
                 self._warned_http_key = key
                 log.warning("could not create the HTTP client (proxy %r): %s", s.proxy, e)
                 # still load the transport modules here, or a later job would import them on a worker
-                build_http_client("", 5, self.transport).close()
+                build_http_client("", 5, None).close()
 
     # ------------------------------------------------------------------ http
     def http(self) -> httpx.Client:
         s = self.store.settings
-        key = (s.proxy, s.timeout)
+        transport = self.transport if isinstance(self.transport, httpx.BaseTransport) else None
+        key = (s.proxy, s.timeout, id(transport))
         with self._http_lock:
             if self._http is None or key != self._http_key:
                 if self._http_error is not None and self._http_error[0] == key:
                     raise self._http_error[1]
                 old = self._http
                 try:
-                    self._http = build_http_client(s.proxy, s.timeout, self.transport)  # may raise on a bad proxy
+                    self._http = build_http_client(s.proxy, s.timeout, transport)  # may raise on a bad proxy
                 except Exception as e:
                     self._http_error = (key, e)
                     raise
                 self._http_error = None
                 self._http_key = key
                 if old is not None:
-                    # close later; in-flight requests (LLM streams up to 180 s) may still use it
+                    # close later; in-flight sync requests may still use it
                     t = threading.Timer(300, self._close_stale, args=(old,))
                     t.daemon = True
                     self._stale_clients.append((t, old))
                     t.start()
             return self._http
 
+    def async_http(self) -> httpx.AsyncClient:
+        s = self.store.settings
+        transport = self.transport if isinstance(self.transport, httpx.AsyncBaseTransport) else None
+        key = (s.proxy, s.timeout, id(transport))
+        with self._http_lock:
+            if self._async_http is None or key != self._async_http_key:
+                if self._async_http_error is not None and self._async_http_error[0] == key:
+                    raise self._async_http_error[1]
+                old = self._async_http
+                try:
+                    self._async_http = build_async_http_client(s.proxy, s.timeout, transport)
+                except Exception as e:
+                    self._async_http_error = (key, e)
+                    raise
+                self._async_http_error = None
+                self._async_http_key = key
+                if old is not None:
+                    t = threading.Timer(300, self._close_stale_async, args=(old,))
+                    t.daemon = True
+                    self._stale_async_clients.append((t, old))
+                    t.start()
+            return self._async_http
+
     def _close_stale(self, client: httpx.Client) -> None:
         with self._http_lock:
             self._stale_clients = [(t, c) for t, c in self._stale_clients if c is not client]
         try:
             client.close()
+        except Exception:
+            pass
+
+    def _close_stale_async(self, client: httpx.AsyncClient) -> None:
+        with self._http_lock:
+            self._stale_async_clients = [(t, c) for t, c in self._stale_async_clients if c is not client]
+        try:
+            self._async.submit(client.aclose())
         except Exception:
             pass
 
@@ -368,7 +437,7 @@ class QueryController(QObject):
         return classes
 
     def _dispatch(self, req: QueryRequest, *, bypass_cache: bool = False) -> int:
-        # Jobs of the previous query that have not started yet are dropped outright,
+        # Sync jobs of the previous query that have not started yet are dropped outright,
         # so stalled requests cannot keep the pool busy for the new query.
         self.pool.clear()
         qid = next(self._ids)
@@ -404,6 +473,75 @@ class QueryController(QObject):
             return True
         return False
 
+    def _start_job(self, qid: int, service: BaseService, req: QueryRequest, job_cancel: CancelEvent) -> None:
+        can_async = (
+            supports_native_async(type(service))
+            and (self.transport is None or isinstance(self.transport, httpx.AsyncBaseTransport))
+        )
+        if not can_async:
+            self.pool.start(_Job(self, qid, service, req, job_cancel))
+            return
+
+        with self._async_cond:
+            self._async_outstanding += 1
+
+        async def _run() -> None:
+            sid = service.id
+            try:
+                if job_cancel.is_set():
+                    return
+                try:
+                    http = self.async_http()
+                except Exception as e:
+                    if not job_cancel.is_set():
+                        self._emit_job_event(job_cancel, "failed", qid, sid, tr("代理设置无效：{e}").format(e=e))
+                    return
+
+                def on_partial(text: str) -> None:
+                    if not job_cancel.is_set():
+                        self._emit_job_event(job_cancel, "partial", qid, sid, text)
+
+                ctx = AsyncQueryContext(http, job_cancel, on_partial, partial_interval=_PARTIAL_INTERVAL)
+                try:
+                    result = await service.run_async(req, ctx)
+                except (Cancelled, asyncio.CancelledError):
+                    return
+                except ServiceError as e:
+                    if not job_cancel.is_set():
+                        self._emit_job_event(job_cancel, "failed", qid, sid, str(e))
+                    return
+                except Exception as e:
+                    log.exception("service %s crashed", sid)
+                    if not job_cancel.is_set():
+                        self._emit_job_event(job_cancel, "failed", qid, sid, tr("内部错误：{e!r}").format(e=e))
+                    return
+                if not job_cancel.is_set():
+                    self._emit_job_event(job_cancel, "finished", qid, sid, result)
+            finally:
+                with self._async_cond:
+                    self._async_outstanding -= 1
+                    self._async_cond.notify_all()
+
+        try:
+            fut = self._async.submit(_run())
+        except RuntimeError:
+            with self._async_cond:
+                self._async_outstanding -= 1
+                self._async_cond.notify_all()
+            return
+        job_cancel.on_cancel(fut.cancel)
+
+    def wait_for_done(self, timeout_ms: int) -> bool:
+        """Wait until all active async and sync service jobs finish."""
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        with self._async_cond:
+            ok_async = self._async_cond.wait_for(
+                lambda: self._async_outstanding <= 0, max(0.0, deadline - time.monotonic()),
+            )
+        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        ok_sync = self.pool.wait_for_done(remaining_ms)
+        return ok_async and ok_sync
+
     def run_service(self, service_id: str, force: bool = False) -> bool:
         """Run one service for the current query (retry, or a card that was
         expanded). Results carry the current query id, so they are filtered like
@@ -433,7 +571,7 @@ class QueryController(QObject):
                 return True
         self._job_cache_keys[(self.current_id, service_id)] = ckey
         service = cls(self.store.settings)
-        self.pool.start(_Job(self, self.current_id, service, req, job_cancel))
+        self._start_job(self.current_id, service, req, job_cancel)
         return True
 
     def cancel(self) -> None:
@@ -466,9 +604,10 @@ class QueryController(QObject):
         new_target = pick_target(result.detected_source, s.first_language, s.second_language)
         if self._target_auto and new_target != req.target:
             log.info("re-query: detected %s (was %s)", result.detected_source, req.detected)
+            bypass = self._bypass_cache
             self.cancel()
             self.redispatched = True
-            self._dispatch(QueryRequest(req.text, AUTO, new_target, result.detected_source))
+            self._dispatch(QueryRequest(req.text, AUTO, new_target, result.detected_source), bypass_cache=bypass)
             return
         updated = dataclasses.replace(req, detected=result.detected_source)
         self.current_request = updated
@@ -502,12 +641,15 @@ class QueryController(QObject):
         self.redetected.emit(qid, self.current_request)
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self.cancel()
         self.pool.clear()
-        self.pool.wait_for_done(2000)
+        self.wait_for_done(2000)
         with self._http_lock:
             http, self._http = self._http, None
             stale, self._stale_clients = self._stale_clients, []
+            async_http, self._async_http = self._async_http, None
+            stale_async, self._stale_async_clients = self._stale_async_clients, []
         for timer, client in stale:
             timer.cancel()
             try:
@@ -516,3 +658,20 @@ class QueryController(QObject):
                 pass
         if http is not None:
             http.close()
+        to_aclose = [c for _, c in stale_async]
+        for timer, _ in stale_async:
+            timer.cancel()
+        if async_http is not None:
+            to_aclose.append(async_http)
+        if to_aclose:
+            async def _close_all() -> None:
+                for c in to_aclose:
+                    try:
+                        await c.aclose()
+                    except Exception:
+                        pass
+            try:
+                self._async.submit(_close_all()).result(timeout=2.0)
+            except Exception:
+                pass
+        self._async.shutdown(2.0)

@@ -143,7 +143,8 @@ def _take_bstr(bstr: ctypes.c_void_p) -> str:  # pragma: no cover - Windows only
         bstr.value = None
 
 
-def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str:  # pragma: no cover - Windows only
+def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> tuple[str, bool]:  # pragma: no cover - Windows only
+    """Return ``(selected_text, pattern_supported)`` for ``elem_ptr``."""
     pattern = ctypes.c_void_p()
     ranges = ctypes.c_void_p()
     try:
@@ -158,18 +159,18 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str
                 break
             _com_release(pattern)
         if not pattern.value:
-            return ""
+            return "", False
         hr = int(_vtable_call(_UIA_GET_SELECTION, pattern.value, _VT_TEXT_GET_SELECTION, ctypes.byref(ranges)))
         if trace is not None:
             trace.append(f"sel=0x{hr & 0xFFFFFFFF:08x}/{bool(ranges.value)}")
         if hr < 0 or not ranges.value:
-            return ""
+            return "", True
         length = ctypes.c_int(0)
         hr = int(_vtable_call(_UIA_ARRAY_GET_LENGTH, ranges.value, _VT_ARRAY_GET_LENGTH, ctypes.byref(length)))
         if trace is not None:
             trace.append(f"len=0x{hr & 0xFFFFFFFF:08x}/{length.value}")
         if hr < 0 or length.value <= 0:
-            return ""
+            return "", True
         parts: list[str] = []
         for idx in range(min(length.value, _UIA_MAX_RANGES)):
             rng = ctypes.c_void_p()
@@ -192,7 +193,7 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str
             finally:
                 _com_release(rng)
         merged = "\n".join(parts)
-        return merged.replace("\r\n", "\n").replace("\r", "\n").strip("\0").strip()
+        return merged.replace("\r\n", "\n").replace("\r", "\n").strip("\0").strip(), True
     finally:
         _com_release(ranges)
         _com_release(pattern)
@@ -200,6 +201,7 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> str
 
 def _uia_extract(trace: list[str] | None = None) -> str:
     _uia_state.password_blocked = False
+    _uia_state.text_pattern_empty = False
     if not win32.IS_WINDOWS or win32.ole32 is None or win32.oleaut32 is None:
         return ""
     hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
@@ -212,6 +214,7 @@ def _uia_extract(trace: list[str] | None = None) -> str:
     uia = ctypes.c_void_p()
     walker = ctypes.c_void_p()
     cur = ctypes.c_void_p()
+    saw_text_pattern = False
     try:
         for tag, clsid in (("create8", _CLSID_CUIAUTOMATION8), ("create", _CLSID_CUIAUTOMATION)):
             hr = int(win32.ole32.CoCreateInstance(
@@ -244,7 +247,9 @@ def _uia_extract(trace: list[str] | None = None) -> str:
                 if trace is not None:
                     trace.append("password=1")
                 return ""
-            text = _uia_read_text_pattern(cur.value, trace)
+            text, supported = _uia_read_text_pattern(cur.value, trace)
+            if supported:
+                saw_text_pattern = True
             if text:
                 return text
             if level == _UIA_MAX_ANCESTORS:
@@ -261,6 +266,8 @@ def _uia_extract(trace: list[str] | None = None) -> str:
             if p_hr < 0 or not parent.value:
                 break
             cur = parent
+        if saw_text_pattern:
+            _uia_state.text_pattern_empty = True
         return ""
     except Exception as e:
         if trace is not None:
@@ -282,6 +289,55 @@ def get_selected_text_uia() -> str:
     is a password field. Never touches the clipboard or sends keystrokes.
     """
     return _uia_extract()
+
+
+# Windows terminals where synthetic Ctrl+C with an empty selection sends SIGINT.
+TERMINAL_WINDOW_CLASSES = frozenset({
+    "CASCADIA_HOSTING_WINDOW_CLASS",  # Windows Terminal
+    "ConsoleWindowClass",             # conhost / cmd / PowerShell
+    "mintty",                         # Git Bash / MSYS2 / Cygwin
+    "Alacritty",
+    "org.wezfurlong.wezterm",
+    "WezTerm",
+    "PuTTY",
+    "VirtualConsoleClass",            # ConEmu / Cmder
+})
+TERMINAL_PROCESS_NAMES = frozenset({
+    "windowsterminal.exe", "openconsole.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+    "mintty.exe", "alacritty.exe", "wezterm-gui.exe", "putty.exe", "conemu.exe", "conemu64.exe",
+})
+
+
+def is_terminal_window(hwnd: int | None = None, *, class_name: str | None = None, proc_name: str | None = None) -> bool:
+    """True when the target/foreground window is a terminal emulator."""
+    if class_name is None and proc_name is None:
+        if not win32.IS_WINDOWS:
+            return False
+        if hwnd is None:
+            hwnd = int(win32.user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return False
+        class_name = win32.window_class_name(hwnd)
+        proc_name = win32.process_name(win32.window_pid(hwnd))
+    if class_name and class_name in TERMINAL_WINDOW_CLASSES:
+        return True
+    return bool(proc_name and proc_name.lower() in TERMINAL_PROCESS_NAMES)
+
+
+def is_app_ignored(proc_name: str, ignored_apps: list[str]) -> bool:
+    """Case-insensitive executable match (accepts ``foo.exe`` or ``foo``)."""
+    proc = proc_name.strip().lower()
+    if not proc or not ignored_apps:
+        return False
+    stem = proc[:-4] if proc.endswith(".exe") else proc
+    for item in ignored_apps:
+        pat = item.strip().lower()
+        if not pat:
+            continue
+        pat_stem = pat[:-4] if pat.endswith(".exe") else pat
+        if proc == pat or stem == pat_stem:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- keyboard ----
@@ -509,10 +565,14 @@ def get_selected_text(restore: bool = True, timeout: float = 0.5, use_uia: bool 
         return ""
     if use_uia:
         _uia_state.password_blocked = False
+        _uia_state.text_pattern_empty = False
         uia_text = get_selected_text_uia()
         if uia_text:
             return uia_text
         if getattr(_uia_state, "password_blocked", False):
+            return ""
+        # In terminals, synthetic Ctrl+C with no selection sends SIGINT and kills running jobs.
+        if getattr(_uia_state, "text_pattern_empty", False) and is_terminal_window():
             return ""
     wait_modifiers_released()
     backup = backup_clipboard() if restore else None

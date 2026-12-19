@@ -1173,21 +1173,22 @@ def _():
     starred = wait_until(lambda: a.window.favorite, 2)
     keys("ctrl", "h")
     opened = wait_until(lambda: a.history_window is not None and a.history_window.isVisible(), 3)
+    hid_query = wait_until(lambda: not a.window.isVisible(), 2)
     win = a.history_window
     pump(0.3)
     rows = [(win.tree.topLevelItem(i).text(0), win.tree.topLevelItem(i).text(1))
             for i in range(win.tree.topLevelItemCount())]
-    a.window.hide()
     a.window.clear()
     item = win.tree.topLevelItem(1)                     # the older entry
     c = win.tree.viewport().mapToGlobal(win.tree.visualItemRect(item).center())
     double_click(c.x() + 60, c.y())
     requeried = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == "history sample one", 3)
-    info = {"starred": starred, "history_opened": opened, "rows": rows, "requeried_by_double_click": requeried,
+    info = {"starred": starred, "history_opened": opened, "hid_query_window": hid_query,
+            "rows": rows, "requeried_by_double_click": requeried,
             "db": (Path(CONFIG_DIR) / "history.db").exists()}
     win.close()
     a.window.hide()
-    assert starred and opened and requeried and info["db"], info
+    assert starred and opened and hid_query and requeried and info["db"], info
     assert rows[:2] == [("★", "history sample two"), ("☆", "history sample one")], info
     return info
 
@@ -1273,12 +1274,16 @@ def _():
     try:
         time.sleep(4)
         assert first.poll() is None, "first instance exited"
-        second = subprocess.run(exe + ["--text", "hello"], cwd=ROOT, env=env, timeout=20)
+        second = subprocess.run(
+            exe + ["--text", "hello"], cwd=ROOT, env=env, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
         assert second.returncode == 0
         time.sleep(1)
         assert first.poll() is None, "first instance died after message"
         log = (Path(env["EASYDICT_CONFIG_DIR"]) / "logs" / "easydict.log").read_text(encoding="utf-8")
-        assert "another instance is running" in log                    # the sender handed it over
+        assert "another instance is running" in second.stderr          # the sender handed it over (stderr only)
+        assert "another instance is running" not in log                # secondary never opens the primary's log file
         assert "message from another instance: query" in log           # and the first instance got it
         return {"second_exit": second.returncode}
     finally:

@@ -142,7 +142,19 @@ def continues_sentence(prev: str, cur: str) -> bool:
 
 
 # Lines that strongly signal source code rather than wrapped prose.
-_CODE_LINE_RE = re.compile(r"[{}=]$|\s=\s|^\s*(?:def |class |import |from \S+ import |return\b|function |const |let |var |#include\b)")
+_CODE_LINE_RE = re.compile(
+    r"[{}=]$|\s=\s|"
+    r"^\s*(?:"
+    r"def\s+[A-Za-z_]\w*\s*\(|"
+    r"class\s+[A-Za-z_]\w*(?:\s*\([^)]*\))?\s*[:{]|"
+    r"import\s+[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?\s*$|"
+    r"from\s+[A-Za-z_.][\w.]*\s+import\s+|"
+    r"(?:async\s+)?function\s+[A-Za-z_$]\w*\s*\(|"
+    r"(?:const|let|var)\s+[A-Za-z_$]\w*\s*(?::[^=]+)?=|"
+    r"#include\s*[<\"])|"
+    r"^[ \t]+return(?:\s|;|$)|"
+    r"^return(?:\s*(?:\(|\[|\{|;|$)|(?:\s+(?:None|True|False|null|true|false|self|this|-?\d+)\b))"
+)
 _CODE_SEMICOLON_RE = re.compile(r"(?:[()\[\]{}=]|->|::|\b(?:return|int|float|double|char|void|const|let|var|auto|import|using)\b).*;[ \t]*$")
 
 

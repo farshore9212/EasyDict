@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -18,12 +18,16 @@ from ..i18n import N_, tr
 from ..langdetect import is_word_like
 from ..languages import AUTO, english_name
 from .base import (
+    AsyncQueryContext,
     BaseService,
     ConfigField,
     QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
+    aiter_sse,
+    araise_for_status,
+    builtin_sync_query,
     iter_sse,
     raise_for_status,
 )
@@ -191,6 +195,10 @@ class LLMService(BaseService):
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
         raise NotImplementedError
 
+    def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+        raise NotImplementedError
+
+    @builtin_sync_query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
         reasoning = ReasoningFilter()
@@ -207,6 +215,37 @@ class LLMService(BaseService):
         if not text:
             raise ServiceError(tr("模型没有返回内容"))
         return QueryResult(self.id, translation=text)
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        system, user = build_prompt(req, bool(self.option("dict_mode")))
+        reasoning = ReasoningFilter()
+        async for delta in self.astream(system, user, ctx):
+            ctx.check()
+            if not delta:
+                continue
+            reasoning.feed(delta)
+            if ctx.partial_ready():
+                visible = reasoning.visible()
+                if visible:
+                    ctx.partial(visible)
+        text = reasoning.text().strip()
+        if not text:
+            raise ServiceError(tr("模型没有返回内容"))
+        return QueryResult(self.id, translation=text)
+
+
+def _extract_openai_deltas(chunk: dict[str, Any]) -> list[str]:
+    if "error" in chunk:
+        raise ServiceError(_error_text(chunk["error"]))
+    out: list[str] = []
+    for choice in chunk.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta") or {}
+        content = delta.get("content")
+        if content:
+            out.append(content)
+    return out
 
 
 class OpenAICompatService(LLMService):
@@ -254,7 +293,7 @@ class OpenAICompatService(LLMService):
             return base
         return base + "/chat/completions"
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+    def _prepare_stream(self, system: str, user: str) -> tuple[str, dict[str, Any], dict[str, str], httpx.Timeout]:
         headers = {"Content-Type": "application/json"}
         key = self.option("api_key")
         if key:
@@ -268,20 +307,23 @@ class OpenAICompatService(LLMService):
         if self.send_temperature and supports_temperature(model):
             body["temperature"] = 0.2
         body.update(self.extra_body(model))
-        timeout = _llm_timeout(self.settings.timeout)
-        with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
+        return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
+
+    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
+        with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
             with ctx.track_response(resp):
                 raise_for_status(resp)
                 for chunk in iter_sse(resp, ctx):
-                    if "error" in chunk:
-                        raise ServiceError(_error_text(chunk["error"]))
-                    for choice in chunk.get("choices") or []:
-                        if not isinstance(choice, dict):
-                            continue
-                        delta = choice.get("delta") or {}
-                        content = delta.get("content")
-                        if content:
-                            yield content
+                    yield from _extract_openai_deltas(chunk)
+
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
+        async with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
+            await araise_for_status(resp)
+            async for chunk in aiter_sse(resp, ctx):
+                for content in _extract_openai_deltas(chunk):
+                    yield content
 
 
 OpenAICompatService.config_fields = OpenAICompatService.make_fields()
@@ -349,6 +391,19 @@ class CustomOpenAIService(OpenAICompatService):
         return bool(self.option("model")) and self.option("base_url") != self.default_base
 
 
+def _extract_gemini_deltas(chunk: dict[str, Any]) -> list[str]:
+    if "error" in chunk:
+        raise ServiceError(_error_text(chunk["error"]))
+    out: list[str] = []
+    for cand in chunk.get("candidates") or []:
+        if not isinstance(cand, dict):
+            continue
+        for part in (cand.get("content") or {}).get("parts") or []:
+            if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+                out.append(part["text"])
+    return out
+
+
 class GeminiService(LLMService):
     id = "gemini"
     name = "Gemini"
@@ -362,30 +417,57 @@ class GeminiService(LLMService):
         *_COMMON_FIELDS,
     ]
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+    def endpoint(self) -> str:
         base = self.option("base_url").rstrip("/")
         model = str(self.option("model") or "").removeprefix("models/")
-        url = f"{base}/v1beta/models/{model}:streamGenerateContent"
+        if base.endswith(("/v1beta", "/v1")):
+            return f"{base}/models/{model}:streamGenerateContent"
+        return f"{base}/v1beta/models/{model}:streamGenerateContent"
+
+    def _prepare_stream(self, system: str, user: str) -> tuple[str, dict[str, Any], dict[str, str], httpx.Timeout]:
         # No temperature: Google recommends the default for Gemini 3 and later (lower
         # values can cause looping).
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
         }
-        timeout = _llm_timeout(self.settings.timeout)
+        headers = {"x-goog-api-key": self.option("api_key")}
+        return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
+
+    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
         with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
-                             headers={"x-goog-api-key": self.option("api_key")}) as resp:
+                             headers=headers) as resp:
             with ctx.track_response(resp):
                 raise_for_status(resp)
                 for chunk in iter_sse(resp, ctx):
-                    if "error" in chunk:
-                        raise ServiceError(_error_text(chunk["error"]))
-                    for cand in chunk.get("candidates") or []:
-                        if not isinstance(cand, dict):
-                            continue
-                        for part in (cand.get("content") or {}).get("parts") or []:
-                            if isinstance(part, dict) and part.get("text") and not part.get("thought"):
-                                yield part["text"]
+                    yield from _extract_gemini_deltas(chunk)
+
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
+        async with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
+                                   headers=headers) as resp:
+            await araise_for_status(resp)
+            async for chunk in aiter_sse(resp, ctx):
+                for text in _extract_gemini_deltas(chunk):
+                    yield text
+
+
+def _extract_claude_event(event: dict[str, Any]) -> tuple[bool, str | None]:
+    """Return ``(stop, text_delta)`` for a Claude SSE event."""
+    if "error" in event or event.get("type") == "error":
+        raise ServiceError(_error_text(event.get("error", event)))
+    etype = event.get("type")
+    if etype == "content_block_delta":
+        delta = event.get("delta") or {}
+        if delta.get("type") == "text_delta" and delta.get("text"):
+            return False, str(delta["text"])
+    elif etype == "message_delta":
+        if (event.get("delta") or {}).get("stop_reason") == "refusal":
+            raise ServiceError(tr("Claude 拒绝了此请求"))
+    elif etype == "message_stop":
+        return True, None
+    return False, None
 
 
 class ClaudeService(LLMService):
@@ -412,7 +494,7 @@ class ClaudeService(LLMService):
             return base + "/messages"
         return base + "/v1/messages"
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+    def _prepare_stream(self, system: str, user: str) -> tuple[str, dict[str, Any], dict[str, str], httpx.Timeout]:
         custom_base = bool(self.option("base_url"))
         model = str(self.option("model") or "")
         legacy_claude = model.lower().startswith("claude-3")
@@ -434,20 +516,27 @@ class ClaudeService(LLMService):
             # Server-side refusal fallback (first-party API only; relays may reject it).
             headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
             body["fallbacks"] = "default"
-        timeout = _llm_timeout(self.settings.timeout)
-        with ctx.http.stream("POST", self.endpoint(), json=body, headers=headers, timeout=timeout) as resp:
+        return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
+
+    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
+        with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
             with ctx.track_response(resp):
                 raise_for_status(resp)
                 for event in iter_sse(resp, ctx):
-                    if "error" in event or event.get("type") == "error":
-                        raise ServiceError(_error_text(event.get("error", event)))
-                    etype = event.get("type")
-                    if etype == "content_block_delta":
-                        delta = event.get("delta") or {}
-                        if delta.get("type") == "text_delta" and delta.get("text"):
-                            yield delta["text"]
-                    elif etype == "message_delta":
-                        if (event.get("delta") or {}).get("stop_reason") == "refusal":
-                            raise ServiceError(tr("Claude 拒绝了此请求"))
-                    elif etype == "message_stop":
+                    stop, delta = _extract_claude_event(event)
+                    if delta:
+                        yield delta
+                    if stop:
                         return
+
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+        url, body, headers, timeout = self._prepare_stream(system, user)
+        async with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
+            await araise_for_status(resp)
+            async for event in aiter_sse(resp, ctx):
+                stop, delta = _extract_claude_event(event)
+                if delta:
+                    yield delta
+                if stop:
+                    return

@@ -134,24 +134,40 @@ class ScreenshotSession(QObject):
             ov.setGeometry(screen.geometry())
             if screen is cursor_screen:
                 target = ov
-        if target is None and self.overlays:
+        if not self.overlays:
+            self.cancelled.emit()
+            return
+        if target is None:
             target = self.overlays[0]
-        if target is not None:
-            target.raise_()
-            target.activateWindow()
-            try:
-                from ..platform.win32 import force_foreground
-                force_foreground(int(target.winId()))
-            except Exception:
-                pass
+        target.raise_()
+        target.activateWindow()
+        try:
+            from ..platform.win32 import force_foreground
+            force_foreground(int(target.winId()))
+        except Exception:
+            pass
 
     def _close_all(self) -> bool:
         """Close every overlay once; False if the session had already ended."""
         overlays, self.overlays = self.overlays, []
         for ov in overlays:
-            ov.closed.disconnect(self._cancel)
-            ov.close()
+            try:
+                ov.closed.disconnect(self._cancel)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                ov.close()
+            except RuntimeError:
+                pass
         return bool(overlays)
+
+    def close(self) -> None:
+        """Silently close all overlays without emitting ``cancelled`` (for app shutdown)."""
+        self._close_all()
+
+    def cancel(self) -> None:
+        """Cancel the active session and emit ``cancelled`` if overlays were open."""
+        self._cancel()
 
     def _done(self, img: QImage) -> None:
         if self._close_all():

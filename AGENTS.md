@@ -163,19 +163,18 @@ rounded frame, and audible playback (the runner has no audio device).
   single instance with a `QLockFile` + `QLocalServer` (messages: `show`, `ocr`, `query:<text>`).
 - **Query pipeline (`query.py`)**: `QueryController.query()` builds a `QueryRequest` (offline
   `langdetect.detect` + `languages.pick_target` first↔second language rule), instantiates enabled
-  services in `Settings.service_order`, filters with `service.accepts()`, and runs each as a plain
-  `_Job` on `WorkerPool` (daemon Python threads). Results come back via `started/partial/finished/failed` signals
-  tagged with a query id; the UI drops results whose id is not `current_id`. Cancellation is a
-  `threading.Event` checked by streaming services. If a trusted service (Google, DeepL, …) detects a
-  different source language, the query is re-dispatched once when that changes the auto target **or**
-  the set of services that accept the request (`_maybe_redetect`); otherwise the detected language is
-  corrected in place (`redetected` signal).
+  services in `Settings.service_order`, filters with `service.accepts()`, and runs native-async services as
+  `asyncio.Task`s on one `AsyncLoopThread` (`query-io`, shared `httpx.AsyncClient`), with `WorkerPool` as
+  sync fallback. Results come back via `started/partial/finished/failed` signals tagged with a query id;
+  the UI drops results whose id is not `current_id`. Cancellation binds `CancelEvent` to task cancellation.
+  If a trusted service (Google, DeepL, …) detects a different source language, the query is re-dispatched
+  once when that changes the auto target **or** updated incrementally when only accepting services change
+  (`_maybe_redetect`); otherwise the detected language is corrected in place (`redetected` signal).
 - **Services (`services/`)**: subclass `BaseService` (`base.py`), set `id`, `name`, `kind`
   (`translate|dict|ai`), `config_fields` (rendered automatically by the settings dialog),
-  `language_map` (internal code → service code; empty = pass-through), implement `query(req, ctx)`.
-  `run()` wraps it and maps httpx errors to `ServiceError` (user-facing message, built with `tr()` so
-  it follows the UI language). Use
-  `ctx.http` (shared httpx client with the configured proxy) and `ctx.partial(text)` for streaming.
+  `language_map` (internal code → service code; empty = pass-through), implement `aquery(req, ctx)` and
+  `query(req, ctx)`. `run()`/`run_async()` map httpx errors to `ServiceError` (user-facing message via
+  `tr()`). Use `ctx.http` (shared httpx client with configured proxy) and `ctx.partial(text)` for streaming.
   Register new services in `services/__init__.py:SERVICE_CLASSES` **and** `config.py:DEFAULT_SERVICE_ORDER`.
   Look classes up with `services.service_class(id)` and names with `service_name(id, settings)`, not
   `SERVICE_CLASSES[id]`: users can add more custom OpenAI-compatible services (`custom_openai:2`, ...),
@@ -211,14 +210,14 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
 - **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
   go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
   inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
-  violation on Windows (never on Linux). Hence `QueryController.warm_up()` (builds the HTTP client on
-  the GUI thread, falling back to a plain client when the proxy is invalid) and `BaseService.preload()`
-  (class-level hook called on the GUI thread by `run_service`) plus `ocr.preload()` and the settings
-  test button. Audited by `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh
-  interpreter, real transports against a local server; mocks would hide the transport imports) and the
-  e2e audit on Windows.
-- Query jobs run on `query.WorkerPool` (plain Python threads with idle thread expiry), not
-  `QThreadPool`/`QRunnable`; emitting Qt signals from those threads is fine (queued to the GUI thread).
+  violation on Windows (never on Linux). Hence `QueryController.warm_up()` (preloads async HTTP/anyio/
+  httpcore and builds the HTTP client on the GUI thread, falling back to a plain client when the proxy is
+  invalid) and `BaseService.preload()` (class-level hook called on the GUI thread by `run_service`) plus
+  `ocr.preload()` and the settings test button. Audited by
+  `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh interpreter, real transports
+  against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
+- Query jobs run on `net.AsyncLoopThread` (`query-io`) for native-async services and `query.WorkerPool`
+  (plain Python threads) as fallback, not `QThreadPool`/`QRunnable`; emitting Qt signals from them is fine.
 - `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
   that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)` (which first calls
   `cancel_service(sid)` to cancel any in-flight job for that card); collapsing a card also calls
@@ -235,14 +234,6 @@ Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md
   aren't classified as other languages (that would disable the English-only Youdao dictionary), and
   requires no Han/Hangul/Kana/Cyrillic/etc. characters before picking a Latin language.
 
-### UI language (i18n)
-
-- `tr()` runs on worker threads (service errors), so `locale_en` is imported with `i18n`, not lazily.
-  Code inside a function that runs at import time (`make_fields()` via `__init_subclass__`) needs `N_`,
-  not `tr`: the language is not chosen yet.
-- `tr` is the translation function everywhere: do not use it as a loop/variable name (a `for tr in ...` in a
-  parser shadowed it and raised `UnboundLocalError` only on the paths that translate).
-
 ### Area gotchas in `docs/gotchas.md` (read the matching group first)
 
 These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
@@ -251,11 +242,13 @@ These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching gro
   shortcuts, frame).
 - **Win32 integration**: `easydict_win/platform/` (`win32.py`, `hotkey.py`, `mouse_hook.py`, `selection.py`,
   `autostart.py`, `dpapi.py`), ctypes structs, hooks, clipboard or window placement.
-- **OCR**: `easydict_win/platform/ocr.py`, `text_layout.py`, `scripts/fetch_ocr_assets.py` or the OCR models.
+- **OCR**: `easydict_win/platform/ocr.py`, `ocr_windows.py`, `ocr_rapid.py`, `text_layout.py`,
+  `scripts/fetch_ocr_assets.py` or the OCR models.
 - **Services, settings and history**: `easydict_win/services/`, `config.py`, `history.py`, `net.py`.
 - **Streaming cost**: `ui/result_card.py` partial rendering, `services/llm.py` streaming, `langdetect.py`.
 - **Packaging and release**: `easydict.spec`, `installer.iss`, `scripts/check_bundle.py`, bundled resources,
   the release jobs in `ci.yml`.
+- **UI language (i18n)**: `easydict_win/i18n.py`, `locale_en.py`, or any `tr()`/`N_()` UI strings.
 
 ### Testing and CI
 

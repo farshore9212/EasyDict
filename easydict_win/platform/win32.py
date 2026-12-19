@@ -165,8 +165,21 @@ class POINT(ctypes.Structure):
     _fields_ = [("x", _LONG), ("y", _LONG)]
 
 
+class RECT(ctypes.Structure):
+    _fields_ = [("left", _LONG), ("top", _LONG), ("right", _LONG), ("bottom", _LONG)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", _DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", _DWORD)]
+
+
 class CURSORINFO(ctypes.Structure):
     _fields_ = [("cbSize", _DWORD), ("flags", _DWORD), ("hCursor", HANDLE), ("ptScreenPos", POINT)]
+
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+MONITOR_DEFAULTTONEAREST = 2
+_DESKTOP_SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
 
 
 # Win32 DLL handles; None on other platforms (callers check IS_WINDOWS first).
@@ -235,12 +248,18 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
     _sig(user32.GetClientRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
     _sig(user32.ClientToScreen, wt.BOOL, wt.HWND, ctypes.POINTER(wt.POINT))
     _sig(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
+    _sig(user32.GetClassNameW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
+    _sig(user32.MonitorFromWindow, HANDLE, wt.HWND, wt.DWORD)
+    _sig(user32.GetMonitorInfoW, wt.BOOL, HANDLE, ctypes.POINTER(MONITORINFO))
     _sig(user32.BringWindowToTop, wt.BOOL, wt.HWND)
     _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
     _sig(user32.SetWindowPos, wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
          ctypes.c_int, ctypes.c_int, wt.UINT)
     _sig(kernel32.GetCurrentThreadId, wt.DWORD)
     _sig(kernel32.GetModuleHandleW, wt.HMODULE, wt.LPCWSTR)
+    _sig(kernel32.OpenProcess, HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
+    _sig(kernel32.CloseHandle, wt.BOOL, HANDLE)
+    _sig(kernel32.QueryFullProcessImageNameW, wt.BOOL, HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD))
     _sig(kernel32.GlobalAlloc, HANDLE, wt.UINT, ctypes.c_size_t)
     _sig(kernel32.GlobalFree, HANDLE, HANDLE)
     _sig(kernel32.GlobalLock, ctypes.c_void_p, HANDLE)
@@ -345,6 +364,76 @@ def window_pid(hwnd) -> int:
     if IS_WINDOWS and hwnd:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return int(pid.value)
+
+
+def window_class_name(hwnd) -> str:
+    """Win32 class name of ``hwnd`` (empty string off Windows or on error)."""
+    if not IS_WINDOWS or not hwnd:
+        return ""
+    buf = ctypes.create_unicode_buffer(256)
+    n = user32.GetClassNameW(hwnd, buf, len(buf))
+    return buf.value if n > 0 else ""
+
+
+def process_name(pid: int) -> str:
+    """Lowercase executable basename for ``pid`` (e.g. ``'windowsterminal.exe'``), or ``''``."""
+    if not IS_WINDOWS or not pid or kernel32 is None:
+        return ""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(512)
+        size = wt.DWORD(len(buf))
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return ""
+        path = buf.value
+        return path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].lower()
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def is_fullscreen_rect(win_rect: tuple[int, int, int, int], mon_rect: tuple[int, int, int, int],
+                       work_rect: tuple[int, int, int, int] | None = None,
+                       has_caption: bool = False) -> bool:
+    """True when ``win_rect`` covers the full monitor (games, fullscreen video) rather than a maximized app."""
+    wl, wt_, wr, wb = win_rect
+    ml, mt, mr, mb = mon_rect
+    if mr <= ml or mb <= mt:
+        return False
+    if not (wl <= ml and wt_ <= mt and wr >= mr and wb >= mb):
+        return False
+    # With a visible taskbar (work_rect != mon_rect), maximized windows stop at work_rect;
+    # with an auto-hidden taskbar (work_rect == mon_rect), require no WS_CAPTION title bar.
+    if work_rect is not None and work_rect == mon_rect and has_caption:
+        return False
+    return True
+
+
+def is_fullscreen_window(hwnd: int) -> bool:
+    """True for a non-desktop window covering its entire monitor (games, fullscreen video)."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    if window_class_name(hwnd) in _DESKTOP_SHELL_CLASSES:
+        return False
+    mon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    if not mon:
+        return False
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    if not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        return False
+    rc = info.rcMonitor
+    wk = info.rcWork
+    GWL_STYLE = -16
+    WS_CAPTION = 0x00C00000
+    style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE))
+    return is_fullscreen_rect(
+        window_rect(hwnd),
+        (rc.left, rc.top, rc.right, rc.bottom),
+        (wk.left, wk.top, wk.right, wk.bottom),
+        has_caption=(style & WS_CAPTION) == WS_CAPTION,
+    )
 
 
 _IBEAM = None

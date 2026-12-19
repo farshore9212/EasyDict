@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 from ..i18n import N_, tr
-from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
+from .base import (
+    AsyncQueryContext,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    araise_for_status,
+    builtin_sync_query,
+    raise_for_status,
+)
 
 _MAP = {
     "zh-Hans": "zh", "zh-Hant": "cht", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
@@ -22,12 +33,23 @@ class NiutransService(BaseService):
     language_map = _MAP
     config_fields = [ConfigField("api_key", "API Key", kind="secret", required=True)]
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        data = {"from": self.lang(req.source), "to": self.lang(req.target),
+    def _data(self, req: QueryRequest) -> dict[str, str]:
+        return {"from": self.lang(req.source), "to": self.lang(req.target),
                 "apikey": self.option("api_key"), "src_text": req.text}
-        resp = ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=data)
-        raise_for_status(resp)
-        js = resp.json()
+
+    def _parse(self, js: dict) -> QueryResult:
         if "error_code" in js:
-            raise ServiceError(tr("小牛翻译错误 {code}：{message}").format(code=js['error_code'], message=js.get('error_msg', '')))
+            raise ServiceError(tr("小牛翻译错误 {code}：{message}").format(
+                code=js["error_code"], message=js.get("error_msg", "")))
         return QueryResult(self.id, translation=js["tgt_text"])
+
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        resp = ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=self._data(req))
+        raise_for_status(resp)
+        return self._parse(resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        resp = await ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=self._data(req))
+        await araise_for_status(resp)
+        return self._parse(resp.json())

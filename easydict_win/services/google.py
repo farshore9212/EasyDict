@@ -11,6 +11,7 @@ import html
 
 from ..i18n import N_, language, tr
 from .base import (
+    AsyncQueryContext,
     BaseService,
     ConfigField,
     Definition,
@@ -19,6 +20,8 @@ from .base import (
     QueryRequest,
     QueryResult,
     ServiceError,
+    araise_for_status,
+    builtin_sync_query,
     raise_for_status,
 )
 
@@ -60,9 +63,7 @@ class GoogleService(BaseService):
                     help=N_("填写后改用 Google Cloud 官方 API")),
     ]
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        if self.option("api_key"):
-            return self._query_official(req, ctx)
+    def _free_request(self, req: QueryRequest) -> tuple[bool, str, list[tuple[str, str | int | float | bool | None]]]:
         host = _normalize_host(self.option("host") or "translate.googleapis.com")
         hl = "en" if language() == "en" else "zh-CN"
         params: list[tuple[str, str | int | float | bool | None]] = [
@@ -71,24 +72,73 @@ class GoogleService(BaseService):
             ("dt", "t"), ("dt", "bd"), ("dt", "rm"), ("q", req.text),
         ]
         url = f"https://{host}/translate_a/single"
-        if len(req.text) > 500 or len(req.text.encode("utf-8")) > 1200:
-            # long text (or CJK whose UTF-8 URL encoding is 9x wider) would make the URL too long
-            resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
-        else:
-            resp = ctx.http.get(url, params=params)
-        if resp.status_code in (403, 429):
+        use_post = len(req.text) > 500 or len(req.text.encode("utf-8")) > 1200
+        return use_post, url, params
+
+    def _check_free_block(self, status_code: int) -> None:
+        if status_code in (403, 429):
             # Not a key problem (there is no key): Google's anti-abuse page, served when the
             # network's public IP -- typically a shared proxy/VPN exit -- looks like a bot.
             raise ServiceError(tr(
                 "Google 暂时拒绝了来自你网络的请求（HTTP {status}）。通常是代理或 VPN 节点的出口 IP "
                 "被 Google 判定为异常流量，一般过一段时间会恢复；也可以换一个节点、在设置中填写 "
-                "Cloud Translation API Key，或启用其他翻译服务。").format(status=resp.status_code))
-        raise_for_status(resp)
-        result = self.parse(resp.json())
+                "Cloud Translation API Key，或启用其他翻译服务。").format(status=status_code))
+
+    def _finish_free(self, req: QueryRequest, data: dict) -> QueryResult:
+        result = self.parse(data)
         source = result.detected_source or req.from_lang
         for ph in result.phonetics:  # the transliteration is of the source text
             ph.speak_text, ph.lang = req.text.strip(), source
         return result
+
+    def _official_request(self, req: QueryRequest) -> tuple[str, dict[str, str], dict[str, str]]:
+        body = {"q": req.text, "target": self.lang(req.target), "format": "text"}
+        if req.source != "auto":
+            body["source"] = self.lang(req.source)
+        # header, not ?key=...: URLs end up in logs and proxy records
+        headers = {"X-goog-api-key": self.option("api_key")}
+        return "https://translation.googleapis.com/language/translate/v2", headers, body
+
+    def _parse_official(self, data: dict) -> QueryResult:
+        t = data["data"]["translations"][0]
+        detected = t.get("detectedSourceLanguage")
+        return QueryResult(
+            self.id,
+            translation=html.unescape(t["translatedText"]),
+            detected_source=_REVERSE.get(detected) if detected else None,
+        )
+
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        if self.option("api_key"):
+            url, headers, body = self._official_request(req)
+            resp = ctx.http.post(url, headers=headers, json=body)
+            raise_for_status(resp)
+            return self._parse_official(resp.json())
+        use_post, url, params = self._free_request(req)
+        if use_post:
+            # long text (or CJK whose UTF-8 URL encoding is 9x wider) would make the URL too long
+            resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
+        else:
+            resp = ctx.http.get(url, params=params)
+        self._check_free_block(resp.status_code)
+        raise_for_status(resp)
+        return self._finish_free(req, resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        if self.option("api_key"):
+            url, headers, body = self._official_request(req)
+            resp = await ctx.http.post(url, headers=headers, json=body)
+            await araise_for_status(resp)
+            return self._parse_official(resp.json())
+        use_post, url, params = self._free_request(req)
+        if use_post:
+            resp = await ctx.http.post(url, params=params[:-1], data={"q": req.text})
+        else:
+            resp = await ctx.http.get(url, params=params)
+        self._check_free_block(resp.status_code)
+        await araise_for_status(resp)
+        return self._finish_free(req, resp.json())
 
     def parse(self, data: dict) -> QueryResult:
         result = QueryResult(self.id)
@@ -116,21 +166,3 @@ class GoogleService(BaseService):
         if src:
             result.detected_source = _REVERSE.get(src)
         return result
-
-    def _query_official(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        body = {"q": req.text, "target": self.lang(req.target), "format": "text"}
-        if req.source != "auto":
-            body["source"] = self.lang(req.source)
-        resp = ctx.http.post(
-            "https://translation.googleapis.com/language/translate/v2",
-            # header, not ?key=...: URLs end up in logs and proxy records
-            headers={"X-goog-api-key": self.option("api_key")}, json=body,
-        )
-        raise_for_status(resp)
-        t = resp.json()["data"]["translations"][0]
-        detected = t.get("detectedSourceLanguage")
-        return QueryResult(
-            self.id,
-            translation=html.unescape(t["translatedText"]),
-            detected_source=_REVERSE.get(detected) if detected else None,
-        )

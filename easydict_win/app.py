@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
-import hashlib
 import logging
 import os
 import sys
@@ -13,7 +11,6 @@ import time
 from collections.abc import Callable
 from dataclasses import fields
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
@@ -27,7 +24,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QImage
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, __version__, i18n
@@ -40,6 +37,18 @@ from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
 from .query import QueryController
 from .services import service_class, service_name
+from .single_instance import (
+    accept_messages as _accept_messages,
+)
+from .single_instance import (
+    read_message as _read_message,  # noqa: F401
+)
+from .single_instance import (
+    send_to_running_instance as send_to_running_instance,
+)
+from .single_instance import (
+    server_name as _server_name,
+)
 from .ui.history_window import HistoryWindow
 from .ui.popup_button import PopupButton
 from .ui.query_window import QueryWindow
@@ -49,23 +58,6 @@ from .ui.theme import app_icon, current_palette, stylesheet
 from .ui.tts import Speaker
 
 log = logging.getLogger("easydict")
-
-
-def _server_name() -> str:
-    """Named pipes are machine-wide on Windows: include the user (and a hash of
-    EASYDICT_CONFIG_DIR when overridden) so concurrent users or isolated test configs
-    each talk to their own instance."""
-    try:
-        user = getpass.getuser()
-    except Exception:  # pragma: no cover - no user name available
-        user = "user"
-    safe = "".join(c if c.isalnum() else "_" for c in user)[:40]
-    override = os.environ.get("EASYDICT_CONFIG_DIR")
-    if override:
-        digest = hashlib.sha256(str(Path(override).resolve()).encode("utf-8")).hexdigest()[:8]
-        return f"EasydictWin-SingleInstance-{safe}-{digest}"
-    return f"EasydictWin-SingleInstance-{safe}"
-
 
 PRELOAD_DELAY_MS = 1500
 _LIVE_UI_SETTINGS = frozenset({"window_width", "window_height", "collapsed_services"})
@@ -96,6 +88,7 @@ class EasydictApp(QObject):
         self._capturing = False
         self._snip: ScreenshotSession | None = None
         self._settings_open = False
+        self._history_demoted_window = False
         self._quitting = False
         self._cleaned_up = False
         self._ocr_seq = 0
@@ -109,7 +102,7 @@ class EasydictApp(QObject):
         self.hotkey_errors: dict[str, str] = {}
 
         self.controller = QueryController(store, self)
-        self.speaker = Speaker(store.settings, self)
+        self.speaker = Speaker(store.settings, self, runner=self.controller.async_runner)
         self.window = QueryWindow(store, self.controller, self.speaker, self.palette)
         self.window.open_settings.connect(self.open_settings)
         self.history = HistoryStore(store.directory / "history.db")
@@ -185,7 +178,10 @@ class EasydictApp(QObject):
                 log.exception("background task failed")
                 value = e
             if not self._quitting:
-                self._bridge.call.emit(done, value)
+                try:
+                    self._bridge.call.emit(done, value)
+                except RuntimeError:  # Qt C++ bridge already destroyed during teardown
+                    pass
         threading.Thread(target=work, daemon=True).start()
 
     def notify(self, message: str, title: str = APP_NAME) -> None:
@@ -321,7 +317,7 @@ class EasydictApp(QObject):
             demoted = True
         accepted = False
         try:
-            dlg = SettingsDialog(self.store.settings, self.hotkey_errors)
+            dlg = SettingsDialog(self.store.settings, self.hotkey_errors, async_runner=self.controller.async_runner)
             dlg.setWindowIcon(app_icon())
             if dlg.exec():
                 accepted = True
@@ -358,13 +354,26 @@ class EasydictApp(QObject):
             win.setWindowIcon(app_icon())
             win.requery_entry.connect(self._show_for_history)
             win.changed.connect(self.window.refresh_favorite)
+            win.closed.connect(self._restore_topmost_after_history)
             self.recorder.changed.connect(win.refresh_if_visible)
             self.history_window = win
         self._hide_popup()
+        if self.window.isVisible():
+            if not self.window.pinned and self.store.settings.hide_on_deactivate:
+                self.window.hide()
+            else:
+                win32.set_topmost(int(self.window.winId()), False)
+                self._history_demoted_window = True
         win = self.history_window
         win.show()
         win.raise_()
         win.activateWindow()
+
+    def _restore_topmost_after_history(self) -> None:
+        if self._history_demoted_window and not self._settings_open and not self._quitting:
+            self._history_demoted_window = False
+            if self.window.isVisible():
+                win32.set_topmost(int(self.window.winId()), True)
 
     def _show_for_history(self, text: str, target: str = "") -> None:
         if target:
@@ -375,6 +384,7 @@ class EasydictApp(QObject):
             if tgt_idx >= 0:
                 self.window.target_combo.setCurrentIndex(tgt_idx)
         self.window.show_at(None)
+        self._restore_topmost_after_history()
         self.window.query(text)
 
     @staticmethod
@@ -402,6 +412,7 @@ class EasydictApp(QObject):
         if self.store.settings.clear_input_on_show:
             self.window.clear()
         self.window.show_at(None)
+        self._restore_topmost_after_history()
         self.window.focus_input()
 
     def toggle_window(self) -> None:
@@ -416,6 +427,7 @@ class EasydictApp(QObject):
             self.window.hide()
         else:
             self.window.show_at(None)
+            self._restore_topmost_after_history()
             self.window.focus_input()
 
     def _show_for_text(self, text: str, query: bool = True) -> None:
@@ -424,6 +436,7 @@ class EasydictApp(QObject):
             self.window.show_near_cursor()
         else:
             self.window.show_at(None)
+        self._restore_topmost_after_history()
         if query:
             self.window.query(text)
         else:
@@ -435,18 +448,22 @@ class EasydictApp(QObject):
         clipboard = QGuiApplication.clipboard()
         mime = clipboard.mimeData()
         urls = mime.urls() if mime is not None and mime.hasUrls() else []
-        # A file copied in Explorer also shows up as text (its URL): check for it first.
+        text = clipboard.text().strip()
+        image = clipboard.image() if mime is not None and mime.hasImage() else QImage()
+        # A file copied in Explorer also shows up as text (its URL): check for it first,
+        # moving the filesystem stat off the GUI thread so offline UNC paths cannot block UI.
         if len(urls) == 1 and urls[0].isLocalFile():
             local_path = urls[0].toLocalFile()
-            if local_path.lower().endswith(IMAGE_SUFFIXES) and os.path.isfile(local_path):
+            if local_path.lower().endswith(IMAGE_SUFFIXES):
                 self._hide_popup()
-                self._ocr_file(local_path, silent=False)
+                self._ocr_clipboard_file(local_path, fallback_text=text, fallback_image=image)
                 return
-        text = clipboard.text().strip()
+        self._translate_clipboard_fallback(text, image)
+
+    def _translate_clipboard_fallback(self, text: str, image: QImage) -> None:
         if text:
             self._show_for_text(ocr.join_soft_breaks(text))
             return
-        image = clipboard.image() if mime is not None and mime.hasImage() else QImage()
         if image.isNull():
             self.input_translate()
         else:
@@ -515,20 +532,34 @@ class EasydictApp(QObject):
         self.run_bg(lambda: ocr.recognize(img, engine, langs=langs, merge=merge, language=language),
                     lambda r: self._ocr_done(r, silent, seq))
 
-    def _ocr_file(self, path: str, silent: bool) -> None:
+    def _ocr_clipboard_file(self, path: str, fallback_text: str, fallback_image: QImage) -> None:
         s = self.store.settings
         engine, langs, merge, language = s.ocr_engine, [s.first_language, s.second_language], s.ocr_merge_lines, s.ocr_language
         ocr.preload(engine)  # imports on the GUI thread, not in run_bg's worker
         self._ocr_seq += 1
         seq = self._ocr_seq
 
-        def work() -> str:
+        def work() -> tuple[bool, str]:
+            if not os.path.isfile(path):
+                return False, ""
             img = QImage(path)
             if img.isNull():
-                return ""
-            return ocr.recognize(img, engine, langs=langs, merge=merge, language=language)
+                return True, ""
+            return True, ocr.recognize(img, engine, langs=langs, merge=merge, language=language)
 
-        self.run_bg(work, lambda r: self._ocr_done(r, silent, seq))
+        def done(res: Any) -> None:
+            if seq != self._ocr_seq:
+                return
+            if isinstance(res, Exception):
+                self._ocr_done(res, False, seq)
+                return
+            exists, text = res
+            if not exists:
+                self._translate_clipboard_fallback(fallback_text, fallback_image)
+                return
+            self._ocr_done(text, False, seq)
+
+        self.run_bg(work, done)
 
     def _ocr_done(self, result, silent: bool, seq: int | None = None) -> None:
         if seq is not None and seq != self._ocr_seq:
@@ -550,7 +581,7 @@ class EasydictApp(QObject):
         self._show_for_text(text, query=s.auto_query_ocr)
 
     # ---------------------------------------------------------- mouse hook
-    def on_gesture(self, _x: int, _y: int, ibeam: bool) -> None:
+    def on_gesture(self, x: int, y: int, ibeam: bool) -> None:
         s = self.store.settings
         if not s.mouse_select_translate or self._snip is not None or self._capturing:
             return
@@ -561,7 +592,22 @@ class EasydictApp(QObject):
         pos = QCursor.pos()
         if self.window.isVisible() and self.window.frameGeometry().contains(pos):
             return
+        if self._popup_suppressed_at(x, y):
+            return
         self._popup_timer.start()
+
+    def _popup_suppressed_at(self, x: int, y: int) -> bool:
+        hwnd, _rect, pid = win32.root_window_at(x, y)
+        if not hwnd:
+            return False
+        if win32.is_fullscreen_window(hwnd):
+            return True
+        ignored = self.store.settings.popup_ignored_apps
+        if ignored and pid:
+            proc = win32.process_name(pid)
+            if selection.is_app_ignored(proc, ignored):
+                return True
+        return False
 
     def _popup_allowed(self) -> bool:
         return (self.store.settings.mouse_select_translate and self._snip is None and not self._capturing
@@ -600,6 +646,7 @@ class EasydictApp(QObject):
             text = message[6:]
             self._hide_popup()
             self.window.show_at(None)
+            self._restore_topmost_after_history()
             self.window.query(text)
         elif message == "ocr":
             self.snip_translate(False)
@@ -627,9 +674,9 @@ class EasydictApp(QObject):
             self._color_scheme_slot = None
         self._hide_popup()
         if self._snip is not None:
-            self._snip._close_all()
+            self._snip.close()
             self._snip = None
-        self.speaker.stop()
+        self.speaker.close()
         self.window.save_size()  # hideEvent does this too, but a visible (pinned) window never gets one
         self.hotkeys.stop()
         self._hotkeys_active = False
@@ -647,27 +694,52 @@ class EasydictApp(QObject):
 
 
 # =============================================================== bootstrap ===
-def setup_logging(verbose: bool = False) -> None:
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def _make_file_handler() -> RotatingFileHandler | None:
     log_dir = config_dir() / "logs"
-    handlers: list[logging.Handler] = []
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        handlers.append(RotatingFileHandler(log_dir / "easydict.log", maxBytes=1_000_000, backupCount=2,
-                                            encoding="utf-8"))
+        handler = RotatingFileHandler(log_dir / "easydict.log", maxBytes=1_000_000, backupCount=2,
+                                      encoding="utf-8")
+        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        return handler
     except OSError:
-        pass
+        return None
+
+
+def setup_logging(verbose: bool = False, file_logging: bool = True) -> None:
+    handlers: list[logging.Handler] = []
+    if file_logging:
+        fh = _make_file_handler()
+        if fh is not None:
+            handlers.append(fh)
     if sys.stderr is not None:
         if hasattr(sys.stderr, "reconfigure"):
             # Chinese log messages must not raise on a cp1252/cp936 console
             sys.stderr.reconfigure(errors="backslashreplace")
         handlers.append(logging.StreamHandler())
+    if not handlers:
+        handlers.append(logging.NullHandler())
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+                        format=_LOG_FORMAT, handlers=handlers)
     quiet_network_loggers(verbose)
 
     def excepthook(exc_type, exc, tb):
         log.critical("uncaught exception", exc_info=(exc_type, exc, tb))
     sys.excepthook = excepthook
+
+
+def enable_file_logging(verbose: bool = False) -> None:
+    """Attach the rotating log file handler once this process owns the single-instance lock."""
+    root = logging.getLogger()
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return
+    fh = _make_file_handler()
+    if fh is not None:
+        root.addHandler(fh)
+    quiet_network_loggers(verbose)
 
 
 #: HTTP libraries log every request line at INFO, including the full URL. For GET-based
@@ -679,54 +751,6 @@ def quiet_network_loggers(verbose: bool = False) -> None:
     """Keep request URLs (= the user's text) out of the log file unless --verbose is given."""
     for name in NETWORK_LOGGERS:
         logging.getLogger(name).setLevel(logging.INFO if verbose else logging.WARNING)
-
-
-def send_to_running_instance(message: str, server_name: str | None = None) -> bool:
-    sock = QLocalSocket()
-    sock.connectToServer(server_name or _server_name())
-    if not sock.waitForConnected(300):
-        return False
-    sock.write(message.encode("utf-8"))
-    sock.flush()
-    sock.waitForBytesWritten(1000)
-    sock.disconnectFromServer()
-    if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
-        sock.waitForDisconnected(1000)
-    return True
-
-
-def _accept_messages(server: QLocalServer, handle: Callable[[str], None]) -> None:
-    """Read each pending connection's message (one per connection, complete on disconnect)."""
-    while (sock := server.nextPendingConnection()) is not None:
-        _read_message(sock, handle)
-
-
-def _read_message(sock: QLocalSocket, handle: Callable[[str], None]) -> None:
-    chunks: list[bytes] = []
-    done = False
-
-    def read() -> None:
-        chunks.append(bytes(sock.readAll().data()))
-
-    def finished() -> None:
-        nonlocal done
-        if done:
-            return
-        done = True
-        read()
-        data = b"".join(chunks).decode("utf-8", "replace")
-        sock.deleteLater()
-        if data:
-            handle(data)
-
-    sock.readyRead.connect(read)
-    sock.disconnected.connect(finished)
-    # The client writes and disconnects right away: both may have happened already,
-    # and then no signal would ever arrive for this socket.
-    if sock.state() == QLocalSocket.LocalSocketState.UnconnectedState:
-        finished()
-    elif sock.bytesAvailable():
-        read()
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -770,7 +794,9 @@ def install_qt_translation(qapp: QApplication) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    setup_logging(args.verbose)
+    # Defer opening RotatingFileHandler until after the single-instance lock is won, so
+    # secondary launches never contend with the primary's log rotation on Windows.
+    setup_logging(args.verbose, file_logging=False)
     _set_app_user_model_id()
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     existing = QApplication.instance()
@@ -812,6 +838,7 @@ def main(argv: list[str] | None = None) -> int:
         lock.unlock()
         return 0
 
+    enable_file_logging(args.verbose)
     QLocalServer.removeServer(server_name)
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)  # only this user may connect

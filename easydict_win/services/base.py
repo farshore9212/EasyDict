@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import html
 import json
 import re
+import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -38,15 +40,15 @@ class Cancelled(Exception):
 
 
 class CancelEvent(threading.Event):
-    """A ``threading.Event`` that runs registered cleanup callbacks (e.g. closing an
-    in-flight HTTP stream) as soon as ``set()`` is called."""
+    """A ``threading.Event`` that runs registered cleanup callbacks (e.g. shutting down a
+    blocked socket or cancelling an asyncio Task) as soon as ``set()`` is called."""
 
     def __init__(self) -> None:
         super().__init__()
         self._cb_lock = threading.Lock()
-        self._callbacks: list[Callable[[], None]] = []
+        self._callbacks: list[Callable[[], Any]] = []
 
-    def on_cancel(self, callback: Callable[[], None]) -> None:
+    def on_cancel(self, callback: Callable[[], Any]) -> None:
         fire_now = False
         with self._cb_lock:
             if self.is_set():
@@ -59,7 +61,7 @@ class CancelEvent(threading.Event):
             except Exception:
                 pass
 
-    def remove_callback(self, callback: Callable[[], None]) -> None:
+    def remove_callback(self, callback: Callable[[], Any]) -> None:
         with self._cb_lock:
             self._callbacks = [cb for cb in self._callbacks if cb is not callback]
 
@@ -72,6 +74,34 @@ class CancelEvent(threading.Event):
                 cb()
             except Exception:
                 pass
+
+
+def abort_sync_response(resp: Any) -> None:
+    """Safely interrupt a blocking sync ``httpx.Response`` from another thread.
+
+    Avoids calling ``resp.close()`` across threads on a live ``httpcore`` connection
+    (which races with ``h11`` state / ``SSLSocket`` reads and can return a still-in-use
+    connection to the pool). Instead, shuts down the underlying OS socket so the owning
+    worker thread wakes immediately on both Windows and POSIX and runs ``resp.close()``
+    itself. Falls back to ``resp.close()`` only for non-socket/mock responses.
+    """
+    stream = None
+    ext = getattr(resp, "extensions", None)
+    if isinstance(ext, dict):
+        stream = ext.get("network_stream")
+    sock = stream.get_extra_info("socket") if stream is not None and hasattr(stream, "get_extra_info") else None
+    if sock is not None and hasattr(sock, "shutdown"):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+            return
+        except OSError:
+            return
+    close = getattr(resp, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 @dataclass
@@ -134,17 +164,15 @@ class QueryResult:
         return "\n".join(f"{d.pos} {d.meaning}".strip() for d in self.definitions)
 
 
-class QueryContext:
-    """Per-query helpers handed to a service: HTTP client, cancel flag, streaming."""
+class _BaseContext:
+    """Shared cancellation and streaming partial throttling state for sync/async contexts."""
 
     def __init__(
         self,
-        http: httpx.Client,
         cancel_event: threading.Event | None = None,
         on_partial: Callable[[str], None] | None = None,
         partial_interval: float = 0.0,
     ) -> None:
-        self.http = http
         self._cancel = cancel_event or threading.Event()
         self._on_partial = on_partial
         self._partial_interval = partial_interval
@@ -157,19 +185,6 @@ class QueryContext:
     def check(self) -> None:
         if self._cancel.is_set():
             raise Cancelled()
-
-    @contextlib.contextmanager
-    def track_response(self, resp: httpx.Response) -> Iterator[httpx.Response]:
-        """Close ``resp`` immediately if this query is cancelled, unblocking slow streams."""
-        cancel = self._cancel
-        if isinstance(cancel, CancelEvent):
-            cancel.on_cancel(resp.close)
-        try:
-            self.check()
-            yield resp
-        finally:
-            if isinstance(cancel, CancelEvent):
-                cancel.remove_callback(resp.close)
 
     def partial_ready(self) -> bool:
         """True when a streaming service should build and emit a partial update."""
@@ -190,23 +205,57 @@ class QueryContext:
             self._on_partial(text)
 
 
+class QueryContext(_BaseContext):
+    """Per-query sync helpers handed to ``BaseService.query``: HTTP client, cancel flag, streaming."""
+
+    def __init__(
+        self,
+        http: httpx.Client,
+        cancel_event: threading.Event | None = None,
+        on_partial: Callable[[str], None] | None = None,
+        partial_interval: float = 0.0,
+    ) -> None:
+        super().__init__(cancel_event, on_partial, partial_interval)
+        self.http = http
+
+    @contextlib.contextmanager
+    def track_response(self, resp: httpx.Response) -> Iterator[httpx.Response]:
+        """Interrupt ``resp`` immediately if cancelled without cross-thread ``resp.close()``."""
+        cancel = self._cancel
+        cb = lambda r=resp: abort_sync_response(r)  # noqa: E731
+        if isinstance(cancel, CancelEvent):
+            cancel.on_cancel(cb)
+        try:
+            self.check()
+            yield resp
+        finally:
+            if isinstance(cancel, CancelEvent):
+                cancel.remove_callback(cb)
+
+
+class AsyncQueryContext(_BaseContext):
+    """Per-query async helpers handed to ``BaseService.aquery``: ``httpx.AsyncClient`` + cancel/streaming."""
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        cancel_event: threading.Event | None = None,
+        on_partial: Callable[[str], None] | None = None,
+        partial_interval: float = 0.0,
+    ) -> None:
+        super().__init__(cancel_event, on_partial, partial_interval)
+        self.http = http
+
+
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
 MAX_ERROR_DETAIL = 200
 
 
-def error_detail(resp: httpx.Response) -> str:
-    """A short, readable reason from an error response body.
-
-    Error pages are often HTML (Google's "Sorry..." page, a relay's or proxy's 502 page):
-    only their ``<title>`` is kept, never the markup. JSON errors give their message.
-    """
-    try:
-        body = resp.read().decode("utf-8", "replace").strip()
-    except Exception:
-        return ""
+def _format_error_detail(body: str, content_type: str) -> str:
+    body = body.strip()
     if not body:
         return ""
-    if "html" in resp.headers.get("content-type", "").lower() or body.startswith("<"):
+    if "html" in content_type.lower() or body.startswith("<"):
         title = _TITLE_RE.search(body)
         text = html.unescape(title.group(1)) if title else ""
     else:
@@ -227,15 +276,63 @@ def error_detail(resp: httpx.Response) -> str:
     return text if len(text) <= MAX_ERROR_DETAIL else text[:MAX_ERROR_DETAIL - 1] + "…"
 
 
+def error_detail(resp: httpx.Response) -> str:
+    """A short, readable reason from an error response body.
+
+    Error pages are often HTML (Google's "Sorry..." page, a relay's or proxy's 502 page):
+    only their ``<title>`` is kept, never the markup. JSON errors give their message.
+    """
+    try:
+        body = resp.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+    return _format_error_detail(body, resp.headers.get("content-type", ""))
+
+
+async def aerror_detail(resp: httpx.Response) -> str:
+    """Async counterpart of :func:`error_detail` for streaming ``httpx.AsyncClient`` responses."""
+    try:
+        body = (await resp.aread()).decode("utf-8", "replace")
+    except Exception:
+        return ""
+    return _format_error_detail(body, resp.headers.get("content-type", ""))
+
+
+def _raise_http_error(status_code: int, detail: str) -> None:
+    if status_code in (401, 403):
+        raise ServiceError(tr("认证失败 (HTTP {status_code})，请检查 API Key。{detail}").format(
+            status_code=status_code, detail=detail))
+    if status_code == 429:
+        raise ServiceError(tr("请求过于频繁 (HTTP 429)。{detail}").format(detail=detail))
+    raise ServiceError(f"HTTP {status_code}: {detail}")
+
+
 def raise_for_status(resp: httpx.Response) -> None:
     if resp.is_success:
         return
-    detail = error_detail(resp)
-    if resp.status_code in (401, 403):
-        raise ServiceError(tr("认证失败 (HTTP {status_code})，请检查 API Key。{detail}").format(status_code=resp.status_code, detail=detail))
-    if resp.status_code == 429:
-        raise ServiceError(tr("请求过于频繁 (HTTP 429)。{detail}").format(detail=detail))
-    raise ServiceError(f"HTTP {resp.status_code}: {detail}")
+    _raise_http_error(resp.status_code, error_detail(resp))
+
+
+async def araise_for_status(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    _raise_http_error(resp.status_code, await aerror_detail(resp))
+
+
+def _parse_sse_line(line: str, first: bool) -> tuple[bool, dict[str, Any] | None]:
+    """Return ``(done, payload)`` for one SSE line."""
+    if first:
+        line = line.lstrip("\ufeff")
+    if not line or not line.startswith("data:"):
+        return False, None
+    data = line[5:].strip()
+    if data == "[DONE]":
+        return True, None
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return False, None
+    return False, payload if isinstance(payload, dict) else None
 
 
 def iter_sse(resp: httpx.Response, ctx: QueryContext) -> Iterator[dict[str, Any]]:
@@ -244,25 +341,52 @@ def iter_sse(resp: httpx.Response, ctx: QueryContext) -> Iterator[dict[str, Any]
     try:
         for line in resp.iter_lines():
             ctx.check()
-            if first:
-                line = line.lstrip("\ufeff")
-                first = False
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
+            done, payload = _parse_sse_line(line, first)
+            first = False
+            if done:
                 return
-            try:
-                payload = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(payload, dict):
+            if payload is not None:
                 yield payload
     except (httpx.HTTPError, OSError, ValueError):
         if ctx.cancelled:
             raise Cancelled() from None
         raise
     ctx.check()
+
+
+async def aiter_sse(resp: httpx.Response, ctx: AsyncQueryContext) -> AsyncIterator[dict[str, Any]]:
+    """Async counterpart of :func:`iter_sse` for ``httpx.AsyncClient`` streams."""
+    first = True
+    try:
+        async for line in resp.aiter_lines():
+            ctx.check()
+            done, payload = _parse_sse_line(line, first)
+            first = False
+            if done:
+                return
+            if payload is not None:
+                yield payload
+    except asyncio.CancelledError:
+        raise Cancelled() from None
+    except (httpx.HTTPError, OSError, ValueError):
+        if ctx.cancelled:
+            raise Cancelled() from None
+        raise
+    ctx.check()
+
+
+def _map_run_error(exc: Exception, cancelled: bool) -> Exception:
+    if isinstance(exc, (ServiceError, Cancelled)):
+        return exc
+    if cancelled:
+        return Cancelled()
+    if isinstance(exc, httpx.TimeoutException):
+        return ServiceError(tr("请求超时，请检查网络或代理设置"))
+    if isinstance(exc, httpx.HTTPError):
+        return ServiceError(tr("网络错误：{e}").format(e=exc))
+    if isinstance(exc, (KeyError, IndexError, TypeError, ValueError)):
+        return ServiceError(tr("解析返回结果失败：{e!r}").format(e=exc))
+    return exc
 
 
 class BaseService:
@@ -283,6 +407,8 @@ class BaseService:
     def option(self, key: str) -> Any:
         default = next((f.default for f in self.config_fields if f.key == key), "")
         value = self.settings.service_option(self.id, key, default)
+        if value is None:
+            return default
         if isinstance(value, str):
             value = value.strip()
             if value == "" and isinstance(default, str):
@@ -328,34 +454,61 @@ class BaseService:
 
     @classmethod
     def preload(cls) -> None:
-        """Import whatever ``query`` imports lazily. Called on the GUI thread before
+        """Import whatever ``query``/``aquery`` imports lazily. Called on the GUI thread before
         the service runs on a worker: with PySide loaded, a module's *first* import
         on a worker thread goes through shiboken's import hook and raced with the
         garbage collector on the GUI thread (access violation on Windows)."""
 
     # ------------------------------------------------------------------ query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        raise NotImplementedError
-
-    def run(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        """Validate and execute; maps transport errors to ServiceError."""
+    def _validate(self, req: QueryRequest) -> None:
         if not self.is_configured():
             raise NotConfigured(tr("{name} 尚未配置，请在 设置 → 服务 中填写 API Key 等信息").format(name=self.display_name()))
         if not self.supports(req):
             raise UnsupportedLanguage(tr("{name} 不支持此语言组合").format(name=self.display_name()))
+
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        raise NotImplementedError
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        raise NotImplementedError
+
+    def run(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        """Validate and execute synchronously; maps transport errors to ServiceError."""
+        self._validate(req)
         try:
             return self.query(req, ctx)
-        except (ServiceError, Cancelled):
-            raise
-        except httpx.TimeoutException as e:
-            if ctx.cancelled:
-                raise Cancelled() from None
-            raise ServiceError(tr("请求超时，请检查网络或代理设置")) from e
-        except httpx.HTTPError as e:
-            if ctx.cancelled:
-                raise Cancelled() from None
-            raise ServiceError(tr("网络错误：{e}").format(e=e)) from e
-        except (KeyError, IndexError, TypeError, ValueError) as e:
-            if ctx.cancelled:
-                raise Cancelled() from None
-            raise ServiceError(tr("解析返回结果失败：{e!r}").format(e=e)) from e
+        except Exception as e:
+            mapped = _map_run_error(e, ctx.cancelled)
+            if mapped is e:
+                raise
+            raise mapped from e
+
+    async def run_async(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        """Validate and execute asynchronously on the shared asyncio I/O loop."""
+        self._validate(req)
+        try:
+            return await self.aquery(req, ctx)
+        except asyncio.CancelledError:
+            raise Cancelled() from None
+        except Exception as e:
+            mapped = _map_run_error(e, ctx.cancelled)
+            if mapped is e:
+                raise
+            raise mapped from e
+
+
+def builtin_sync_query(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Mark a built-in sync ``query()`` mirror so ``QueryController`` can prefer ``aquery()``
+    while still honoring test monkeypatches that replace ``Service.query``."""
+    fn._builtin_sync_query = True  # type: ignore[attr-defined]
+    return fn
+
+
+def supports_native_async(cls: type[BaseService]) -> bool:
+    """True when ``cls`` implements native ``aquery`` and has not been monkeypatched to a custom sync ``query``/``run``."""
+    return (
+        getattr(cls, "aquery", None) is not BaseService.aquery
+        and getattr(cls, "run", None) is BaseService.run
+        and bool(getattr(getattr(cls, "query", None), "_builtin_sync_query", False))
+    )
+

@@ -501,19 +501,19 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
     import sys
     import time
 
-    from easydict_win.platform import ocr
+    from easydict_win.platform import ocr, ocr_rapid
     if not ocr.rapidocr_available():
         pytest.skip("RapidOCRLite assets not fetched")
     # The idle timeout is short only while the test waits for the unload. Assertions that the handle is
     # still loaded run with a long timeout: with 0.2 s throughout, a slow CI runner could let the re-armed
     # timer fire between `recognize()` returning and the next assertion.
     long_idle = 300.0
-    monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
+    monkeypatch.setattr(ocr_rapid, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
     ocr.unload_rapidocr()
     assert not ocr.rapidocr_loaded()
 
     def idle_timer_armed():
-        timer = ocr._rapid_timer
+        timer = ocr_rapid._rapid_timer
         return timer is not None and timer.is_alive()
 
     try:
@@ -521,11 +521,11 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
         assert ocr.rapidocr_loaded()
         assert idle_timer_armed()
         # recent activity postpones the unload instead of dropping the handle
-        ocr._unload_if_idle()
+        ocr_rapid._unload_if_idle()
         assert ocr.rapidocr_loaded()
         assert idle_timer_armed()
 
-        monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", 0.2)
+        monkeypatch.setattr(ocr_rapid, "RAPIDOCR_IDLE_UNLOAD_S", 0.2)
         ocr.warm_up_rapidocr()  # handle already loaded: only re-arms the timer with the short timeout
         deadline = time.monotonic() + 10.0  # generous: the poll ends as soon as the timer fires
         while ocr.rapidocr_loaded() and time.monotonic() < deadline:
@@ -534,7 +534,7 @@ def test_rapidocr_idle_timer_unloads_handle_and_reloads_cleanly(qapp, monkeypatc
         assert not idle_timer_armed()
 
         # subsequent recognition reloads transparently and re-arms the idle timer
-        monkeypatch.setattr(ocr, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
+        monkeypatch.setattr(ocr_rapid, "RAPIDOCR_IDLE_UNLOAD_S", long_idle)
         text = ocr.recognize(_render_png("The quick brown fox", ["DejaVu Sans", "Arial"]), "rapidocr")
         assert isinstance(text, str)
         if sys.platform != "win32":  # Qt offscreen on Windows has no fonts (renders blank / tofu boxes)
@@ -588,21 +588,21 @@ def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
 def test_rapidocr_c_path_windows_encoding(monkeypatch):
     from pathlib import Path
 
-    from easydict_win.platform import ocr
-    monkeypatch.setattr(ocr.sys, "platform", "win32")
+    from easydict_win.platform import ocr_rapid
+    monkeypatch.setattr(ocr_rapid.sys, "platform", "win32")
     short_calls: list[str] = []
 
     def fake_short(path_str: str) -> str:
         short_calls.append(path_str)
         return r"C:\Users\TEST~1\ocr\det.onnx" if "中文" in path_str else ""
 
-    monkeypatch.setattr(ocr, "_win_short_path", fake_short)
-    assert ocr._c_path(Path(r"C:\Apps\Easydict\det.onnx")) == rb"C:\Apps\Easydict\det.onnx"
+    monkeypatch.setattr(ocr_rapid, "_win_short_path", fake_short)
+    assert ocr_rapid._c_path(Path(r"C:\Apps\Easydict\det.onnx")) == rb"C:\Apps\Easydict\det.onnx"
     assert short_calls == []
-    assert ocr._c_path(Path(r"C:\Users\中文用户\ocr\det.onnx")) == rb"C:\Users\TEST~1\ocr\det.onnx"
+    assert ocr_rapid._c_path(Path(r"C:\Users\中文用户\ocr\det.onnx")) == rb"C:\Users\TEST~1\ocr\det.onnx"
     assert len(short_calls) == 1
     # when 8.3 short path is disabled on the volume, falls back cleanly without raising
-    out = ocr._c_path(Path(r"C:\Users\日本語\ocr\det.onnx"))
+    out = ocr_rapid._c_path(Path(r"C:\Users\日本語\ocr\det.onnx"))
     assert isinstance(out, bytes) and len(out) > 0
 
 
@@ -743,4 +743,89 @@ def test_rapid_lines_uses_row_mean_and_direct_qimage_ocr_works(qapp):
     assert isinstance(text, str)
     if sys.platform != "win32":
         assert "Direct" in text and "OCR" in text
+
+
+def test_windows_ocr_qimage_does_not_double_upscale(qapp, monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+
+    from easydict_win.platform import ocr, ocr_windows
+
+    seen_sizes: list[tuple[int, int]] = []
+
+    def fake_win_ocr(png_bytes: bytes, *_args, **_kw) -> str:
+        decoded = QImage.fromData(png_bytes)
+        seen_sizes.append((decoded.width(), decoded.height()))
+        return "ok"
+
+    monkeypatch.setattr(ocr, "windows_ocr_available", lambda: True)
+    monkeypatch.setattr(ocr_windows, "windows_ocr", fake_win_ocr)
+    monkeypatch.setattr(ocr, "windows_ocr", fake_win_ocr)
+    monkeypatch.setattr(ocr, "max_image_dimension", lambda fallback=8000: 4096)
+
+    tiny = QImage(40, 20, QImage.Format.Format_RGB32)
+    tiny.fill(QColor("white"))
+    assert ocr.recognize(tiny, "windows") == "ok"
+    # Tiny capture is upscaled 2x once (40x20 -> 80x40), never 4x (160x80).
+    assert seen_sizes == [(80, 40)]
+
+
+def test_prose_starting_with_keywords_is_not_misclassified_as_code():
+    from easydict_win.platform.text_layout import join_soft_breaks
+
+    for prose, expected in [
+        ("Return the book to the shelf\nbefore leaving the library.",
+         "Return the book to the shelf before leaving the library."),
+        ("let us consider the broader\nimplications of this change.",
+         "let us consider the broader implications of this change."),
+        ("class attendance is required\nfor all registered students.",
+         "class attendance is required for all registered students."),
+        ("function of the liver is to\nfilter toxins from blood.",
+         "function of the liver is to filter toxins from blood."),
+        ("import tariffs were raised\nduring the second quarter.",
+         "import tariffs were raised during the second quarter."),
+    ]:
+        assert join_soft_breaks(prose) == expected
+
+    # Real code blocks still remain untouched
+    js = "function greet(name) {\n    const msg = 'hi ' + name;\n    return msg;\n}"
+    assert join_soft_breaks(js) == js
+    py = "import os\nclass Foo(Bar):\n    return 42"
+    assert join_soft_breaks(py) == py
+
+
+def test_win32_monitorinfo_fullscreen_and_terminal_empty_selection_guard(monkeypatch):
+    import ctypes
+
+    from easydict_win.platform import selection
+
+    assert ctypes.sizeof(win32.RECT) == 16
+    assert ctypes.sizeof(win32.MONITORINFO) == 40
+    # Fullscreen borderless covers whole monitor
+    assert win32.is_fullscreen_rect((0, 0, 1920, 1080), (0, 0, 1920, 1080), (0, 0, 1920, 1040), has_caption=False)
+    # Normal maximized window stops at work area (taskbar visible)
+    assert not win32.is_fullscreen_rect((0, 0, 1920, 1040), (0, 0, 1920, 1080), (0, 0, 1920, 1040), has_caption=True)
+    # Auto-hidden taskbar (work == mon): maximized window with title bar is NOT fullscreen, borderless IS
+    assert not win32.is_fullscreen_rect((0, 0, 1920, 1080), (0, 0, 1920, 1080), (0, 0, 1920, 1080), has_caption=True)
+    assert win32.is_fullscreen_rect((0, 0, 1920, 1080), (0, 0, 1920, 1080), (0, 0, 1920, 1080), has_caption=False)
+
+    assert selection.is_app_ignored("WindowsTerminal.exe", ["windowsterminal", "mstsc.exe"])
+    assert selection.is_app_ignored("MSTSC.EXE", ["mstsc.exe"])
+    assert not selection.is_app_ignored("notepad.exe", ["windowsterminal.exe"])
+
+    # Terminal with UIA-confirmed empty TextPattern selection must NOT send Ctrl+C (SIGINT)
+    monkeypatch.setattr(win32, "IS_WINDOWS", True)
+    sent_copy: list[int] = []
+    monkeypatch.setattr(selection, "send_copy", lambda: sent_copy.append(1))
+    monkeypatch.setattr(selection, "wait_modifiers_released", lambda: None)
+
+    def empty_text_pattern_uia() -> str:
+        selection._uia_state.password_blocked = False
+        selection._uia_state.text_pattern_empty = True
+        return ""
+
+    monkeypatch.setattr(selection, "get_selected_text_uia", empty_text_pattern_uia)
+    monkeypatch.setattr(selection, "is_terminal_window", lambda hwnd=None: True)
+    assert selection.get_selected_text(restore=True) == ""
+    assert sent_copy == []
+
 

@@ -108,7 +108,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 3px; min-height: 30px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
     QLineEdit, QSpinBox, QDoubleSpinBox, QKeySequenceEdit {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 6px; }}
-    QLineEdit:focus, QSpinBox:focus, QKeySequenceEdit:focus {{ border-color: {p.accent}; }}
+    QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QKeySequenceEdit:focus {{ border-color: {p.accent}; }}
     QPushButton {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 6px; padding: 5px 14px; }}
     QPushButton:hover {{ border-color: {p.accent}; }}
     QPushButton#Primary {{ background: {p.accent}; color: {p.accent_text}; border: none; }}

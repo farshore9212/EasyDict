@@ -9,7 +9,18 @@ import time
 from datetime import datetime, timezone
 
 from ..i18n import N_, tr
-from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
+from .base import (
+    AsyncQueryContext,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    araise_for_status,
+    builtin_sync_query,
+    raise_for_status,
+)
 
 _MAP = {
     "zh-Hans": "zh", "zh-Hant": "zh-TW", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
@@ -60,16 +71,31 @@ class TencentService(BaseService):
         ConfigField("region", N_("地域"), default="ap-guangzhou"),
     ]
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+    def _prepare(self, req: QueryRequest) -> tuple[bytes, dict[str, str]]:
         payload = json.dumps({
             "SourceText": req.text, "Source": self.lang(req.source), "Target": self.lang(req.target),
             "ProjectId": 0,
         }, ensure_ascii=False)
         headers = tc3_headers(self.option("secret_id"), self.option("secret_key"), "TextTranslate",
                               "2018-03-21", self.option("region") or "ap-guangzhou", payload)
-        resp = ctx.http.post(f"https://{HOST}", content=payload.encode("utf-8"), headers=headers)
-        raise_for_status(resp)
-        js = resp.json()["Response"]
+        return payload.encode("utf-8"), headers
+
+    def _parse(self, data: dict) -> QueryResult:
+        js = data["Response"]
         if "Error" in js:
-            raise ServiceError(tr("腾讯翻译错误：{code} {message}").format(code=js['Error'].get('Code'), message=js['Error'].get('Message')))
+            raise ServiceError(tr("腾讯翻译错误：{code} {message}").format(
+                code=js["Error"].get("Code"), message=js["Error"].get("Message")))
         return QueryResult(self.id, translation=js["TargetText"], detected_source=_REVERSE.get(js.get("Source", "")))
+
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        content, headers = self._prepare(req)
+        resp = ctx.http.post(f"https://{HOST}", content=content, headers=headers)
+        raise_for_status(resp)
+        return self._parse(resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        content, headers = self._prepare(req)
+        resp = await ctx.http.post(f"https://{HOST}", content=content, headers=headers)
+        await araise_for_status(resp)
+        return self._parse(resp.json())

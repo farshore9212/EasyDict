@@ -370,3 +370,19 @@ def test_recorder_retry_updates_winner_and_redispatch_cleans_wrong_target_row(st
     assert history.find("你好 world", "en") is not None
     ctrl.shutdown()
 
+
+def test_history_search_handles_nul_and_fts5_operational_error_fallback():
+    h = HistoryStore(None)
+    try:
+        eid = h.add("serendipity", "en", "zh-Hans")
+        assert eid is not None
+        h.set_result(eid, "google", "意外发现")
+        # NUL byte skips FTS5 cleanly without raising sqlite3.OperationalError
+        assert h.search("ser\x00end") == []
+        # Dropping history_fts simulates FTS5 index corruption -> OperationalError falls back to LIKE
+        h._db.execute("DROP TABLE history_fts")
+        assert [e.text for e in h.search("endip")] == ["serendipity"]
+    finally:
+        h.close()
+
+

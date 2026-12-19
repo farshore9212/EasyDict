@@ -46,6 +46,7 @@ class HistoryWindow(QWidget):
     requery = Signal(str)
     requery_entry = Signal(str, str)
     changed = Signal()  # entries were starred, unstarred or deleted here
+    closed = Signal()   # window was hidden / closed
 
     def __init__(self, history: HistoryStore, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -100,6 +101,12 @@ class HistoryWindow(QWidget):
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(200)
         self._search_timer.timeout.connect(self.refresh)
+        # live updates from concurrent query signals coalesce bursts within 100 ms
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(100)
+        self._live_timer.timeout.connect(self._flush_live_refresh)
+        self._pending_live_refresh = False
         self.search.textChanged.connect(lambda _: self._search_timer.start())
         self.favorites_only.toggled.connect(lambda _: self.refresh())
         self.tree.itemActivated.connect(lambda item, _col: self._requery_item(item))
@@ -121,10 +128,24 @@ class HistoryWindow(QWidget):
 
     # ------------------------------------------------------------- content
     def refresh_if_visible(self) -> None:
-        if self.isVisible():
+        if not self.isVisible():
+            self._loaded_fresh = False
+            self._pending_live_refresh = False
+            self._live_timer.stop()
+            return
+        if not self._live_timer.isActive():
+            # Leading edge: refresh right away, then coalesce burst signals during the window.
+            self._pending_live_refresh = False
+            self._live_timer.start()
             self.refresh()
         else:
-            self._loaded_fresh = False
+            self._pending_live_refresh = True
+
+    def _flush_live_refresh(self) -> None:
+        if self._pending_live_refresh and self.isVisible():
+            self._pending_live_refresh = False
+            self._live_timer.start()
+            self.refresh()
 
     def refresh(self) -> None:
         selected = {e.id for e in self.selected_entries()}
@@ -134,7 +155,8 @@ class HistoryWindow(QWidget):
         except sqlite3.Error:  # e.g. the database was closed while the app is quitting
             log.exception("could not read the history")
             return
-        self.tree.clear()
+        items: list[QTreeWidgetItem] = []
+        to_select: list[QTreeWidgetItem] = []
         for e in entries:
             item = QTreeWidgetItem([
                 STAR if e.favorite else NO_STAR, _one_line(e.text), _one_line(e.result),
@@ -145,9 +167,20 @@ class HistoryWindow(QWidget):
             item.setToolTip(2, e.result)
             item.setTextAlignment(0, Qt.AlignmentFlag.AlignCenter)
             item.setTextAlignment(4, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.tree.addTopLevelItem(item)
+            items.append(item)
             if e.id in selected:
+                to_select.append(item)
+        self.tree.setUpdatesEnabled(False)
+        self.tree.blockSignals(True)
+        try:
+            self.tree.clear()
+            if items:
+                self.tree.addTopLevelItems(items)
+            for item in to_select:
                 item.setSelected(True)
+        finally:
+            self.tree.blockSignals(False)
+            self.tree.setUpdatesEnabled(True)
         shown = len(entries)
         self.status.setText(tr("共 {total} 条").format(total=total) if shown == total else tr("显示 {shown} / {total} 条").format(shown=shown, total=total))
         self._update_buttons()
@@ -161,8 +194,11 @@ class HistoryWindow(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._search_timer.stop()  # no refresh behind the scenes (the store may be closed by then)
+        self._live_timer.stop()
+        self._pending_live_refresh = False
         self._loaded_fresh = False
         super().hideEvent(event)
+        self.closed.emit()
 
     def selected_entries(self) -> list[HistoryEntry]:
         return [item.data(0, Qt.ItemDataRole.UserRole) for item in self.tree.selectedItems()]

@@ -6,6 +6,7 @@ from ..i18n import N_, tr
 from .azure import AzureService
 from .baidu import BaiduService
 from .base import (
+    AsyncQueryContext,
     BaseService,
     CancelEvent,
     Cancelled,
@@ -18,6 +19,7 @@ from .base import (
     QueryResult,
     ServiceError,
     UnsupportedLanguage,
+    supports_native_async,
 )
 from .caiyun import CaiyunService
 from .deepl import DeepLService
@@ -124,9 +126,8 @@ def secret_keys(service_id: str) -> set[str]:
 
 
 __all__ = [
-    "SERVICE_CLASSES", "BaseService", "CancelEvent", "Cancelled", "ConfigField", "Definition", "NotConfigured", "Phonetic",
-    "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
+    "SERVICE_CLASSES", "AsyncQueryContext", "BaseService", "CancelEvent", "Cancelled", "ConfigField", "Definition",
+    "NotConfigured", "Phonetic", "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
     "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "RETIRED_DEFAULTS", "is_custom_instance", "new_custom_id",
-    "normalize_options", "secret_keys",
-    "service_class", "service_name",
+    "normalize_options", "secret_keys", "service_class", "service_name", "supports_native_async",
 ]

@@ -393,7 +393,13 @@ class QueryWindow(QWidget):
         self.show_at(QPoint(x, y))
 
     def _clamp(self, pos: QPoint) -> QPoint:
-        screen = QGuiApplication.screenAt(pos) or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        center = QPoint(pos.x() + self.width() // 2, pos.y() + self.height() // 2)
+        screen = (
+            QGuiApplication.screenAt(center)
+            or QGuiApplication.screenAt(pos)
+            or QGuiApplication.screenAt(QCursor.pos())
+            or QGuiApplication.primaryScreen()
+        )
         if screen is None:
             return pos
         area: QRect = screen.availableGeometry()

@@ -1006,3 +1006,215 @@ def test_speaker_clears_fallback_on_playback_and_settings_done_cancels_test(sett
     dlg.reject()
     assert cancel.is_set()
 
+
+def test_crlf_fenced_code_closes_and_neutralizes_following_html_and_images():
+    from easydict_win.ui.markdown_fmt import markdown_with_line_breaks
+    src = "```python\r\nx = 1\r\n```\r\n<script>alert(1)</script>\r\n![img](file:///etc/passwd)"
+    out = markdown_with_line_breaks(src)
+    assert "\r" not in out
+    assert "&lt;script>alert(1)&lt;/script>" in out
+    assert "\\![img](file:///etc/passwd)" in out
+
+
+def test_streaming_markdown_scratch_link_color_and_incremental_set_result(qtbot):
+    from PySide6.QtGui import QTextCursor
+
+    card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(card)
+    assert LIGHT.accent in card.content._scratch.defaultStyleSheet()
+    card.set_palette(DARK)
+    assert DARK.accent in card.content._scratch.defaultStyleSheet()
+
+    # Stream two paragraphs so the first is committed; user selects text in paragraph 1
+    first = "First paragraph with [link](https://example.com)."
+    second = "Second paragraph."
+    card.content.set_streaming_markdown(f"{first}\n\n{second}")
+    cur = card.content.textCursor()
+    cur.setPosition(0)
+    cur.setPosition(5, QTextCursor.MoveMode.KeepAnchor)
+    card.content.setTextCursor(cur)
+    assert card.content.textCursor().selectedText() == "First"
+
+    # Identical final result finishes incrementally (0 ms, selection intact) and leaves streaming mode
+    card.set_result(QueryResult("openai", translation=f"{first}\n\n{second}"), "zh-Hans")
+    assert card.content.textCursor().selectedText() == "First"
+    assert not card.content._streaming
+
+    # Reference link definitions fall back to full document re-parse so links resolve
+    ref_md = "See [ref] above.\n\n[ref]: https://example.com"
+    card.content.set_streaming_markdown(ref_md)
+    card.set_result(QueryResult("openai", translation=ref_md), "zh-Hans")
+    assert "https://example.com" in card.content.toHtml()
+
+
+def test_screenshot_session_emits_cancelled_when_no_screens(monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from easydict_win.ui.screenshot import ScreenshotSession
+
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: []))
+    session = ScreenshotSession()
+    ended = []
+    session.cancelled.connect(lambda: ended.append("cancelled"))
+    session.start()
+    assert ended == ["cancelled"] and session.overlays == []
+
+
+def test_service_editor_cancel_button_aborts_slow_async_test(store, qtbot):
+    import socket
+    import threading
+
+    from easydict_win.net import AsyncLoopThread
+
+    accepted = threading.Event()
+    release = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = srv.accept()
+            accepted.set()
+            release.wait(10)
+            conn.close()
+        except OSError:
+            pass
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    runner = AsyncLoopThread(name="test-settings-io")
+    try:
+        store.settings.set_service_option("ollama", "base_url", f"http://127.0.0.1:{port}/v1")
+        dlg = SettingsDialog(store.settings, async_runner=runner)
+        qtbot.addWidget(dlg)
+        dlg.popup_ignored_apps.setText("WindowsTerminal.exe, mstsc.exe; WindowsTerminal.exe")
+        assert dlg.collect().popup_ignored_apps == ["WindowsTerminal.exe", "mstsc.exe"]
+
+        ed = dlg.editors["ollama"]
+        ed.run_test()
+        assert not ed.test_btn.isEnabled() and not ed.cancel_test_btn.isHidden()
+        assert accepted.wait(5), "async test never connected to slow server"
+        ed.cancel_test_btn.click()
+        assert ed.test_btn.isEnabled() and ed.cancel_test_btn.isHidden()
+        assert ed.test_result.text() == ""
+    finally:
+        release.set()
+        srv.close()
+        runner.shutdown()
+        t.join(2)
+
+
+def test_query_window_clamp_prefers_center_screen(store, qtbot, monkeypatch):
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QGuiApplication
+
+    class FakeScreen:
+        def __init__(self, rect: QRect) -> None:
+            self._rect = rect
+
+        def availableGeometry(self) -> QRect:  # noqa: N802
+            return self._rect
+
+    left = FakeScreen(QRect(0, 0, 1920, 1040))
+    right = FakeScreen(QRect(1920, 0, 1920, 1040))
+
+    def fake_screen_at(pt: QPoint):
+        if left.availableGeometry().contains(pt):
+            return left
+        if right.availableGeometry().contains(pt):
+            return right
+        return None
+
+    monkeypatch.setattr(QGuiApplication, "screenAt", staticmethod(fake_screen_at))
+    w, ctrl = make_window(store, qtbot)
+    try:
+        w.resize(420, 300)
+        # Top-left x=1850 is on left monitor, but center x=2060 is on right monitor -> clamps onto right monitor
+        clamped = w._clamp(QPoint(1850, 100))
+        assert clamped.x() == 1920 and clamped.y() == 100
+    finally:
+        ctrl.shutdown()
+
+
+def test_history_window_coalesces_burst_live_refreshes_with_leading_edge(qtbot, monkeypatch):
+    from easydict_win.history import HistoryStore
+    from easydict_win.ui.history_window import HistoryWindow
+
+    h = HistoryStore(None)
+    h.add("hello", "en", "zh-Hans")
+    win = HistoryWindow(h)
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.waitExposed(win)
+
+    calls = 0
+    orig_refresh = win.refresh
+
+    def spy_refresh() -> None:
+        nonlocal calls
+        calls += 1
+        orig_refresh()
+
+    monkeypatch.setattr(win, "refresh", spy_refresh)
+    for _ in range(5):
+        win.refresh_if_visible()
+    assert calls == 1  # leading edge ran synchronously once; 4 follow-up bursts coalesced
+    qtbot.waitUntil(lambda: calls == 2, timeout=1500)
+    win.close()
+    h.close()
+
+
+def test_speaker_caches_tts_locales_and_detaches_media_before_buffer_release(settings):
+    from PySide6.QtCore import QLocale
+
+    sp = Speaker(settings)
+
+    class FakeTTS:
+        def __init__(self) -> None:
+            self.locale_queries = 0
+            self.said: list[str] = []
+
+        def availableLocales(self):  # noqa: N802
+            self.locale_queries += 1
+            return [QLocale("en_US")]
+
+        def setLocale(self, _loc) -> None:  # noqa: N802
+            pass
+
+        def say(self, text: str) -> None:
+            self.said.append(text)
+
+        def stop(self) -> None:
+            pass
+
+    fake_tts = FakeTTS()
+    sp._tts = fake_tts
+    sp.speak_system("one", "en")
+    sp.speak_system("two", "en")
+    assert fake_tts.locale_queries == 1 and fake_tts.said == ["one", "two"]
+
+    events: list[str] = []
+
+    class FakePlayer:
+        def stop(self) -> None:
+            events.append("stop")
+
+        def setSource(self, _url) -> None:  # noqa: N802
+            events.append("clear_source")
+
+        def setSourceDevice(self, _buf, _url) -> None:  # noqa: N802
+            events.append("set_device")
+
+        def play(self) -> None:
+            events.append("play")
+
+    sp._player = FakePlayer()
+    orig_release = sp._release_buffer
+    sp._release_buffer = lambda: (events.append("release_buf"), orig_release())  # type: ignore[method-assign]
+    sp._on_audio_fetched(sp._play_seq, b"ID3fake")
+    assert events[:3] == ["stop", "clear_source", "release_buf"]
+    sp.close()
+
+

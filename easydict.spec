@@ -7,8 +7,8 @@ from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = collect_submodules("winrt") + ["easydict_win.selftest"]
 
-# Native RapidOCRLite C library (~3.3 MB) + PP-OCRv6 models (~22 MB), fetched by scripts/fetch_ocr_assets.py
-_OCR_DIR = Path("easydict_win/resources/ocr")
+_RES_DIR = Path("easydict_win/resources")
+_OCR_DIR = _RES_DIR / "ocr"
 _OCR_REQUIRED = ("rapidocrlite.dll", "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_small.onnx", "ppocrv6_dict.txt")
 _missing_ocr = [name for name in _OCR_REQUIRED if not (_OCR_DIR / name).is_file()]
 if _missing_ocr:
@@ -16,7 +16,15 @@ if _missing_ocr:
         f"Missing offline OCR assets in {_OCR_DIR}: {_missing_ocr}. "
         "Run `python scripts/fetch_ocr_assets.py` first."
     )
-datas = [("easydict_win/resources", "easydict_win/resources")]
+# Bundle exact resource files so non-Windows binaries (e.g. librapidocrlite.so) or stray files never ship.
+datas = [
+    (str(_RES_DIR / "easydict.ico"), "easydict_win/resources"),
+    (str(_RES_DIR / "easydict.png"), "easydict_win/resources"),
+    (str(_RES_DIR / "icons"), "easydict_win/resources/icons"),
+    *[(str(_OCR_DIR / name), "easydict_win/resources/ocr") for name in _OCR_REQUIRED],
+]
+if (_OCR_DIR / "LICENSE-rapidocrlite.txt").is_file():
+    datas.append((str(_OCR_DIR / "LICENSE-rapidocrlite.txt"), "easydict_win/resources/ocr"))
 
 # Version resource (Explorer > Properties > Details), generated from the package version.
 VERSION = re.search(r'__version__ = "([^"]+)"', Path("easydict_win/__init__.py").read_text(encoding="utf-8")).group(1)

@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 from ..i18n import N_, tr
-from .base import BaseService, ConfigField, QueryContext, QueryRequest, QueryResult, ServiceError, raise_for_status
+from .base import (
+    AsyncQueryContext,
+    BaseService,
+    ConfigField,
+    QueryContext,
+    QueryRequest,
+    QueryResult,
+    ServiceError,
+    araise_for_status,
+    builtin_sync_query,
+    raise_for_status,
+)
 
 _TARGET = {
     "zh-Hans": "ZH-HANS", "zh-Hant": "ZH-HANT", "en": "EN-US", "ja": "JA", "ko": "KO", "fr": "FR",
@@ -33,31 +44,43 @@ class DeepLService(BaseService):
     def supports(self, req: QueryRequest) -> bool:
         return req.target in _TARGET and (req.source == "auto" or req.source in _SOURCE)
 
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+    def _prepare(self, req: QueryRequest) -> tuple[bool, str, dict, dict[str, str]]:
         key, endpoint = self.option("api_key"), self.option("endpoint")
         source = None if req.source == "auto" else _SOURCE[req.source]
         target = _TARGET[req.target]
         if endpoint and not key:
-            return self._deeplx(endpoint, req, ctx, source, target)
+            deeplx_target = target if target == "ZH-HANT" else target.split("-")[0]
+            body: dict = {"text": req.text, "source_lang": source or "auto", "target_lang": deeplx_target}
+            return True, endpoint, body, {}
         if not endpoint:
             endpoint = "https://api-free.deepl.com/v2/translate" if key.endswith(":fx") else "https://api.deepl.com/v2/translate"
-        body: dict = {"text": [req.text], "target_lang": target}
+        body = {"text": [req.text], "target_lang": target}
         if source:
             body["source_lang"] = source
-        resp = ctx.http.post(endpoint, json=body, headers={"Authorization": f"DeepL-Auth-Key {key}"})
-        if resp.status_code == 456:
-            raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
-        raise_for_status(resp)
-        t = resp.json()["translations"][0]
+        return False, endpoint, body, {"Authorization": f"DeepL-Auth-Key {key}"}
+
+    def _parse(self, is_deeplx: bool, js: dict) -> QueryResult:
+        if is_deeplx:
+            if js.get("code", 200) != 200 or "data" not in js:
+                raise ServiceError(tr("DeepLX 返回错误：{message}").format(message=js.get("message") or js))
+            return QueryResult(self.id, translation=js["data"])
+        t = js["translations"][0]
         return QueryResult(self.id, translation=t["text"],
                            detected_source=_REVERSE.get(t.get("detected_source_language", "")))
 
-    def _deeplx(self, endpoint, req, ctx, source, target) -> QueryResult:
-        deeplx_target = target if target == "ZH-HANT" else target.split("-")[0]
-        body = {"text": req.text, "source_lang": source or "auto", "target_lang": deeplx_target}
-        resp = ctx.http.post(endpoint, json=body)
+    @builtin_sync_query
+    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
+        is_deeplx, endpoint, body, headers = self._prepare(req)
+        resp = ctx.http.post(endpoint, json=body, headers=headers or None)
+        if not is_deeplx and resp.status_code == 456:
+            raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
         raise_for_status(resp)
-        js = resp.json()
-        if js.get("code", 200) != 200 or "data" not in js:
-            raise ServiceError(tr("DeepLX 返回错误：{message}").format(message=js.get('message') or js))
-        return QueryResult(self.id, translation=js["data"])
+        return self._parse(is_deeplx, resp.json())
+
+    async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
+        is_deeplx, endpoint, body, headers = self._prepare(req)
+        resp = await ctx.http.post(endpoint, json=body, headers=headers or None)
+        if not is_deeplx and resp.status_code == 456:
+            raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
+        await araise_for_status(resp)
+        return self._parse(is_deeplx, resp.json())
