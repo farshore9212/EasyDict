@@ -120,6 +120,32 @@ def test_tr_is_not_evaluated_at_import_time():
     assert not problems, problems
 
 
+def test_tr_is_not_shadowed_by_local_names():
+    """Shadowing `tr` with a loop/local/argument name causes UnboundLocalError on translated error paths."""
+    problems: list[str] = []
+    for path, tree, _ in _trees():
+        if path.name == "i18n.py":
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "tr" and isinstance(node.ctx, ast.Store):
+                problems.append(f"{path.name}:{node.lineno}: assignment/target named `tr`")
+            elif isinstance(node, ast.arg) and node.arg == "tr":
+                problems.append(f"{path.name}:{node.lineno}: parameter named `tr`")
+            elif isinstance(node, ast.ExceptHandler) and node.name == "tr":
+                problems.append(f"{path.name}:{node.lineno}: except handler named `tr`")
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name == "tr":
+                problems.append(f"{path.name}:{node.lineno}: definition named `tr`")
+            elif isinstance(node, ast.ImportFrom) and not (node.module or "").endswith("i18n"):
+                for alias in node.names:
+                    if (alias.asname or alias.name) == "tr":
+                        problems.append(f"{path.name}:{node.lineno}: non-i18n import bound to `tr`")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if (alias.asname or alias.name) == "tr":
+                        problems.append(f"{path.name}:{node.lineno}: import bound to `tr`")
+    assert not problems, "do not shadow tr(): " + "; ".join(problems)
+
+
 def test_language_selection():
     assert i18n.resolve("zh", "en_US") == "zh" and i18n.resolve("en", "zh_CN") == "en"
     assert i18n.resolve("system", "zh_CN") == "zh" and i18n.resolve("system", "zh_TW") == "zh"

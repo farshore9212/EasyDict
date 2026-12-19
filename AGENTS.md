@@ -1,268 +1,123 @@
 # AGENTS.md
 
-Repository guide for AI coding agents (Codex, Claude Code, Antigravity) and human contributors. This
-file is the **single source of truth** for project rules, commands, architecture, and pitfalls. Codex
-and Antigravity read it directly; `CLAUDE.md` only imports it with `@AGENTS.md` for Claude Code. Do not
-add tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdirectory
-`AGENTS.md`): each tool reads them differently and rules drift.
+Single source of truth (SSOT) for AI coding agents (Claude Code, Codex, Antigravity) and human contributors.
+Codex and Antigravity read this file directly; `CLAUDE.md` only imports it via `@AGENTS.md`. Never add
+tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdirectory `AGENTS.md`).
 
-## Cross-Agent Handoff Protocol
+## Working Agreements (Owner's Standing Instructions)
 
-This repository is worked on across multiple AI coding tools. To keep handoffs seamless:
+- **Language**: respond to the owner in Simplified Chinese (technical terms may stay English). Code, comments,
+  commit messages, and agent docs (`AGENTS.md`, `HANDOFF.md`, `docs/*.md`) are English; UI source strings,
+  `README.md`, and `CHANGELOG.md` are Chinese.
+- **Branch & git policy**: develop and push on `claude/keen-mccarthy-czy855`. Never commit to `main` directly;
+  fast-forward `main` (`git push origin <sha>:refs/heads/main`) only when the owner asks. **No pull requests**
+  and **no `v*` tags / GitHub releases** without explicit owner confirmation.
+- **Changelog**: every user-visible behavior change gets a bullet under the unreleased version in
+  `CHANGELOG.md` in the same commit.
+- **Out of scope / rejected approaches** (do not re-propose unless asked):
+  - MDict dictionary support and exe/installer code signing: not now.
+  - Bing free web scraping (requires scraping anti-abuse tokens): use official Azure Translator API instead.
+  - Switching Qt Multimedia to Windows Media Foundation (would save ~35 MB but cannot verify online playback
+    in CI without an audio device): shelved, keep FFmpeg.
+  - Bare `PySide6` meta-package (pulls WebEngine/PDF): depend on `PySide6-Essentials` + `PySide6-Addons` only
+    (enforced by `tests/test_invariants.py`).
+  - Inno Setup wizard stays English-only (no official Simplified Chinese translation), and UI language switches
+    take effect after restart (no live re-translation).
 
-- **On session start**: `git pull` (a checkout can be stale), read `AGENTS.md`, `HANDOFF.md`,
-  `git log -n 10 --oneline`, `git status`.
-- **Before finishing or handing off**:
-  1. Run the relevant checks (`ruff`, `mypy`, `pytest`) and note exact pass/fail status (and
-     whether Windows CI has run on the latest push).
-  2. Update `HANDOFF.md` concisely: current goal/progress, key decisions & rejected approaches,
-     verification status, and next steps or open risks. Replace outdated status instead of letting
-     the file grow unbounded.
-  3. Record durable lessons/gotchas, behaviour rules and the owner's decisions in `AGENTS.md` (or
-     `docs/gotchas.md` for its areas), not only in `HANDOFF.md` (which is replaced over time).
-  4. Never commit tool-specific local state directories (`.claude/`, `.codex/`, `.gemini/`,
-     `.cursor/`, etc.; ignored via `.gitignore`).
-- **Maintaining this file** (and `docs/gotchas.md`):
-  - What goes where: `AGENTS.md` holds what every task needs (agreements, commands, verification,
-    architecture, cross-cutting gotchas). A gotcha that only matters when touching one area goes straight
-    into its group in `docs/gotchas.md`; for a new area, add a `## group` there plus a pointer line under
-    "Area gotchas" below (`tests/test_agent_docs.py` checks both lists match). `HANDOFF.md` holds only
-    the current status.
-  - Edit in place: when a rule changes, rewrite the existing bullet instead of appending a newer one
-    that contradicts it; delete rules only once they are verified obsolete.
-  - Size: hard limit 22,000 bytes, checked by the test (Antigravity drops a rule file after 24,000 bytes,
-    Codex after 32 KiB). Once an edit takes the file over 20,000 bytes, move a whole area group verbatim
-    to `docs/gotchas.md` with a pointer line in the same commit. Never squeeze wording or drop rules
-    just to fit.
+## Non-Standard Commands & Verification
 
-## Working Agreements (repository owner's standing instructions)
+- **Bootstrap**: on headless Debian/Ubuntu install `libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3`.
+  Always install Python deps with `-c constraints.txt` (`pip install -r requirements.txt -r requirements-dev.txt
+  -c constraints.txt`) and fetch SHA256-verified OCR binaries/models via `python scripts/fetch_ocr_assets.py`.
+- **Checks**:
+  ```bash
+  ruff check easydict_win tests scripts                                           # CI: 0 errors
+  mypy easydict_win                                                               # CI: 0 errors
+  python -m pytest -q                                                             # conftest sets offscreen
+  QT_QPA_PLATFORM=offscreen QT_AUDIO_BACKEND=alsa python -m easydict_win --selftest -
+  ```
+  CLI flags: `--background`, `--text "..."`, `--ocr`, `--quit`, `--selftest [report.json]`. Headless Linux
+  containers without PipeWire need `QT_AUDIO_BACKEND=alsa` for `--selftest` to avoid a PySide6 6.12 segfault.
+- **Windows-only verification gate**: everything under `easydict_win/platform/` is a no-op on Linux; unit
+  tests cover only pure logic. Never claim Windows behavior is verified until the `windows` CI job
+  (`.github/workflows/ci.yml`, ~7 min) is green on the pushed commit. Add a scenario in
+  `scripts/e2e_windows.py` for new interactive Windows/UI behavior.
+- **CI blind spots** (require manual desktop verification): Chinese with *Windows* OCR (unless manual
+  `workflow_dispatch` with `install_zh_ocr`; RapidOCR Chinese is tested everywhere), live API-key service
+  responses, physical multi-monitor / mixed-DPI setups, Win11 rounded frame look, audible playback, and
+  non-ASCII Windows user profile paths.
 
-- **Language**: talk to the owner in Simplified Chinese (technical terms may stay English). Code,
-  comments, commit messages and these agent files are English; UI source strings, `README.md` and
-  `CHANGELOG.md` are Chinese.
-- **Branches**: develop and push on `claude/keen-mccarthy-czy855`. `main` is only fast-forwarded to it
-  when the owner asks to sync (`git push origin <sha>:refs/heads/main`); never commit to `main` directly.
-- **No pull requests** unless the owner asks for one. **No `v*` tag** (it publishes a GitHub release)
-  without the owner's explicit confirmation.
-- **Releasing from a Claude Code cloud session**: the session can push branches, but tag pushes and the
-  REST releases API are refused (HTTP 403). Once CI is green on the release commit and `main` is synced,
-  attach the owner's Mac (`list_computer_folders`, then `request_computer_folder`) and create the release
-  there with the owner's own `gh` login:
-  `gh release create vX.Y.Z --repo farshore9212/EasyDict --target <full sha> --title "Easydict vX.Y.Z" --notes "<CHANGELOG section>"`.
-  The new tag starts the release CI, which attaches the zip, the installer and the notes. Fallback when the
-  Mac is offline: the owner creates the release on the web (Releases → Draft a new release → new tag
-  `vX.Y.Z`, target `main`, publish). If the tag's CI run fails, the tag cannot be moved from here: fix on
-  the branch, sync `main`, then run the CI workflow on `main` via `workflow_dispatch` with
-  `release_tag=vX.Y.Z`, which builds and attaches the files and notes to the existing release (the tag
-  must match `__version__`).
-- **Changelog**: a change in user-visible behaviour gets a line in `CHANGELOG.md` under the version that
-  is not released yet, in the same commit.
-- **Scope decided by the owner** (do not re-propose unless asked): MDict dictionary support -- not now;
-  code signing of the exe/installer -- not now.
-- **Approaches already rejected or shelved**:
-  - Bing's free web translation needs its anti-abuse token scraped: not used; Microsoft's official Azure
-    Translator API is supported instead.
-  - Switching Qt Multimedia to the Windows Media Foundation backend would drop FFmpeg and
-    Qt6Quick/Qt6Qml (~35 MB), but playback of the online pronunciation cannot be verified on CI (no
-    audio device): shelved, FFmpeg stays.
-  - The `PySide6` meta package pulls the WebEngine/PDF wheels: depend on `PySide6-Essentials` +
-    `PySide6-Addons` only.
-  - The installer wizard is English only (Inno Setup ships no official Simplified Chinese translation),
-    and changing the UI language takes effect after a restart (windows are not re-translated live).
+## Cross-Cutting Architecture Invariants
 
-## Project
+- **Zero first-imports on worker threads**: with PySide6 loaded, first-time imports run through shiboken's
+  import hook and race with GUI-thread cyclic GC on Windows (access violation, never reproduced on Linux).
+  Preload modules and HTTP clients on the GUI thread (`QueryController.warm_up()`, `BaseService.preload()`,
+  `ocr.preload()`, settings test button). Audited with real sockets by
+  `tests/test_query.py::test_no_first_imports_on_worker_threads`, `ocr_worker_imports.py`, and Windows e2e.
+- **Mutate `store.settings` in place**: components hold references to the same `Settings` instance. The
+  settings dialog edits a deepcopy and copies fields back in place -- never replace `store.settings`.
+- **Dynamic services & registration**: users can add multiple custom OpenAI-compatible instances
+  (`custom_openai:2`, ...), each a dynamic subclass. Always resolve classes/names via
+  `services.service_class(id)` and `service_name(id, settings)`, never direct `SERVICE_CLASSES[id]`. Register
+  new built-in services in both `SERVICE_CLASSES` and `DEFAULT_SERVICE_ORDER` (enforced by
+  `tests/test_invariants.py`).
+- **Query pipeline contract**: `QueryController.started` emits `(qid, request, shown_ids, deferred_ids)` where
+  deferred cards run via `run_service(sid, force=False)` on expand -- preserve its 2-argument signature (tests
+  and e2e monkeypatch it). Retry (`force=True`) and card collapse call `cancel_service(sid)`; `cancel()` zeroes
+  `current_id` so stale queued results are dropped.
+- **Trusted language re-detection**: when a trusted service detects a different source language: (1) re-dispatch
+  once if the auto target flips (preserving `bypass_cache`); (2) update incrementally via `services_updated` +
+  `redetected` if only eligible services change (keeping unchanged cards alive without re-billing); (3) else
+  update in place via `redetected` without double-counting history.
+- **Short-text offline detection**: `langdetect.detect` ignores stop words below 3 words (so single English
+  words stay eligible for Youdao dict) and requires zero Han/Hangul/Kana/Cyrillic chars before choosing a
+  Latin language.
 
-Easydict for Windows: a Python + PySide6 (Qt 6) translator/dictionary app, an independent Windows
-implementation of the macOS app [tisfeng/Easydict](https://github.com/tisfeng/Easydict) (GPL-3.0).
-Features: input / selection (hotkey + mouse popup) / screenshot-OCR translation, many services queried
-concurrently. UI source strings and README are Chinese (English UI via `i18n.py`); code and comments are English.
+## Domain Knowledge Index (Read Matching Doc Before Editing)
 
-## Environment & Commands
+- **Win32 Integration & OCR** -> [docs/win32-and-ocr.md](docs/win32-and-ocr.md): Never use `WH_MOUSE_LL`
+  with Python callbacks (GIL stalls the cursor); read Raw Input (`WM_INPUT`) before `DispatchMessageW` and use
+  fixed-width ctypes structs. Selection tries `CLSID_CUIAutomation8` first (blocking passwords and terminal
+  empty-selection `Ctrl+C`), `dpapi._ENTROPY` is immutable, and only the primary `QLockFile` process opens
+  `easydict.log`. RapidOCRLite (`det_tiny` + `rec_small`, never `rec_tiny`) runs via ctypes with `ocr.preload()`,
+  5-min idle unload, 8.3 short paths on Windows, white RGBA flattening without double-upscaling, and `\uXXXX`
+  Unicode escapes in layout regexes.
+- **UI, Streaming & i18n** -> [docs/ui-and-streaming.md](docs/ui-and-streaming.md): Always normalize CRLF and
+  run `markdown_fmt._neutralize_markup` before Qt Markdown rendering, avoid hard breaks inside lists, and use
+  incremental block commits in `_ResultView` (ignoring `QEvent::Wheel` in `event`/`viewportEvent`/`wheelEvent`).
+  `suppress_auto_hide` is a refcount, `PopupButton._hide_timer` must pass explicit timeout on `popup()`, tray
+  grace windows prevent instant re-open, and `open_settings()` must stop global hotkeys before `dlg.exec()`.
+  Source UI strings are Chinese via `tr()`/`N_()` + `.format()` (never f-strings or shadowing `tr`); `locale_en`
+  imports eagerly for worker threads.
+- **Services, Network & Storage** -> [docs/services-and-network.md](docs/services-and-network.md): Built-in
+  services run native `async def aquery()` on one `AsyncLoopThread` + shared `httpx.AsyncClient` (with
+  `WorkerPool` fallback), pinning `httpcore`'s async backend because `constraints.txt` omits `sniffio`; sync
+  cancellation uses `sock.shutdown` + `sock.close()` on Windows (never cross-thread `resp.close()`), and
+  proxies bypass loopback. Keep `httpx`/`httpcore` loggers at `WARNING`, format HTML errors via `error_detail()`,
+  add retired default models to `RETIRED_DEFAULTS`, and keep streaming `ReasoningFilter` $O(1)$ per delta.
+  `ConfigStore.load()` never overwrites on `OSError`; history uses SQLite WAL + FTS5 trigram with `LIKE`
+  fallback and swallows `sqlite3.Error` from `QueryWindow`.
+- **Release, Packaging, CI & E2E** -> [docs/release-and-ci.md](docs/release-and-ci.md): `__version__` lives
+  only in `easydict_win/__init__.py`; PyInstaller explicitly lists Windows OCR assets (excluding Python ML/dev
+  stacks) and keeps `Qt6Quick`/`Qt6Qml` for FFmpeg; new native DLL prefixes must be added to `check_bundle.py`'s
+  `OURS`. Actions artifact quota is 0.5 GB total (manual dispatch uploads only). Contains Inno Setup shutdown
+  rules, Claude Code cloud/Mac release and `workflow_dispatch` fallback procedures, and e2e modal-loop testing.
 
-### Environment bootstrap
+## Cross-Agent Handoff & Auto-Maintenance
 
-```bash
-# Linux (Debian/Ubuntu headless container) — system libraries needed for Qt offscreen tests
-sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+- **On session start**: run `git pull`, read `AGENTS.md` and `HANDOFF.md`, and check `git log -n 10 --oneline`
+  and `git status`.
+- **Auto-maintenance triggers** (agents must keep docs synchronized in the same task):
 
-# Install runtime + dev dependencies (add -c constraints.txt to match CI/release versions)
-pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+| Trigger | Required Sync Action |
+| :--- | :--- |
+| User-visible behavior or UX change | Add bullet under unreleased version in `CHANGELOG.md` in the same commit |
+| New non-obvious pitfall, root-cause fix, or architecture invariant | Update matching `docs/<topic>.md` in place; update its `AGENTS.md` rich summary if a core takeaway changed |
+| Dependency, packaging, CI, or release workflow change | Sync `docs/release-and-ci.md` plus `constraints.txt`, `easydict.spec`, or `scripts/check_bundle.py` |
+| Task milestone complete or before cross-tool handoff | Run `ruff`, `mypy`, `pytest` and **overwrite** `HANDOFF.md` concisely with current state, decisions, exact verification/CI status, and next steps |
 
-# Fetch SHA256-verified RapidOCRLite native library + PP-OCRv6 models into easydict_win/resources/ocr/
-python scripts/fetch_ocr_assets.py
-```
-
-On Windows, skip the `apt-get` step and run `pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt`
-plus `python scripts/fetch_ocr_assets.py` inside a Python 3.10+ virtualenv.
-
-### Common commands
-
-```bash
-python -m easydict_win                      # run (flags: --background, --text "...", --ocr, --selftest [report.json])
-
-# tests — on Linux/headless always set the offscreen platform
-QT_QPA_PLATFORM=offscreen python -m pytest -q
-QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_services.py::test_google_free   # single test
-QT_QPA_PLATFORM=offscreen python -m pytest -q -k langdetect
-
-ruff check easydict_win tests scripts      # config in pyproject; must stay clean (CI)
-mypy easydict_win                          # must stay at 0 errors (CI)
-QT_QPA_PLATFORM=offscreen python -m pytest -q --cov=easydict_win --cov-report=term
-QT_QPA_PLATFORM=offscreen python -m easydict_win --selftest report.json   # platform checks, writes JSON
-
-python scripts/fetch_ocr_assets.py          # fetch RapidOCRLite binary + PP-OCRv6 models into easydict_win/resources/ocr/
-pyinstaller --noconfirm easydict.spec      # -> dist/Easydict/Easydict.exe (entry: scripts/run_easydict.py)
-python scripts/check_bundle.py dist/Easydict   # Windows: every DLL a bundled binary imports is in the bundle
-iscc installer.iss                         # Windows installer (Inno Setup 6)
-python scripts/make_icon.py                # regenerate easydict_win/resources/easydict.{png,ico}
-```
-
-The version lives in `easydict_win/__init__.py` only (pyproject reads it, `easydict.spec` writes the exe
-version resource from it, CI passes it to the installer). A release = bump it, add a `CHANGELOG.md`
-section, push a `v*` tag (CI attaches the zip and installer to a GitHub release) -- tags are pushed only
-when the user asks for a release.
-
-## Verifying Windows-only code
-
-Everything under `easydict_win/platform/` (ctypes Win32: hotkeys, mouse hook, SendInput, clipboard,
-Windows OCR, registry autostart, DWM frame) is a no-op on Linux; unit tests only cover its pure logic.
-Real verification happens in CI (`.github/workflows/ci.yml`, triggered on push to any branch and on
-pull requests; a newer push to the same branch cancels the older run). Job `lint-test` (ubuntu, ~1 min:
-ruff, mypy, pytest + coverage summary) gates job `windows`:
-
-1. (manual dispatch with `install_zh_ocr` only) Chinese OCR language pack, 2. pytest, 3. `--selftest` from source,
-4. `scripts/e2e_windows.py` — drives real keyboard/mouse input (SendInput) against Notepad and the full
-`EasydictApp` (hotkeys, selection capture + clipboard restore incl. images, mouse gestures, raw input
-recovery and cursor latency while busy, popup focus, in-app shortcuts, single-card retry, collapsed cards, auto height, DWM corners,
-screenshot OCR incl. paragraph merging, clipboard images, history window, settings save and layout in both
-languages, encrypted secrets, single instance), 5. PyInstaller build (prints `pip freeze`, checks the exe
-version resource), bundle dependency check and size report, `--selftest` of the packaged exe, 6. zip +
-installer and an installer round trip (release on `v*` tags; the build is uploaded as an artifact only on a
-manual `workflow_dispatch` without `release_tag`).
-
-After changing platform/UI behaviour, push and read the job log: e2e prints `[PASS]/[FAIL] name: detail`
-lines and selftest prints a JSON report. Add an e2e scenario for new interactive behaviour.
-
-Reading CI results: with the GitHub CLI, `gh run list --branch <branch> --limit 5`, then
-`gh run view <run-id> --log-failed` (or `--log` for everything; `gh run watch <run-id>` waits for it).
-Tools with a GitHub MCP server use its Actions tools instead (list workflow runs / jobs, get job logs).
-A human can open the repository's **Actions** tab. A run takes about 7 minutes; do not report Windows
-behaviour as verified before the `windows` job of the pushed commit is green.
-
-Not covered by CI, i.e. still unverified unless someone checks by hand: Chinese with *Windows* OCR (the
-runner has no Chinese OCR language pack; a manual `workflow_dispatch` with `install_zh_ocr` installs it,
-10+ min; Chinese with RapidOCR is tested everywhere), real
-responses of services that need an API key, multi-monitor / mixed-DPI setups, the look of the Windows 11
-rounded frame, and audible playback (the runner has no audio device).
-
-## Architecture
-
-- **`app.py` (`EasydictApp`)** wires everything: tray, `HotkeyManager`, `MouseSelectionWatcher`,
-  `PopupButton`, `QueryWindow`, `ScreenshotSession`, OCR. Blocking work (selection capture, OCR) runs
-  via `run_bg()` on Python threads and returns through the `_Bridge.call` signal. `main()` enforces a
-  single instance with a `QLockFile` + `QLocalServer` (messages: `show`, `ocr`, `query:<text>`).
-- **Query pipeline (`query.py`)**: `QueryController.query()` builds a `QueryRequest` (offline
-  `langdetect.detect` + `languages.pick_target` first↔second language rule), instantiates enabled
-  services in `Settings.service_order`, filters with `service.accepts()`, and runs native-async services as
-  `asyncio.Task`s on one `AsyncLoopThread` (`query-io`, shared `httpx.AsyncClient`), with `WorkerPool` as
-  sync fallback. Results come back via `started/partial/finished/failed` signals tagged with a query id;
-  the UI drops results whose id is not `current_id`. Cancellation binds `CancelEvent` to task cancellation.
-  If a trusted service (Google, DeepL, …) detects a different source language, the query is re-dispatched
-  once when that changes the auto target **or** updated incrementally when only accepting services change
-  (`_maybe_redetect`); otherwise the detected language is corrected in place (`redetected` signal).
-- **Services (`services/`)**: subclass `BaseService` (`base.py`), set `id`, `name`, `kind`
-  (`translate|dict|ai`), `config_fields` (rendered automatically by the settings dialog),
-  `language_map` (internal code → service code; empty = pass-through), implement `aquery(req, ctx)` and
-  `query(req, ctx)`. `run()`/`run_async()` map httpx errors to `ServiceError` (user-facing message via
-  `tr()`). Use `ctx.http` (shared httpx client with configured proxy) and `ctx.partial(text)` for streaming.
-  Register new services in `services/__init__.py:SERVICE_CLASSES` **and** `config.py:DEFAULT_SERVICE_ORDER`.
-  Look classes up with `services.service_class(id)` and names with `service_name(id, settings)`, not
-  `SERVICE_CLASSES[id]`: users can add more custom OpenAI-compatible services (`custom_openai:2`, ...),
-  each a dynamic subclass with its own options and display name.
-  `llm.py` holds the OpenAI-compatible family (OpenAI, DeepSeek, Ollama, custom), Gemini, and Claude.
-- **Settings (`config.py`)**: one `Settings` dataclass persisted as JSON in `%APPDATA%\Easydict`
-  (override with `EASYDICT_CONFIG_DIR`, which tests use). Unknown keys/bad types are ignored on load.
-  Service options whose `ConfigField.kind` is `secret` are plain text in memory and DPAPI-encrypted in the
-  file (`platform/dpapi.py`, values `dpapi:<base64>`; plaintext on other platforms); `ConfigStore` does the
-  conversion in `load()`/`save()`, so nothing else needs to know.
-  Components keep a reference to the same `Settings` object, so the settings dialog edits a deepcopy and
-  `open_settings()` copies fields back in place — never replace `store.settings`.
-- **History (`history.py`)**: `HistoryStore` (sqlite3, `history.db` in the config dir, GUI thread only; one
-  row per text + target language) and `HistoryRecorder`, which listens to the controller's
-  `started`/`finished` signals. `ui/history_window.py` lists it; the query window's star button and
-  Ctrl+D/Ctrl+H go through `QueryWindow.recorder` / `open_history`.
-- **UI language (`i18n.py`, `locale_en.py`)**: source strings are Chinese; `tr("…")` translates at run time,
-  `N_("…")` marks import-time values (class attributes such as service `name`/`ConfigField` labels, tables)
-  that are passed through `tr(value)` where they are displayed. Values go in with
-  `tr("共 {n} 条").format(n=n)`, never an f-string. The language is fixed at startup
-  (`Settings.ui_language`, `main()`); `EasydictApp` built directly (tests, e2e) is Chinese.
-  `tests/test_i18n.py` fails on a missing/unused translation, a Chinese literal outside `tr()`/`N_()`, and
-  on any Chinese text actually displayed by the windows in English mode.
-- **Internal language codes** are BCP-47-ish (`zh-Hans`, `zh-Hant`, `en`, …; `"auto"` = detect), defined
-  in `languages.py`.
-
-## Gotchas learned the hard way
-
-Grouped by area; add new ones to the matching group (here or in `docs/gotchas.md`).
-
-### Threads and the query pipeline
-
-- **Never let a module be imported for the first time on a worker thread.** With PySide loaded, imports
-  go through shiboken's import hook; a first import on a worker (e.g. httpx loading httpcore/certifi
-  inside `httpx.Client()`) raced with the cyclic GC on the GUI thread and crashed with an access
-  violation on Windows (never on Linux). Hence `QueryController.warm_up()` (preloads async HTTP/anyio/
-  httpcore and builds the HTTP client on the GUI thread, falling back to a plain client when the proxy is
-  invalid) and `BaseService.preload()` (class-level hook called on the GUI thread by `run_service`) plus
-  `ocr.preload()` and the settings test button. Audited by
-  `tests/test_query.py::test_no_first_imports_on_worker_threads` (fresh interpreter, real transports
-  against a local server; mocks would hide the transport imports) and the e2e audit on Windows.
-- Query jobs run on `net.AsyncLoopThread` (`query-io`) for native-async services and `query.WorkerPool`
-  (plain Python threads) as fallback, not `QThreadPool`/`QRunnable`; emitting Qt signals from them is fine.
-- `QueryController.started` carries `(qid, request, shown_ids, deferred_ids)`; deferred = collapsed cards
-  that run via `run_service()` when expanded. Retry is `run_service(sid, force=True)` (which first calls
-  `cancel_service(sid)` to cancel any in-flight job for that card); collapsing a card also calls
-  `cancel_service(sid)`.
-- `QueryController.cancel()` zeroes `current_id`, so results already queued to the GUI are dropped. A
-  trusted service's corrected source language:
-  - re-dispatches the whole query once if the auto target language changes;
-  - updates incrementally via `services_updated(qid, req, shown, added, deferred)` + `redetected` if only
-    the set of accepting services changes (e.g. `youdao_dict` becomes eligible once "es" is corrected to
-    "en") — keeping unchanged running/finished services alive without re-querying/re-billing them;
-  - otherwise applies in place via `redetected`, so `HistoryRecorder` updates the row's `source` without
-    counting the query again.
-- Offline language detection ignores stop words for texts shorter than 3 words, so single English words
-  aren't classified as other languages (that would disable the English-only Youdao dictionary), and
-  requires no Han/Hangul/Kana/Cyrillic/etc. characters before picking a Latin language.
-
-### Area gotchas in `docs/gotchas.md` (read the matching group first)
-
-These groups live in [`docs/gotchas.md`](docs/gotchas.md). Read the matching group before you change:
-
-- **Qt and UI**: `easydict_win/ui/` (windows, result cards, Markdown rendering, theme/QSS, auto height,
-  shortcuts, frame).
-- **Win32 integration**: `easydict_win/platform/` (`win32.py`, `hotkey.py`, `mouse_hook.py`, `selection.py`,
-  `autostart.py`, `dpapi.py`), ctypes structs, hooks, clipboard or window placement.
-- **OCR**: `easydict_win/platform/ocr.py`, `ocr_windows.py`, `ocr_rapid.py`, `text_layout.py`,
-  `scripts/fetch_ocr_assets.py` or the OCR models.
-- **Services, settings and history**: `easydict_win/services/`, `config.py`, `history.py`, `net.py`.
-- **Streaming cost**: `ui/result_card.py` partial rendering, `services/llm.py` streaming, `langdetect.py`.
-- **Packaging and release**: `easydict.spec`, `installer.iss`, `scripts/check_bundle.py`, bundled resources,
-  the release jobs in `ci.yml`.
-- **UI language (i18n)**: `easydict_win/i18n.py`, `locale_en.py`, or any `tr()`/`N_()` UI strings.
-
-### Testing and CI
-
-- The account's Actions artifact storage is 0.5 GB, shared by all its repositories, and each build
-  artifact is ~140 MB ("Artifact storage quota has been hit" on 2026-11-29 and again in December). So
-  `Upload build` runs only on a manual `workflow_dispatch` without `release_tag` (3-day retention): run
-  the workflow by hand when a test build is needed; releases attach `dist/` directly. Both upload steps
-  are `continue-on-error`, so a full quota never fails the job or skips the release.
-
-- Tests that guard a bug should be checked against the pre-fix code (e.g. `git stash push -- easydict_win`
-  then run them): several "passing" checks here originally could not fail.
-- Qt's offscreen platform has no real fonts on Windows (text is far wider than on screen), and the default
-  font differs between Linux machines: assertions about text width or layout overflow run two font sizes up
-  on Linux and on the real desktop in e2e (`settings_pages_fit_in_both_languages`), not in Windows unit tests.
-- e2e input that starts a native modal loop (e.g. `QWindow.startSystemMove()` from the title bar) must be
-  sent from a helper thread (`drag_from_thread`): the loop runs inside `processEvents()` and waits for
-  the button release. Each e2e scenario has a 90 s faulthandler watchdog that dumps stacks on a hang.
+- **Maintenance rules**: edit rules **in place** (rewrite outdated bullets rather than appending contradictions;
+  delete only when verified obsolete). Hard limits enforced by `tests/test_agent_docs.py`: `AGENTS.md`
+  `<= 200` lines and `<= 22,000` bytes (LF), `HANDOFF.md <= 120` lines, every `docs/*.md` indexed above with a
+  non-empty rich summary and valid links. Never squeeze wording or drop rules just to fit -- move area detail
+  to `docs/`.

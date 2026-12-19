@@ -5,8 +5,8 @@ With PySide loaded, such imports go through shiboken's import hook and raced wit
 garbage collector on the GUI thread (access violation on Windows), so the app must do
 them on the GUI thread first (QueryController.warm_up, BaseService.preload/prepare).
 
-No mocks: a local HTTP server answers the Anthropic Messages API (Claude, httpx2 stack)
-and an OpenAI-compatible endpoint (httpx stack), so real transports and sockets are used.
+No mocks: a local HTTP server answers the Anthropic Messages API (Claude) and an
+OpenAI-compatible endpoint over the shared httpx stack, so real transports and sockets are used.
 """
 
 import json
