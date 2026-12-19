@@ -157,8 +157,9 @@ to its group here; a new group needs a pointer line in `AGENTS.md` with the same
   preloads `asyncio`/`anyio`/`httpcore._async`/`socksio` on the GUI thread and caches `httpcore`'s
   `current_async_library` to `"asyncio"` when `sniffio` is absent (without this, `httpcore 1.0.9` re-imports
   missing `sniffio` on every lock/backend init and trips the zero-worker-import audit). For sync callers,
-  `services/base.py:abort_sync_response()` uses `sock.shutdown(SHUT_RDWR)` rather than cross-thread
-  `resp.close()` to avoid mutating `httpcore`'s stream state from the GUI thread.
+  `services/base.py:abort_sync_response()` uses `sock.shutdown(SHUT_RDWR)` (plus raw `sock.close()` on
+  Windows, where Winsock2 `shutdown(SD_BOTH)` does not reliably wake a blocked `recv()`) rather than
+  cross-thread `resp.close()`, avoiding `httpcore` stream/pool state-machine races.
 - `ClaudeService` calls the Anthropic Messages SSE API directly over the shared `httpx` client (`ctx.http`
   + `iter_sse()`/`aiter_sse()`), with no `anthropic` SDK or `httpx2` dependency. Explicit proxies configured
   in settings automatically bypass loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) via

@@ -8,6 +8,7 @@ import html
 import json
 import re
 import socket
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -93,9 +94,17 @@ def abort_sync_response(resp: Any) -> None:
     if sock is not None and hasattr(sock, "shutdown"):
         try:
             sock.shutdown(socket.SHUT_RDWR)
-            return
         except OSError:
-            return
+            pass
+        # On Windows (Winsock2), shutdown(SD_BOTH) does not reliably wake an in-progress
+        # blocking recv() until the peer sends FIN/RST. Closing the raw OS socket handle
+        # interrupts recv() immediately while still avoiding httpcore state-machine races.
+        if sys.platform == "win32" and hasattr(sock, "close"):
+            try:
+                sock.close()
+            except OSError:
+                pass
+        return
     close = getattr(resp, "close", None)
     if callable(close):
         try:
