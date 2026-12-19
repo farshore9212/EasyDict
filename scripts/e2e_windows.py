@@ -1114,7 +1114,7 @@ def _():
         state["found"] = dlg is not None
         state["hotkeys_suspended"] = a.hotkeys._thread is None   # released while the dialog records keys
         if dlg is not None:
-            next(b for b in dlg.findChildren(QPushButton) if b.text() == "取消").click()
+            next(b for b in dlg.findChildren(QPushButton) if b.isVisible() and b.text() == "取消").click()
 
     QTimer.singleShot(800, press_cancel)
     a.open_settings()

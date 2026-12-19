@@ -158,7 +158,7 @@ class ServiceEditor(QWidget):
         row = QHBoxLayout()
         self.test_btn = QPushButton(tr("测试"))
         self.test_btn.clicked.connect(self.run_test)
-        self.cancel_test_btn = QPushButton(tr("取消"))
+        self.cancel_test_btn = QPushButton(tr("取消测试"))
         self.cancel_test_btn.clicked.connect(self.cancel_test)
         self.cancel_test_btn.hide()
         self.test_result = QLabel("")

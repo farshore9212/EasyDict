@@ -249,6 +249,7 @@ EN: dict[str, str] = {
     "自动": "Automatic",
     "启用此服务": "Enable",
     "测试": "Test",
+    "取消测试": "Cancel test",
     "测试中…": "Testing…",
     "Easydict 设置": "Easydict Settings",
     "通用": "General",
