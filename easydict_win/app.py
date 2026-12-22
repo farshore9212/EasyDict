@@ -60,6 +60,7 @@ from .ui.tts import Speaker
 log = logging.getLogger("easydict")
 
 PRELOAD_DELAY_MS = 1500
+CONFIG_RETRY_MS, CONFIG_RETRY_MAX_MS = 2000, 60_000
 _LIVE_UI_SETTINGS = frozenset({"window_width", "window_height", "collapsed_services"})
 
 
@@ -144,11 +145,37 @@ class EasydictApp(QObject):
             names = tr("、").join(dict.fromkeys(service_name(sid, store.settings) for sid, _ in store.undecryptable))
             QTimer.singleShot(1500, self, lambda: self.notify(
                 tr("无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}").format(names=names)))
+        store.on_recovered = self._on_settings_recovered
+        self._config_retry_ms = CONFIG_RETRY_MS
+        if store.unreadable:
+            QTimer.singleShot(self._config_retry_ms, self, self._retry_config)
+            QTimer.singleShot(1500, self, self._notify_unreadable_config)
+        elif store.restored_from_backup:
+            QTimer.singleShot(1500, self, lambda: self.notify(
+                tr("设置文件已损坏，已恢复为最近一次正常启动时的设置。")))
         if not background and store.settings.show_window_on_startup:
             QTimer.singleShot(0, self, self.input_translate)
         # Imports must happen on this thread (see BaseService.preload); doing them while
         # the app is idle after launch keeps the first query from freezing the window.
         QTimer.singleShot(PRELOAD_DELAY_MS, self, self.preload_services)
+
+    def _notify_unreadable_config(self) -> None:
+        if self.store.unreadable:       # not when it could be read in the meantime
+            self.notify(tr("暂时无法读取设置文件，正在使用默认设置。可以读取后会自动恢复，期间不会改动原文件。"))
+
+    def _retry_config(self) -> None:
+        if self._quitting or not self.store.unreadable or self.store.recover():
+            return
+        self._config_retry_ms = min(self._config_retry_ms * 2, CONFIG_RETRY_MAX_MS)
+        QTimer.singleShot(self._config_retry_ms, self, self._retry_config)
+
+    def _on_settings_recovered(self) -> None:
+        # Deferred: recover() also runs inside save(), e.g. from the window's hideEvent. The
+        # settings dialog applies everything itself when it closes.
+        def apply() -> None:
+            if not self._quitting and not self._settings_open:
+                self.apply_settings()
+        QTimer.singleShot(0, self, apply)
 
     def preload_services(self) -> None:
         if self._quitting:
@@ -280,7 +307,8 @@ class EasydictApp(QObject):
             if bindings != self._applied_tray_hotkeys:
                 self._build_tray_menu()
             QTimer.singleShot(0, self, self.preload_services)  # newly enabled services
-        if initial or s.launch_at_login != self._applied_autostart:
+        # Unreadable settings are defaults: launch_at_login=False there must not remove the entry.
+        if not self.store.unreadable and (initial or s.launch_at_login != self._applied_autostart):
             autostart.sync(s.launch_at_login)
             self._applied_autostart = s.launch_at_login
 
@@ -332,7 +360,8 @@ class EasydictApp(QObject):
                     self.store.settings.collapsed_services = [
                         x for x in self.store.settings.collapsed_services if x not in dlg.removed_services
                     ]
-                self.store.save()
+                if not self.store.save():
+                    self.notify(tr("设置未能保存到文件，重新启动后会丢失：{path}").format(path=self.store.path))
                 self.apply_settings()
                 if old.get("ui_language") != self.store.settings.ui_language:
                     self.notify(tr("界面语言将在重新启动 Easydict 后生效。"))

@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -183,6 +185,33 @@ def _error_text(error: Any) -> str:
     return str(error)
 
 
+@dataclass
+class StreamEnd:
+    """Yielded by ``astream`` when the provider says that the answer has ended.
+    ``incomplete``: user-facing reason when it was cut off, empty for a normal end."""
+
+    incomplete: str = ""
+
+
+# finish_reason (OpenAI), finishReason (Gemini) and stop_reason (Claude), lower case
+_LENGTH_REASONS = frozenset({"length", "max_tokens", "model_context_window_exceeded"})
+_FILTER_REASONS = frozenset({"content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii"})
+_OTHER_CUTS = frozenset({"other", "language"})
+
+
+def stream_end(reason: Any) -> StreamEnd:
+    """Classify a provider's end reason. Unknown ones count as a normal end: a new value for
+    it must not mark every answer as cut off."""
+    r = str(reason).lower()
+    if r in _LENGTH_REASONS:
+        return StreamEnd(tr("已达到模型的输出长度上限"))
+    if r in _FILTER_REASONS:
+        return StreamEnd(tr("内容被服务商的安全策略中断"))
+    if r in _OTHER_CUTS:
+        return StreamEnd(tr("服务商提前结束了输出"))
+    return StreamEnd()
+
+
 _COMMON_FIELDS = [
     ConfigField("dict_mode", N_("单词使用词典模式（给出音标、释义和例句）"), kind="bool", default=True),
 ]
@@ -191,11 +220,13 @@ _COMMON_FIELDS = [
 class LLMService(BaseService):
     kind = "ai"
     language_map = {}
+    #: the API always says when an answer has ended, so a stream without it was cut off
+    reports_end = True
 
     def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
         raise NotImplementedError
 
-    def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+    def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         raise NotImplementedError
 
     @builtin_sync_query
@@ -219,19 +250,27 @@ class LLMService(BaseService):
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
         reasoning = ReasoningFilter()
-        async for delta in self.astream(system, user, ctx):
-            ctx.check()
-            if not delta:
-                continue
-            reasoning.feed(delta)
-            if ctx.partial_ready():
-                visible = reasoning.visible()
-                if visible:
-                    ctx.partial(visible)
+        ended, incomplete = False, ""
+        async with contextlib.aclosing(self.astream(system, user, ctx)) as stream:
+            async for delta in stream:
+                ctx.check()
+                if isinstance(delta, StreamEnd):
+                    ended, incomplete = True, delta.incomplete or incomplete
+                    continue
+                if not delta:
+                    continue
+                reasoning.feed(delta)
+                if ctx.partial_ready():
+                    visible = reasoning.visible()
+                    if visible:
+                        ctx.partial(visible)
+        if not ended and self.reports_end:
+            incomplete = tr("连接提前结束")
         text = reasoning.text().strip()
         if not text:
-            raise ServiceError(tr("模型没有返回内容"))
-        return QueryResult(self.id, translation=text)
+            raise ServiceError(tr("模型没有返回内容：{reason}").format(reason=incomplete) if incomplete
+                               else tr("模型没有返回内容"))
+        return QueryResult(self.id, translation=text, incomplete=incomplete)
 
 
 def _extract_openai_deltas(chunk: dict[str, Any]) -> list[str]:
@@ -246,6 +285,13 @@ def _extract_openai_deltas(chunk: dict[str, Any]) -> list[str]:
         if content:
             out.append(content)
     return out
+
+
+def _openai_end(chunk: dict[str, Any]) -> StreamEnd | None:
+    for choice in chunk.get("choices") or []:
+        if isinstance(choice, dict) and choice.get("finish_reason"):
+            return stream_end(choice["finish_reason"])
+    return None
 
 
 class OpenAICompatService(LLMService):
@@ -317,13 +363,19 @@ class OpenAICompatService(LLMService):
                 for chunk in iter_sse(resp, ctx):
                     yield from _extract_openai_deltas(chunk)
 
-    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
         async with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
             await araise_for_status(resp)
-            async for chunk in aiter_sse(resp, ctx):
-                for content in _extract_openai_deltas(chunk):
-                    yield content
+            async with contextlib.aclosing(aiter_sse(resp, ctx)) as chunks:
+                async for chunk in chunks:
+                    for content in _extract_openai_deltas(chunk):
+                        yield content
+                    end = _openai_end(chunk)
+                    if end is not None:
+                        yield end
+            if ctx.stream_done:     # some relays send only [DONE], others only finish_reason
+                yield StreamEnd()
 
 
 OpenAICompatService.config_fields = OpenAICompatService.make_fields()
@@ -367,6 +419,7 @@ class CustomOpenAIService(OpenAICompatService):
                    "可以添加多个（服务列表下方的“添加”）。"))
     default_base = "https://api.example.com/v1"
     default_model = ""
+    reports_end = False     # unknown servers: not all of them follow the protocol to the end
     model_choices = ()
     key_required = False
 
@@ -402,6 +455,15 @@ def _extract_gemini_deltas(chunk: dict[str, Any]) -> list[str]:
             if isinstance(part, dict) and part.get("text") and not part.get("thought"):
                 out.append(part["text"])
     return out
+
+
+def _gemini_end(chunk: dict[str, Any]) -> StreamEnd | None:
+    for cand in chunk.get("candidates") or []:
+        if isinstance(cand, dict) and cand.get("finishReason"):
+            return stream_end(cand["finishReason"])
+    if (chunk.get("promptFeedback") or {}).get("blockReason"):      # no candidates at all
+        return stream_end("safety")
+    return None
 
 
 class GeminiService(LLMService):
@@ -443,14 +505,18 @@ class GeminiService(LLMService):
                 for chunk in iter_sse(resp, ctx):
                     yield from _extract_gemini_deltas(chunk)
 
-    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
         async with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
                                    headers=headers) as resp:
             await araise_for_status(resp)
-            async for chunk in aiter_sse(resp, ctx):
-                for text in _extract_gemini_deltas(chunk):
-                    yield text
+            async with contextlib.aclosing(aiter_sse(resp, ctx)) as chunks:
+                async for chunk in chunks:
+                    for text in _extract_gemini_deltas(chunk):
+                        yield text
+                    end = _gemini_end(chunk)
+                    if end is not None:
+                        yield end
 
 
 def _extract_claude_event(event: dict[str, Any]) -> tuple[bool, str | None]:
@@ -468,6 +534,11 @@ def _extract_claude_event(event: dict[str, Any]) -> tuple[bool, str | None]:
     elif etype == "message_stop":
         return True, None
     return False, None
+
+
+def _claude_end(event: dict[str, Any]) -> StreamEnd | None:
+    reason = (event.get("delta") or {}).get("stop_reason") if event.get("type") == "message_delta" else None
+    return stream_end(reason) if reason else None
 
 
 class ClaudeService(LLMService):
@@ -530,13 +601,17 @@ class ClaudeService(LLMService):
                     if stop:
                         return
 
-    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncIterator[str]:
+    async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
         async with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
             await araise_for_status(resp)
-            async for event in aiter_sse(resp, ctx):
-                stop, delta = _extract_claude_event(event)
-                if delta:
-                    yield delta
-                if stop:
-                    return
+            async with contextlib.aclosing(aiter_sse(resp, ctx)) as events:
+                async for event in events:
+                    _stop, delta = _extract_claude_event(event)
+                    if delta:
+                        yield delta
+                    end = _claude_end(event)
+                    if end is not None:
+                        yield end
+            if ctx.stream_done:
+                yield StreamEnd()

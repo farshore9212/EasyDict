@@ -22,6 +22,21 @@ EN: dict[str, str] = {
     "识别的文字已复制到剪贴板：\n": "Recognized text copied to the clipboard:\n",
     "{label}：{error}": "{label}: {error}",
     "文字识别失败：{result}": "Text recognition failed: {result}",
+    "已达到模型的输出长度上限": "the model's output limit was reached",
+    "内容被服务商的安全策略中断": "stopped by the provider's content filter",
+    "服务商提前结束了输出": "the provider ended the output early",
+    "连接提前结束": "the connection ended early",
+    "模型没有返回内容：{reason}": "The model returned nothing: {reason}",
+    "译文不完整：{reason}": "Incomplete: {reason}",
+    "不完整": "Incomplete",
+    "（译文不完整）": "(incomplete)",
+    "暂时无法读取设置文件，正在使用默认设置。可以读取后会自动恢复，期间不会改动原文件。":
+        "The settings file cannot be read right now, so the defaults are in use. Your settings come back as soon "
+        "as it can be read; the file is left untouched until then.",
+    "设置文件已损坏，已恢复为最近一次正常启动时的设置。":
+        "The settings file was damaged. Your settings from the last good start were restored.",
+    "设置未能保存到文件，重新启动后会丢失：{path}":
+        "The settings could not be written and will be lost after a restart: {path}",
     "无法解密已保存的密钥（配置来自其他电脑或 Windows 用户？），请在设置中重新填写：{names}":
         "Saved keys could not be decrypted (was the config copied from another computer or Windows user?). "
         "Please enter them again in the settings: {names}",

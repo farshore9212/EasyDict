@@ -9,6 +9,7 @@ import sys
 import threading
 from collections.abc import Coroutine
 from typing import Any, TypeVar
+from urllib.request import getproxies
 
 import httpx
 
@@ -17,6 +18,9 @@ from . import __version__
 log = logging.getLogger(__name__)
 
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+#: Longer than httpx's 5 s, so that looking up the next word reuses the connection; short enough
+#: that one which died silently (sleep, VPN switch) is rarely picked up again.
+HTTP_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30.0)
 _T = TypeVar("_T")
 _async_preloaded = False
 
@@ -31,14 +35,27 @@ def normalize_proxy(proxy: str | None) -> str | None:
     return proxy
 
 
+def proxy_key(proxy: str | None) -> tuple[Any, ...]:
+    """Identifies the proxy a client built now would use; compare it to notice changes.
+
+    httpx reads the system proxy only when a client is created. The app starts at login, often
+    before the user's proxy program, so a client kept for the whole session would never use it.
+    """
+    explicit = normalize_proxy(proxy)
+    return (explicit,) if explicit is not None else ("system", *sorted(getproxies().items()))
+
+
 def loopback_bypass_mounts() -> dict[str, httpx.BaseTransport]:
-    """Direct sync transports for local services (Ollama, LM Studio, DeepLX) when an explicit proxy is set."""
-    return {f"all://{host}": httpx.HTTPTransport() for host in LOOPBACK_HOSTS}
+    """Direct sync transport for local services (Ollama, LM Studio, DeepLX), whatever the proxy."""
+    direct = httpx.HTTPTransport(limits=HTTP_LIMITS)
+    return {f"all://{host}": direct for host in LOOPBACK_HOSTS}
 
 
 def async_loopback_bypass_mounts() -> dict[str, httpx.AsyncBaseTransport]:
-    """Direct async transports for local services when an explicit proxy is set."""
-    return {f"all://{host}": httpx.AsyncHTTPTransport() for host in LOOPBACK_HOSTS}
+    """Direct async transport for local services, whatever the proxy. Not only for a proxy from
+    the settings: httpx ignores the exceptions of the Windows system proxy (ProxyOverride)."""
+    direct = httpx.AsyncHTTPTransport(limits=HTTP_LIMITS)
+    return {f"all://{host}": direct for host in LOOPBACK_HOSTS}
 
 
 def user_agent() -> str:
@@ -53,11 +70,10 @@ def build_async_http_client(
     if transport is not None:  # selftest / tests: in-memory transport, no proxy
         return httpx.AsyncClient(transport=transport, follow_redirects=True)
     timeout = max(1.0, float(timeout))
-    normalized = normalize_proxy(proxy)
-    mounts = async_loopback_bypass_mounts() if normalized is not None else None
     return httpx.AsyncClient(
-        proxy=normalized,
-        mounts=mounts,
+        proxy=normalize_proxy(proxy),
+        mounts=async_loopback_bypass_mounts(),
+        limits=HTTP_LIMITS,
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
         follow_redirects=True,
         headers={"User-Agent": user_agent()},

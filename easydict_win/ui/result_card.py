@@ -353,6 +353,13 @@ class ResultCard(QFrame):
         self.content = _ResultView(palette)
         self.content.linkActivated.connect(_open_web_link)
         bl.addWidget(self.content)
+        self.notice = QLabel()      # why the answer above is not complete
+        self.notice.setObjectName("Notice")
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setWordWrap(True)
+        self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.notice.hide()
+        bl.addWidget(self.notice)
 
         tools = QHBoxLayout()
         tools.setContentsMargins(0, 2, 0, 0)
@@ -473,8 +480,18 @@ class ResultCard(QFrame):
     def _drop_partial(self) -> None:
         self._pending_partial = None
         self._partial_timer.stop()
+        self._set_notice("")
+
+    def _set_notice(self, reason: str) -> None:
+        self.notice.setText(tr("译文不完整：{reason}").format(reason=reason) if reason else "")
+        self.notice.setVisible(bool(reason))
 
     def set_error(self, message: str) -> None:
+        if self._state[0] == "partial" and self._state[1].strip():
+            # keep what was already streamed (and maybe read) instead of replacing it
+            self.set_result(QueryResult(self.service_id, translation=self._state[1], incomplete=message),
+                            self.target_lang)
+            return
         self._state = ("error", message)
         self._drop_partial()
         self.result = None
@@ -490,7 +507,8 @@ class ResultCard(QFrame):
         self._drop_partial()
         self.result = result
         self.target_lang = target_lang
-        self.status.setText("")
+        self.status.setText(tr("不完整") if result.incomplete else "")
+        self._set_notice(result.incomplete)
         self._clear_word_row()
         p = self.palette_
         if result.word or result.phonetics:
@@ -530,7 +548,7 @@ class ResultCard(QFrame):
         self.speak_btn.setVisible(has_text)
         self.copy_btn.setVisible(bool(result.copy_text()))
         self.link_btn.setVisible(bool(result.link))
-        self.retry_btn.setVisible(self.markdown)
+        self.retry_btn.setVisible(self.markdown or bool(result.incomplete))
 
     # ----------------------------------------------------------- actions
     def _speak_result(self) -> None:

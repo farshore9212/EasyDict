@@ -689,7 +689,8 @@ class QueryWindow(QWidget):
         self.cards[sid].set_result(result, req.target if req else "en")
         self._deferred_services.discard(sid)
         self._failed_services.discard(sid)
-        self._finished_copy[sid] = result.copy_text()
+        # a cut-off answer is never put on the clipboard unasked
+        self._finished_copy[sid] = "" if result.incomplete else result.copy_text()
         s = self.store.settings
         if not self.isVisible():  # hidden mid-query (Esc): no clipboard change or sound behind the user's back
             return
@@ -706,6 +707,9 @@ class QueryWindow(QWidget):
 
     def _on_failed(self, qid: int, sid: str, message: str) -> None:
         if qid == self.controller.current_id and sid in self.cards:
+            req = self.controller.current_request
+            if req is not None:
+                self.cards[sid].target_lang = req.target    # for reading a partial answer aloud
             self.cards[sid].set_error(message)
             self._deferred_services.discard(sid)
             self._failed_services.add(sid)
@@ -752,12 +756,15 @@ class QueryWindow(QWidget):
             QGuiApplication.clipboard().setText(text)
 
     def first_result_text(self) -> str:
+        incomplete = ""     # used only when no service gave a complete answer
         for i in range(self.results_layout.count()):
             item = self.results_layout.itemAt(i)
             card = item.widget() if item is not None else None
             if isinstance(card, ResultCard) and card.result is not None and card.result.copy_text():
-                return card.result.copy_text()
-        return ""
+                if not card.result.incomplete:
+                    return card.result.copy_text()
+                incomplete = incomplete or card.result.copy_text()
+        return incomplete
 
     def copy_first_result(self) -> None:
         text = self.first_result_text()

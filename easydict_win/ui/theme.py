@@ -93,6 +93,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QLabel#ServiceName {{ font-weight: 600; }}
     QLabel#Error {{ color: {p.error}; }}
     QLabel#Phonetic {{ color: {p.secondary}; }}
+    QLabel#Notice {{ color: {p.error}; font-size: {font_size - 2}px; }}
     #ResultHeader:hover {{ background: {p.hover}; border-radius: 6px; }}
     QComboBox {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 6px; padding: 3px 8px; min-height: 22px; }}
     QComboBox:hover {{ border-color: {p.accent}; }}

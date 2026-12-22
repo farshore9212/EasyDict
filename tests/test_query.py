@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import respx
 
@@ -507,3 +509,45 @@ def test_redetect_target_flip_preserves_bypass_cache(store, qtbot):
         ctrl.shutdown()
 
 
+def test_http_client_follows_the_system_proxy(store, monkeypatch):
+    """Autostart runs before the user's proxy program: the client must not keep the first state."""
+    from easydict_win import net
+    proxies: dict[str, str] = {}
+    monkeypatch.setattr(net, "getproxies", lambda: dict(proxies))
+    ctrl = QueryController(store)
+    try:
+        first = ctrl.async_http()
+        assert ctrl.async_http() is first
+        proxies["https"] = "http://127.0.0.1:7890"                  # switched on
+        second = ctrl.async_http()
+        assert second is not first and ctrl.async_http() is second
+        store.settings.proxy = "127.0.0.1:1080"                     # explicit: the system's is irrelevant
+        explicit = ctrl.async_http()
+        proxies.clear()
+        assert ctrl.async_http() is explicit
+    finally:
+        ctrl.shutdown()
+
+
+def test_incomplete_answers_are_not_cached(store, qtbot):
+    store.settings.enabled_services = ["openai"]
+    store.settings.set_service_option("openai", "api_key", "k")
+    calls = []
+
+    def answer(request):
+        calls.append(1)
+        reason = "length" if len(calls) == 1 else "stop"
+        chunk = {"choices": [{"delta": {"content": f"answer {len(calls)}"}, "finish_reason": reason}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    ctrl = QueryController(store)
+    ctrl.transport = httpx.MockTransport(answer)
+    results = []
+    ctrl.finished.connect(lambda qid, sid, r: results.append((r.translation, bool(r.incomplete))))
+    try:
+        for n in range(1, 4):
+            ctrl.query("How are you today?")
+            qtbot.waitUntil(lambda n=n: len(results) == n, timeout=5000)
+    finally:
+        ctrl.shutdown()
+    assert results == [("answer 1", True), ("answer 2", False), ("answer 2", False)] and len(calls) == 2

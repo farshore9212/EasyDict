@@ -11,7 +11,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -163,6 +163,9 @@ class QueryResult:
     tags: list[str] = field(default_factory=list)
     detected_source: str | None = None
     link: str = ""
+    #: user-facing reason why the answer was cut off (output limit, content filter, lost
+    #: connection...); empty for a complete one. Such results are shown but never cached.
+    incomplete: str = ""
 
     def is_empty(self) -> bool:
         return not (self.translation.strip() or self.definitions or self.phonetics)
@@ -254,6 +257,8 @@ class AsyncQueryContext(_BaseContext):
     ) -> None:
         super().__init__(cancel_event, on_partial, partial_interval)
         self.http = http
+        #: aiter_sse() has seen the protocol's end marker (``[DONE]``, ``message_stop``)
+        self.stream_done = False
 
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
@@ -363,18 +368,39 @@ def iter_sse(resp: httpx.Response, ctx: QueryContext) -> Iterator[dict[str, Any]
     ctx.check()
 
 
-async def aiter_sse(resp: httpx.Response, ctx: AsyncQueryContext) -> AsyncIterator[dict[str, Any]]:
-    """Async counterpart of :func:`iter_sse` for ``httpx.AsyncClient`` streams."""
-    first = True
+SSE_DRAIN_TIMEOUT = 0.25
+
+
+async def _drain(lines: AsyncIterator[str]) -> None:
+    """Read what follows the end marker (normally just the end of the body): httpcore only
+    returns a connection to the pool when its response was read completely, so stopping at the
+    marker cost a new TCP + TLS handshake per query. Bounded, for servers that keep it open."""
+    async def rest() -> None:
+        async for _ in lines:
+            pass
     try:
-        async for line in resp.aiter_lines():
+        await asyncio.wait_for(rest(), SSE_DRAIN_TIMEOUT)
+    except (asyncio.TimeoutError, httpx.HTTPError, OSError):
+        pass
+
+
+async def aiter_sse(resp: httpx.Response, ctx: AsyncQueryContext) -> AsyncGenerator[dict[str, Any], None]:
+    """Async counterpart of :func:`iter_sse` for ``httpx.AsyncClient`` streams. Ends by itself
+    at the end marker (see ``ctx.stream_done``); iterate to the end instead of breaking out."""
+    first = True
+    lines = resp.aiter_lines()
+    try:
+        async for line in lines:
             ctx.check()
             done, payload = _parse_sse_line(line, first)
             first = False
-            if done:
-                return
             if payload is not None:
                 yield payload
+                done = payload.get("type") == "message_stop"
+            if done:
+                ctx.stream_done = True
+                await _drain(lines)
+                break
     except asyncio.CancelledError:
         raise Cancelled() from None
     except (httpx.HTTPError, OSError, ValueError):

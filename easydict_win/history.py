@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from .i18n import tr
 from .services import QueryRequest, QueryResult, service_name
 
 log = logging.getLogger(__name__)
@@ -370,7 +371,9 @@ class HistoryRecorder(QObject):
         self._best_sid = None
         self._best_result = None
         s = self.store.settings
-        if not s.history_enabled:
+        if not s.history_enabled or getattr(self.store, "unreadable", False):
+            # Unreadable settings are defaults: recording may be off in the file, and its limit
+            # may be higher (pruning to the default would delete entries).
             return
         try:
             self._entry_id, self._fresh = self.history.record_start(
@@ -401,6 +404,9 @@ class HistoryRecorder(QObject):
         if not text:
             return
         rank = self._shown_rank.get(sid, len(self._shown_rank))
+        if result.incomplete:       # any complete answer is a better summary
+            rank += len(self._shown_rank) + 1
+            text = f"{text}\n" + tr("（译文不完整）")
         # Allow a retry of the current winning service to refresh its stored summary.
         if self._best_rank is not None and (rank > self._best_rank or (rank == self._best_rank and sid != self._best_sid)):
             return

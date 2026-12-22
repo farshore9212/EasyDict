@@ -361,3 +361,67 @@ def test_load_retries_permission_error_preserves_file_and_sets_posix_mode(tmp_pa
     assert s3.popup_ignored_apps == ["WindowsTerminal.exe", "mstsc.exe"]
 
 
+@pytest.fixture
+def locked_config(tmp_path, monkeypatch):
+    """A config.json another program keeps locked; the returned switch unlocks it."""
+    from pathlib import Path
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "font_size": 18, "launch_at_login": True, "history_limit": 50_000,
+        "service_options": {"openai": {"api_key": "sk-real"}}}), encoding="utf-8")
+    state = {"locked": True}
+    orig = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == path and state["locked"]:
+            raise PermissionError("locked")
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return state
+
+
+def test_unreadable_config_is_never_overwritten(tmp_path, locked_config):
+    before = (tmp_path / "config.json").read_bytes()
+    store = ConfigStore(tmp_path)
+    assert store.unreadable and store.settings.font_size == Settings().font_size
+    store.settings.window_width = 777
+    assert store.save() is False                                    # e.g. the window was resized
+    assert (tmp_path / "config.json").read_bytes() == before
+
+
+def test_unreadable_config_is_taken_over_once_it_can_be_read(tmp_path, locked_config):
+    store = ConfigStore(tmp_path)
+    live, calls = store.settings, []
+    store.on_recovered = lambda: calls.append(1)
+    store.settings.window_width = 777                               # changed while on defaults
+    store.settings.set_service_option("deepl", "api_key", "new")
+    assert store.recover() is False and not calls
+    locked_config["locked"] = False
+    assert store.save() is True and calls == [1]                    # save() recovers by itself
+    assert store.settings is live                                   # other components hold this object
+    for s in (live, ConfigStore(tmp_path).settings):
+        assert (s.font_size, s.window_width, s.launch_at_login) == (18, 777, True)
+        assert s.service_option("openai", "api_key") == "sk-real" and s.service_option("deepl", "api_key") == "new"
+
+
+@pytest.mark.parametrize("damaged", [b"", b"\0" * 64, b"{not json", b"[]", b"\xff\xfe\xff"])
+def test_damaged_config_is_restored_from_the_last_good_start(tmp_path, damaged):
+    store = ConfigStore(tmp_path)
+    store.settings.font_size = 18
+    assert store.save()
+    assert not ConfigStore(tmp_path).restored_from_backup           # a good start makes the copy
+    (tmp_path / "config.json").write_bytes(damaged)
+    again = ConfigStore(tmp_path)
+    assert again.restored_from_backup and again.settings.font_size == 18
+    assert (tmp_path / "config.json.bak").read_bytes() == damaged
+    assert again.save() and ConfigStore(tmp_path).settings.font_size == 18
+
+
+def test_deleting_the_config_still_resets_the_settings(tmp_path):
+    store = ConfigStore(tmp_path)
+    store.settings.font_size = 18
+    store.save()
+    ConfigStore(tmp_path)
+    (tmp_path / "config.json").unlink()
+    assert ConfigStore(tmp_path).settings == Settings()

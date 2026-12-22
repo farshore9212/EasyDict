@@ -14,6 +14,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -207,6 +208,10 @@ class ConfigStore:
     Secret service options (API keys) are plain text in memory and encrypted with DPAPI in
     the file (Windows; see platform/dpapi.py). Plain-text secrets from older versions or
     hand edits are accepted and encrypted on the next save.
+
+    ``unreadable`` is True while the file exists but could not be read (locked by antivirus or
+    a sync client, missing rights): ``settings`` are defaults then, so nothing may be written
+    until :meth:`recover` has read the file.
     """
 
     def __init__(self, directory: Path | None = None) -> None:
@@ -219,11 +224,33 @@ class ConfigStore:
         self.undecryptable: list[tuple[str, str]] = []
         self._plain_secrets = False
         self._backup_failed = False
+        self.unreadable = False
+        self._read_error_logged = False
+        #: called after recover() has changed ``settings`` (it also runs from within save())
+        self.on_recovered: Callable[[], None] | None = None
+        #: the file was damaged and the settings come from the copy made at the last good start
+        self.restored_from_backup = False
         self.settings = self.load()
         if dpapi.available() and (self._plain_secrets or (self.undecryptable and not self._backup_failed)):
             # encrypt plain-text keys from an older version / a hand edit right away, and
             # report undecryptable ones only once (their ciphertext is in the backup)
             self.save()
+        self._keep_good_copy()
+
+    @property
+    def good_copy_path(self) -> Path:
+        return self.path.with_suffix(".json.good.bak")
+
+    def _keep_good_copy(self) -> None:
+        """Remember the file as it was at the last start that could read all of it."""
+        if self.unreadable or self.undecryptable or self.restored_from_backup or not self.path.is_file():
+            return
+        if self._plain_secrets and dpapi.available():
+            return      # encrypting them failed: do not spread plain-text keys
+        try:
+            shutil.copy2(self.path, self.good_copy_path)
+        except OSError:
+            log.warning("could not copy %s", self.path, exc_info=True)
 
     def _backup_corrupt(self) -> None:
         try:
@@ -231,9 +258,63 @@ class ConfigStore:
         except OSError:
             pass
 
+    def _read_failed(self) -> Settings:
+        if not self._read_error_logged:     # recover() is retried: one traceback is enough
+            log.exception("cannot read %s; leaving file untouched", self.path)
+            self._read_error_logged = True
+        self.unreadable = True
+        return Settings()
+
+    def _load_good_copy(self) -> Settings:
+        """The settings to use instead of a damaged file (which was moved away)."""
+        self._backup_corrupt()
+        try:
+            data = json.loads(self.good_copy_path.read_text(encoding="utf-8-sig"))
+            settings = Settings.from_dict(data) if isinstance(data, dict) else None
+        except (OSError, ValueError):   # ValueError: JSONDecodeError, UnicodeDecodeError
+            settings = None
+        if settings is None:
+            return Settings()
+        log.warning("restored the settings from %s", self.good_copy_path)
+        self.restored_from_backup = True
+        self._post_process(settings)
+        return settings
+
+    def _post_process(self, settings: Settings) -> None:
+        try:  # a problem here must not be mistaken for a corrupt file (which would reset everything)
+            self._decrypt(settings)
+            self._normalize(settings)
+        except Exception:
+            log.exception("could not post-process the settings")
+
+    def recover(self) -> bool:
+        """Read a file that was unreadable at startup, and take its values over into the live
+        ``settings`` object (in place: other components hold it). Values changed since then are
+        kept. True once the file can be read (or is gone), i.e. saving works again."""
+        if not self.unreadable:
+            return True
+        stored = self.load()
+        if self.unreadable:
+            return False
+        live, defaults = self.settings, Settings()
+        for f in fields(Settings):
+            mine, default, theirs = getattr(live, f.name), getattr(defaults, f.name), getattr(stored, f.name)
+            if f.name == "service_options":
+                for sid, options in mine.items():
+                    theirs.setdefault(sid, {}).update(options)
+            elif mine != default:
+                continue
+            setattr(live, f.name, theirs)
+        log.info("the settings could be read now: %s", self.path)
+        self._keep_good_copy()
+        if self.on_recovered is not None:
+            self.on_recovered()
+        return True
+
     def load(self) -> Settings:
         settings = Settings()
         raw: str | None = None
+        self.unreadable = False
         for attempt in range(3):
             try:
                 # utf-8-sig: Notepad / PowerShell 5 may add a BOM when the file is edited by hand
@@ -243,31 +324,24 @@ class ConfigStore:
                 return settings
             except PermissionError:
                 if attempt == 2:
-                    log.exception("cannot read %s after retries; leaving file untouched", self.path)
-                    return Settings()
+                    return self._read_failed()
                 time.sleep(0.02 * (attempt + 1))
-            except UnicodeDecodeError:  # corrupt file: keep a backup and start fresh
+            except UnicodeDecodeError:
                 log.exception("corrupt encoding in %s", self.path)
-                self._backup_corrupt()
-                return Settings()
+                return self._load_good_copy()
             except OSError:
-                log.exception("failed to read %s; leaving file untouched", self.path)
-                return Settings()
+                return self._read_failed()
         if raw is None:
             return settings
         try:
             data = json.loads(raw)
-            if isinstance(data, dict):
-                settings = Settings.from_dict(data)
-        except json.JSONDecodeError:  # corrupt JSON: keep a backup and start fresh
-            log.exception("corrupt JSON in %s", self.path)
-            self._backup_corrupt()
-            return Settings()
-        try:  # a problem here must not be mistaken for a corrupt file (which would reset everything)
-            self._decrypt(settings)
-            self._normalize(settings)
-        except Exception:
-            log.exception("could not post-process the settings")
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict):  # damaged, e.g. empty or zero-filled after a power loss
+            log.error("corrupt JSON in %s", self.path)
+            return self._load_good_copy()
+        settings = Settings.from_dict(data)
+        self._post_process(settings)
         return settings
 
     @staticmethod
@@ -327,13 +401,21 @@ class ConfigStore:
         return data
 
     def save(self) -> bool:
-        """Write the settings; never raises (called from Qt event handlers such as hideEvent)."""
+        """Write the settings; never raises (called from Qt event handlers such as hideEvent).
+        Refuses while the existing file cannot be read: the settings are mostly defaults then
+        and would replace the user's configuration, API keys included."""
+        if self.unreadable and not self.recover():
+            log.warning("not saving: %s has not been read yet", self.path)
+            return False
         with self._lock:
             tmp = self.path.with_suffix(".json.tmp")
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 data = self._encrypted(self.settings.to_dict())
-                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(data, ensure_ascii=False, indent=2))
+                    f.flush()
+                    os.fsync(f.fileno())    # else a power loss after the rename can leave an empty file
                 if os.name != "nt":
                     try:
                         os.chmod(tmp, 0o600)

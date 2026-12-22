@@ -28,11 +28,13 @@ from .i18n import language, tr
 from .langdetect import detect
 from .languages import AUTO, pick_target
 from .net import (
+    HTTP_LIMITS,
     AsyncLoopThread,
     build_async_http_client,
     loopback_bypass_mounts,
     normalize_proxy,
     preload_async_http,
+    proxy_key,
     user_agent,
 )
 from .services import (
@@ -77,7 +79,7 @@ class _ResultCache:
         return result
 
     def put(self, key: tuple[Any, ...], result: QueryResult) -> None:
-        if result.is_empty():
+        if result.is_empty() or result.incomplete:
             return
         self._entries[key] = (time.monotonic() + self._ttl, result)
         self._entries.move_to_end(key)
@@ -92,11 +94,10 @@ def build_http_client(proxy: str, timeout: float, transport: httpx.BaseTransport
     if transport is not None:  # selftest / tests: in-memory transport, no proxy
         return httpx.Client(transport=transport, follow_redirects=True)
     timeout = max(1.0, float(timeout))
-    normalized = normalize_proxy(proxy)
-    mounts = loopback_bypass_mounts() if normalized is not None else None
     return httpx.Client(
-        proxy=normalized,
-        mounts=mounts,
+        proxy=normalize_proxy(proxy),
+        mounts=loopback_bypass_mounts(),
+        limits=HTTP_LIMITS,
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
         follow_redirects=True,
         headers={"User-Agent": user_agent()},
@@ -347,7 +348,7 @@ class QueryController(QObject):
     def http(self) -> httpx.Client:
         s = self.store.settings
         transport = self.transport if isinstance(self.transport, httpx.BaseTransport) else None
-        key = (s.proxy, s.timeout, id(transport))
+        key = (proxy_key(s.proxy), s.timeout, id(transport))
         with self._http_lock:
             if self._http is None or key != self._http_key:
                 if self._http_error is not None and self._http_error[0] == key:
@@ -371,7 +372,7 @@ class QueryController(QObject):
     def async_http(self) -> httpx.AsyncClient:
         s = self.store.settings
         transport = self.transport if isinstance(self.transport, httpx.AsyncBaseTransport) else None
-        key = (s.proxy, s.timeout, id(transport))
+        key = (proxy_key(s.proxy), s.timeout, id(transport))
         with self._http_lock:
             if self._async_http is None or key != self._async_http_key:
                 if self._async_http_error is not None and self._async_http_error[0] == key:

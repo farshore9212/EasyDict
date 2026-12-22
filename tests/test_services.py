@@ -1,12 +1,18 @@
+import asyncio
+import http.server
 import json
+import threading
+import time
 
 import httpx
 import pytest
 import respx
 
 from easydict_win.config import Settings
+from easydict_win.net import build_async_http_client
 from easydict_win.services import (
     SERVICE_CLASSES,
+    AsyncQueryContext,
     NotConfigured,
     QueryContext,
     QueryRequest,
@@ -810,3 +816,143 @@ def test_abort_sync_response_unblocks_stalled_sse_stream_immediately():
         server_t.join(2)
 
 
+# ---- answers that were cut off, connection reuse, proxies ---------------------
+
+def arun(service, req, handler, partials=None):
+    """Run ``service`` through the async path the app uses, against ``handler(request)``."""
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return await service.run_async(req, AsyncQueryContext(
+                http, on_partial=partials.append if partials is not None else None))
+    return asyncio.run(go())
+
+
+def _openai(finish=None, text="half", done=True):
+    events = [{"choices": [{"delta": {"content": text}}]}]
+    if finish:
+        events.append({"choices": [{"delta": {}, "finish_reason": finish}]})
+    body = sse(events)
+    return body if done else body.removesuffix("data: [DONE]\n\n")
+
+
+def _gemini(finish=None, text="half", **extra):
+    return f"data: {json.dumps({'candidates': [{'content': {'parts': [{'text': text}]}, 'finishReason': finish}], **extra})}\n\n"
+
+
+def _claude(stop=None, end=True):
+    events = [{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "half"}}]
+    if stop:
+        events.append({"type": "message_delta", "delta": {"stop_reason": stop}})
+    if end:
+        events.append({"type": "message_stop"})
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+
+
+@pytest.mark.parametrize(("sid", "body", "reason"), [
+    ("openai", _openai("stop"), ""),
+    ("openai", _openai(None), ""),                          # a relay that only sends [DONE]
+    ("openai", _openai("stop", done=False), ""),            # ... or only finish_reason
+    ("openai", _openai("some_new_reason"), ""),
+    ("openai", _openai("length"), "长度上限"),
+    ("openai", _openai("content_filter"), "安全策略"),
+    ("openai", _openai(None, done=False), "连接提前结束"),
+    ("custom_openai", _openai(None, done=False), ""),       # unknown server: not strict
+    ("custom_openai", _openai("length"), "长度上限"),
+    ("gemini", _gemini("STOP"), ""),
+    ("gemini", _gemini("MAX_TOKENS"), "长度上限"),
+    ("gemini", _gemini("SAFETY"), "安全策略"),
+    ("gemini", _gemini(None), "连接提前结束"),
+    ("claude", _claude("end_turn"), ""),
+    ("claude", _claude("end_turn", end=False), ""),
+    ("claude", _claude("max_tokens"), "长度上限"),
+    ("claude", _claude(None, end=False), "连接提前结束"),
+])
+def test_cut_off_answers_are_reported(sid, body, reason):
+    service = make(sid, api_key="k", **({"base_url": "https://x.test/v1", "model": "m"} if sid == "custom_openai" else {}))
+    r = arun(service, SENT, lambda request: httpx.Response(200, text=body))
+    assert r.translation == "half"
+    assert reason in r.incomplete and bool(r.incomplete) == bool(reason)
+
+
+def test_empty_answers_say_why():
+    blocked = f"data: {json.dumps({'promptFeedback': {'blockReason': 'SAFETY'}})}\n\n"
+    with pytest.raises(ServiceError, match="没有返回内容.*安全策略"):
+        arun(make("gemini", api_key="k"), SENT, lambda request: httpx.Response(200, text=blocked))
+    with pytest.raises(ServiceError, match="没有返回内容.*长度上限"):     # all tokens went into reasoning
+        arun(make("openai", api_key="k"), SENT, lambda request: httpx.Response(200, text=_openai("length", text="")))
+
+
+@pytest.mark.parametrize("sid", ["openai", "claude"])
+def test_streamed_queries_reuse_the_connection(sid):
+    """Stopping at the end marker left the body unread, which cost a new handshake per query."""
+    connections = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            connections.append(1)
+            super().setup()
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            for event in (_openai("stop") if sid == "openai" else _claude("end_turn")).split("\n\n")[:-1]:
+                data = (event + "\n\n").encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                self.wfile.flush()
+            time.sleep(0.02)        # the end of the body arrives after the end marker
+            self.wfile.write(b"0\r\n\r\n")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    async def go():
+        async with build_async_http_client("", 5) as client:
+            for _ in range(4):
+                r = await make(sid, api_key="k", base_url=f"http://127.0.0.1:{server.server_port}").run_async(
+                    SENT, AsyncQueryContext(client))
+                assert r.translation == "half" and not r.incomplete
+    try:
+        asyncio.run(go())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(connections) == 1
+
+
+def test_a_connection_held_open_after_the_end_marker_does_not_delay_the_answer():
+    async def go():
+        async def body():
+            yield _openai("stop").encode()
+            await asyncio.sleep(30)
+
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            start = time.monotonic()
+            r = await make("openai", api_key="k").run_async(SENT, AsyncQueryContext(client))
+            return r, time.monotonic() - start
+    r, took = asyncio.run(go())
+    assert r.translation == "half" and not r.incomplete and took < 2
+
+
+def _pool(client, url):
+    return type(client._transport_for_url(httpx.URL(url))._pool).__name__
+
+
+@pytest.mark.parametrize("proxy", ["", "127.0.0.1:7890"])
+def test_local_services_bypass_system_and_explicit_proxies(monkeypatch, proxy):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:7890")
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    client = build_async_http_client(proxy, 5)
+    for url in ("http://localhost:11434/v1", "http://127.0.0.1:1188/translate", "http://[::1]:8080/v1"):
+        assert _pool(client, url) == "AsyncConnectionPool"
+    assert _pool(client, "https://api.anthropic.com/v1/messages") == "AsyncHTTPProxy"

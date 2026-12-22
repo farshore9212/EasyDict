@@ -2,7 +2,7 @@ import httpx
 import respx
 
 from easydict_win.query import QueryController
-from easydict_win.services import QueryResult
+from easydict_win.services import QueryRequest, QueryResult
 from easydict_win.services.base import Definition, Phonetic
 from easydict_win.ui.query_window import QueryWindow
 from easydict_win.ui.result_card import ResultCard, render_result_html
@@ -1218,3 +1218,39 @@ def test_speaker_caches_tts_locales_and_detaches_media_before_buffer_release(set
     sp.close()
 
 
+def test_card_keeps_the_streamed_text_when_the_answer_breaks_off(qtbot):
+    card = ResultCard("openai", "OpenAI", LIGHT, markdown=True)
+    qtbot.addWidget(card)
+    card.set_partial("first half")
+    card.set_error("网络错误：reset")
+    assert "first half" in card.content.toPlainText() and "网络错误：reset" in card.notice.text()
+    assert card.notice.isVisibleTo(card) and card.retry_btn.isVisibleTo(card) and card.copy_btn.isVisibleTo(card)
+    assert card.status.text() == "不完整" and card.result.incomplete
+    card.set_palette(DARK)                                          # a theme switch re-renders the same state
+    assert "first half" in card.content.toPlainText() and card.notice.isVisibleTo(card)
+    card.set_loading()                                              # retry
+    assert not card.notice.isVisibleTo(card)
+    card.set_error("boom")                                          # nothing was streamed: as before
+    assert "boom" in card.content.toPlainText() and card.result is None and not card.notice.isVisibleTo(card)
+    card.set_result(QueryResult("openai", translation="cut", incomplete="已达到模型的输出长度上限"), "en")
+    assert card.notice.isVisibleTo(card)
+    card.set_result(QueryResult("openai", translation="whole"), "en")
+    assert not card.notice.isVisibleTo(card) and card.status.text() == ""
+
+
+def test_complete_answers_are_preferred_for_copy_and_history(store, qtbot):
+    from easydict_win.history import HistoryRecorder, HistoryStore
+    store.settings.enabled_services = []
+    ctrl = QueryController(store)
+    history = HistoryStore(None)
+    recorder = HistoryRecorder(store, history, ctrl)
+    try:
+        ctrl.started.emit(7, QueryRequest("hello", "auto", "zh-Hans", "en"), ["openai", "google"], [])
+        ctrl.finished.emit(7, "openai", QueryResult("openai", translation="半", incomplete="x"))
+        assert history.search()[0].result == "半\n（译文不完整）"
+        ctrl.finished.emit(7, "google", QueryResult("google", translation="完整"))
+        assert history.search()[0].result == "完整"
+        assert recorder._best_sid == "google"
+    finally:
+        ctrl.shutdown()
+        history.close()

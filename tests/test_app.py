@@ -716,3 +716,37 @@ def test_clipboard_translate_missing_image_file_stats_off_gui_thread(app, qtbot,
     app.window.hide()
 
 
+def test_unreadable_config_changes_nothing_until_it_is_recovered(store, qtbot, qapp, monkeypatch):
+    from easydict_win import app as app_module
+    synced = []
+    monkeypatch.setattr(app_module.autostart, "sync", synced.append)
+    monkeypatch.setattr(app_module, "CONFIG_RETRY_MS", 10)
+    store.settings.launch_at_login = True
+    store.settings.font_size = 18
+    store.settings.enabled_services = []
+    store.settings.show_window_on_startup = False
+    store.save()
+    locked = {"on": True}
+    real_load = type(store).load
+
+    def load(self):
+        settings = real_load(self)
+        if locked["on"]:
+            self.unreadable = True
+            return type(settings)()
+        return settings
+
+    monkeypatch.setattr(type(store), "load", load)
+    locked_store = type(store)(store.directory)
+    a = EasydictApp(qapp, locked_store, background=True)
+    try:
+        assert synced == []                     # the default (off) must not remove the autostart entry
+        a.controller.query("hello")
+        assert a.history.count() == 0           # recording may be turned off in the file
+        locked["on"] = False
+        qtbot.waitUntil(lambda: a.store.settings.font_size == 18 and synced == [True], timeout=3000)
+        assert a._applied_theme[1] == 18
+        a.controller.query("hello again")
+        assert a.history.count() == 1
+    finally:
+        a._cleanup()
