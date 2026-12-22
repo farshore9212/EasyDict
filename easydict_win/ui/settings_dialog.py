@@ -500,7 +500,7 @@ class SettingsDialog(QDialog):
                 form.addRow("", err)
             self.hotkey_edits[key] = edit
         note = QLabel(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
-                      "划词翻译通过模拟 Ctrl+C 获取选中文本。"))
+                      "划词翻译优先直接读取选中的文字，程序不支持时才模拟 Ctrl+C。"))
         note.setWordWrap(True)
         note.setObjectName("Secondary")
         form.addRow("", note)

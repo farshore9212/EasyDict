@@ -40,7 +40,7 @@ os.environ["EASYDICT_CONFIG_DIR"] = CONFIG_DIR
 
 import threading  # noqa: E402
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QFont, QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
@@ -710,6 +710,26 @@ def _():
     return info
 
 
+@scenario("app_silent_ocr_restores_open_window")
+def _():
+    # the window is hidden for the screenshot; silent OCR used to leave it hidden
+    a = app()
+    lbl = show_target_label()
+    QGuiApplication.clipboard().setText("")
+    a.window.show_at(None)
+    pump(0.3)
+    a.snip_translate(True)
+    snip_over(lbl)
+    ok = wait_until(lambda: "Hello" in QGuiApplication.clipboard().text(), 8)
+    pump(0.3)
+    info = {"clipboard": QGuiApplication.clipboard().text(), "visible": a.window.isVisible(),
+            "took_focus": a.window.isActiveWindow()}
+    a.window.hide()
+    lbl.close()
+    assert ok and info["visible"] and not info["took_focus"], info
+    return info
+
+
 @scenario("app_settings_dialog_save")
 def _():
     from PySide6.QtCore import QTimer
@@ -1118,12 +1138,14 @@ def _():
 
     QTimer.singleShot(800, press_cancel)
     a.open_settings()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    state["dialogs_left"] = sum(isinstance(w, SettingsDialog) for w in qapp.allWidgets())
     selection.set_clipboard_text("after cancel")
     keys("ctrl", "alt", "shift", "f7")                    # clipboard-translate hotkey from the earlier scenario
     ok = wait_until(lambda: a.window.isVisible() and a.window.input.toPlainText() == "after cancel", 4)
     a.window.hide()
     info = {**state, "hotkey_works_after_cancel": ok}
-    assert state.get("found") and state.get("hotkeys_suspended") and ok, info
+    assert state.get("found") and state.get("hotkeys_suspended") and ok and not state["dialogs_left"], info
     return info
 
 

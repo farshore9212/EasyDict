@@ -36,7 +36,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 - 🕘 **查询历史与收藏**：自动记录查过的内容（只保存在本机），可搜索、收藏、重新查询、导出 CSV，也可以在设置中关闭
 - 📌 窗口可固定；结果卡片可折叠（折叠状态会记住），折叠的服务不自动查询、展开时再查（节省付费 AI 费用）；服务可拖动排序
 - 🧾 AI 结果按 Markdown 渲染；单个服务失败可单独重试；窗口高度随结果自动伸缩；Windows 11 原生圆角与阴影
-- 🔒 划词通过模拟 `Ctrl+C` 取词，取词后自动**恢复剪贴板原有内容**（包括图片、文件等格式）
+- 🔒 划词优先通过 Windows 界面自动化接口（UI Automation）直接读取选中文字，不动剪贴板；程序不支持时才模拟 `Ctrl+C`，取词后自动**恢复剪贴板原有内容**（包括图片、文件等格式）
 - 🌐 界面语言：简体中文 / English（*设置 → 通用 → 界面语言*，默认跟随系统）
 - 开机自启、单实例、托盘菜单、命令行调用
 
@@ -112,22 +112,24 @@ Python 3.10+。发布版安装包和便携版已内置离线 OCR 文件，开箱
   因此默认改为 `Ctrl + Alt + 字母`。使用德语/波兰语等键盘布局时 `Ctrl+Alt` 等同于 `AltGr`（如 `AltGr+E` 输入 €），请按需修改。
 - **快捷键冲突**：若某个快捷键已被其他程序占用，启动时会在托盘气泡中提示，可在 *设置 → 快捷键* 中修改。
 - **代理**：默认使用系统代理（IE/系统代理设置或 `HTTPS_PROXY` 环境变量）；也可在 *设置 → 通用 → 网络代理* 中指定。
+  运行中开关系统代理会自动生效；本机服务（Ollama、LM Studio、DeepLX 等）始终直连。
 - **以管理员身份运行的程序**：Windows 不允许普通权限的程序向高权限窗口发送按键，因此在“以管理员身份运行”的程序里划词取不到文字。
   需要时可同样以管理员身份运行 Easydict，或改用截图翻译。
 - **隐私**：日志文件不记录查询内容和请求地址（除非用 `--verbose` 启动排查问题）；查询内容只会发送给你启用的服务
   （朗读英文时默认使用有道在线发音，可在设置里改为“仅系统语音”）。查询历史保存在本机的
   `%APPDATA%\Easydict\history.db`（SQLite），可在历史窗口中清空，或在 *设置 → 通用* 中关闭记录。
-- **鼠标划词**：仅在拖选/双击后显示图标，不会自动读取剪贴板；鼠标悬停（或点击）图标时才模拟 `Ctrl+C` 取词。
-  可在托盘菜单中一键开关。系统繁忙时 Windows 可能悄悄移除鼠标钩子，程序会自动检测并重新安装。
+- **鼠标划词**：仅在拖选/双击后显示图标，不会自动读取剪贴板；鼠标悬停（或点击）图标时才取词。
+  可在托盘菜单中一键开关。鼠标动作通过 Raw Input 读取，不安装鼠标钩子，不会拖慢光标。
 - **模型名称**：各家模型更新很快，设置里的“模型”可以直接输入任意名称；默认值按官方文档核对（Claude 为 2026 年 12 月，其余为 2026 年 11 月）。
 - **命令行**：
   ```powershell
   Easydict.exe --text "hello world"   # 翻译文字（若已在运行，则交给运行中的实例）
   Easydict.exe --ocr                  # 截图翻译
   Easydict.exe --background           # 启动到托盘
-  Easydict.exe --selftest report.json # 自检：快捷键、鼠标钩子、剪贴板、OCR、语音等
+  Easydict.exe --selftest report.json # 自检：快捷键、鼠标输入、剪贴板、OCR、语音等
   ```
-- 配置文件：`%APPDATA%\Easydict\config.json`；日志：`%APPDATA%\Easydict\logs\easydict.log`。
+- 配置文件：`%APPDATA%\Easydict\config.json`；日志：`%APPDATA%\Easydict\logs\easydict.log`
+  （程序崩溃时的调用栈在同一目录的 `crash.log`，下次启动时并入日志）。
   API Key 等密钥用 Windows 数据保护接口（DPAPI）加密后保存，只有当前 Windows 用户能解密；
   把配置文件复制到其他电脑或其他用户下时，密钥需要重新填写（其余设置照常可用）。
 
@@ -138,7 +140,7 @@ pip install -r requirements.txt -r requirements-dev.txt   # 加 -c constraints.t
 python scripts/fetch_ocr_assets.py        # 下载离线 RapidOCRLite 引擎与 PP-OCRv6 模型（打包前必需）
 python -m pytest -q                       # 单元测试（Linux 上设置 QT_QPA_PLATFORM=offscreen）
 ruff check easydict_win tests scripts      # lint
-mypy easydict_win                          # 类型检查
+mypy easydict_win                          # 类型检查（在其他系统上加 --platform win32 检查 Windows 专用代码）
 pyinstaller --noconfirm easydict.spec     # 打包 -> dist\Easydict\Easydict.exe
 python scripts/check_bundle.py dist\Easydict   # 检查打包结果的 DLL 依赖是否完整
 iscc installer.iss                        # 安装包（需要 Inno Setup 6）
@@ -155,7 +157,8 @@ GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型�
 ```
 easydict_win/
 ├── app.py              # 入口：托盘、快捷键、划词、截图、单实例
-├── query.py            # 并发查询调度（工作线程池），流式结果、语言重检测
+├── query.py            # 并发查询调度（asyncio），流式结果、语言重检测
+├── net.py              # 网络线程、HTTP 客户端与代理
 ├── config.py           # 设置（JSON，密钥用 DPAPI 加密）
 ├── history.py          # 查询历史与收藏（SQLite）
 ├── i18n.py             # 界面语言：tr() / N_()；英文对照表在 locale_en.py
@@ -165,9 +168,9 @@ easydict_win/
 ├── services/           # 各翻译服务（新增服务：继承 BaseService，注册到 services/__init__.py）
 ├── platform/           # Windows 集成（ctypes）
 │   ├── hotkey.py       #   RegisterHotKey 全局快捷键
-│   ├── selection.py    #   模拟 Ctrl+C 取词 + 剪贴板备份/恢复
-│   ├── mouse_hook.py   #   WH_MOUSE_LL 鼠标划词手势识别
-│   ├── ocr.py          #   RapidOCR / Windows.Media.Ocr、段落合并
+│   ├── selection.py    #   UI Automation 取词，退回模拟 Ctrl+C + 剪贴板备份/恢复
+│   ├── mouse_hook.py   #   Raw Input 鼠标划词手势识别
+│   ├── ocr.py          #   OCR 入口（引擎在 ocr_rapid.py / ocr_windows.py，段落合并在 text_layout.py）
 │   └── autostart.py    #   开机自启
 └── ui/                 # PySide6 界面：查询窗口、结果卡片、截图选区、悬浮图标、设置
 ```
@@ -175,7 +178,7 @@ easydict_win/
 #### 新增一个翻译服务
 
 ```python
-from easydict_win.services.base import BaseService, ConfigField, QueryResult, raise_for_status
+from easydict_win.services.base import BaseService, ConfigField, QueryResult, araise_for_status
 
 class MyService(BaseService):
     id = "my_service"
@@ -183,11 +186,11 @@ class MyService(BaseService):
     language_map = {"zh-Hans": "zh", "en": "en"}          # 内部语言代码 -> 服务语言代码
     config_fields = [ConfigField("api_key", "API Key", kind="secret", required=True)]
 
-    def query(self, req, ctx):
-        resp = ctx.http.post("https://example.com/translate", json={
+    async def aquery(self, req, ctx):
+        resp = await ctx.http.post("https://example.com/translate", json={
             "q": req.text, "from": self.lang(req.source), "to": self.lang(req.target),
             "key": self.option("api_key")})
-        raise_for_status(resp)
+        await araise_for_status(resp)
         return QueryResult(self.id, translation=resp.json()["result"])
 ```
 
@@ -198,7 +201,8 @@ class MyService(BaseService):
 - macOS 版的“苹果词典 / 苹果翻译 / 系统 TTS 声音选择 / PopClip / URL Scheme”等平台特性未移植；
   对应地提供了 Windows OCR、Windows 语音、命令行调用。
 - Bing 网页翻译接口需要绕过其反滥用 token，本项目不使用，改为支持微软官方 Azure Translator API。
-- 划词依赖模拟 `Ctrl+C`：在终端等把 `Ctrl+C` 当作中断键的程序中请勿使用快捷键划词。
+- 不支持 UI Automation 的程序只能靠模拟 `Ctrl+C` 取词。常见终端里没有选中文字时会跳过这一步，以免中断正在运行的命令；
+  其他把 `Ctrl+C` 当作中断键的程序中请勿使用快捷键划词。
 
 ## 致谢与许可
 

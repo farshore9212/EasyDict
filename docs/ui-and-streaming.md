@@ -56,6 +56,14 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
 - **`QueryWindow.suppress_auto_hide` is a reference count**, not a plain bool (`_suppress_auto_hide_count`):
   setting `True` increments and `False` decrements. Every caller (e.g. `open_settings`, `snip_translate`,
   which can overlap) must pair `True`/`False` in `try/finally`.
+- **Settings dialog lifecycle**: `open_settings()` must `deleteLater()` the dialog (its connections keep a
+  closed one alive, ~190 widgets re-polished on every theme change). It takes over only the fields the user
+  edited (`app.merge_edited_settings`), since the live settings can change meanwhile (tray toggle, geometry),
+  and `apply_settings()` must not register hotkeys while `_settings_dialog` is set.
+- **Screenshots hide the window**: `_restore_after_ocr` brings it back (`QueryWindow.show_inactive()`, without
+  taking focus) after silent, empty, failed or cancelled OCR.
+- **Temporary target language**: a history re-query uses `QueryWindow.override_target()`, which applies to that
+  text only. Any new entry point that shows other text must call `end_language_override()`.
 - **IME safety**: an *active* `QueryWindow` is hidden only by losing activation; the mouse-hook "outside
   click" path applies only when shown without activation. Otherwise clicking an IME candidate window hides
   `QueryWindow` mid-typing.

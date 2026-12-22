@@ -80,7 +80,9 @@ clipboard/UIA selection capture, autostart, DPAPI secrets, primary-only logging,
 - **Primary-only rotating log file**: `main()` starts with `setup_logging(..., file_logging=False)` and calls
   `enable_file_logging()` only after acquiring `QLockFile`, so secondary CLI/IPC invocations log to stderr
   only and never open `easydict.log` (preventing Windows `PermissionError` on log rotation and cross-process
-  races).
+  races). The same goes for `enable_crash_log()` (`faulthandler` -> `logs/crash.log`, moved into the log at the
+  next start). On Windows it also records native exceptions that COM handles itself, so an entry is not always
+  a crash, and it must dump only the current thread because the others keep running.
 
 ## OCR
 

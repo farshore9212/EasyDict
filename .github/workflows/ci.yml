@@ -17,7 +17,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 # a newer push to the same branch cancels the outdated run (tags always run to completion)
 concurrency:
@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false     # keep the token out of .git/config
 
       - uses: actions/setup-python@v5
         with:
@@ -59,6 +61,9 @@ jobs:
       - name: Mypy
         run: mypy easydict_win
 
+      - name: Mypy (code behind sys.platform == "win32")
+        run: mypy --platform win32 easydict_win
+
       - name: Unit tests with coverage
         env:
           QT_QPA_PLATFORM: offscreen
@@ -71,8 +76,12 @@ jobs:
     name: Windows selftest, e2e and build
     needs: lint-test
     runs-on: windows-latest
+    permissions:
+      contents: write     # the last step publishes the release
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false     # keep the token out of .git/config
 
       - uses: actions/setup-python@v5
         with:

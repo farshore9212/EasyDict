@@ -301,9 +301,9 @@ EN: dict[str, str] = {
     "网络代理": "Proxy",
     " 秒": " s",
     "超时时间": "Timeout",
-    "全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n划词翻译通过模拟 Ctrl+C 获取选中文本。":
+    "全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n划词翻译优先直接读取选中的文字，程序不支持时才模拟 Ctrl+C。":
         "Global hotkeys need at least one of Ctrl / Alt / Shift / Win (except F1–F24).\n"
-        "Translate selection reads the selected text by simulating Ctrl+C.",
+        "Translate selection reads the selected text directly; Ctrl+C is simulated only if a program does not support that.",
     "勾选启用，拖动排序": "Check to enable, drag to reorder",
     "添加自定义服务": "Add custom service",
     "删除选中的自定义服务（内置服务不能删除，取消勾选即可停用）":

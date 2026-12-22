@@ -32,7 +32,7 @@ tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdi
 - **Checks**:
   ```bash
   ruff check easydict_win tests scripts                                           # CI: 0 errors
-  mypy easydict_win                                                               # CI: 0 errors
+  mypy easydict_win && mypy --platform win32 easydict_win                         # CI: 0 errors
   python -m pytest -q                                                             # conftest sets offscreen
   QT_QPA_PLATFORM=offscreen QT_AUDIO_BACKEND=alsa python -m easydict_win --selftest -
   ```
@@ -79,24 +79,26 @@ tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdi
   with Python callbacks (GIL stalls the cursor); read Raw Input (`WM_INPUT`) before `DispatchMessageW` and use
   fixed-width ctypes structs. Selection tries `CLSID_CUIAutomation8` first (blocking passwords and terminal
   empty-selection `Ctrl+C`), `dpapi._ENTROPY` is immutable, and only the primary `QLockFile` process opens
-  `easydict.log`. RapidOCRLite (`det_tiny` + `rec_small`, never `rec_tiny`) runs via ctypes with `ocr.preload()`,
+  `easydict.log` and `crash.log`. RapidOCRLite (`det_tiny` + `rec_small`, never `rec_tiny`) runs via ctypes with `ocr.preload()`,
   5-min idle unload, 8.3 short paths on Windows, white RGBA flattening without double-upscaling, and `\uXXXX`
   Unicode escapes in layout regexes.
 - **UI, Streaming & i18n** -> [docs/ui-and-streaming.md](docs/ui-and-streaming.md): Always normalize CRLF and
   run `markdown_fmt._neutralize_markup` before Qt Markdown rendering, avoid hard breaks inside lists, and use
   incremental block commits in `_ResultView` (ignoring `QEvent::Wheel` in `event`/`viewportEvent`/`wheelEvent`).
   `suppress_auto_hide` is a refcount, `PopupButton._hide_timer` must pass explicit timeout on `popup()`, tray
-  grace windows prevent instant re-open, and `open_settings()` must stop global hotkeys before `dlg.exec()`.
+  grace windows prevent instant re-open, and `open_settings()` must stop global hotkeys before `dlg.exec()`
+  and `deleteLater()` the dialog.
   Source UI strings are Chinese via `tr()`/`N_()` + `.format()` (never f-strings or shadowing `tr`); `locale_en`
   imports eagerly for worker threads.
-- **Services, Network & Storage** -> [docs/services-and-network.md](docs/services-and-network.md): Built-in
-  services run native `async def aquery()` on one `AsyncLoopThread` + shared `httpx.AsyncClient` (with
-  `WorkerPool` fallback), pinning `httpcore`'s async backend because `constraints.txt` omits `sniffio`; sync
-  cancellation uses `sock.shutdown` + `sock.close()` on Windows (never cross-thread `resp.close()`), and
-  proxies bypass loopback. Keep `httpx`/`httpcore` loggers at `WARNING`, format HTML errors via `error_detail()`,
-  add retired default models to `RETIRED_DEFAULTS`, and keep streaming `ReasoningFilter` $O(1)$ per delta.
-  `ConfigStore.load()` never overwrites on `OSError`; history uses SQLite WAL + FTS5 trigram with `LIKE`
-  fallback and swallows `sqlite3.Error` from `QueryWindow`.
+- **Services, Network & Storage** -> [docs/services-and-network.md](docs/services-and-network.md): Services
+  run only `async def aquery()` on one `AsyncLoopThread` + shared `httpx.AsyncClient` (rebuilt when the system
+  proxy changes, loopback always direct), pinning `httpcore`'s async backend because `constraints.txt` omits
+  `sniffio`. Read SSE bodies to their end or the connection is not reused; cut-off answers set
+  `QueryResult.incomplete` and are never cached. Keep `httpx`/`httpcore` loggers at `WARNING`, format HTML errors
+  via `aerror_detail()`, add retired default models to `RETIRED_DEFAULTS`, and keep streaming `ReasoningFilter`
+  $O(1)$ per delta. While `ConfigStore.unreadable` is set, never save or act on `settings`; history uses SQLite
+  WAL + FTS5 trigram with `LIKE` fallback, scrubs deleted text from disk, and swallows `sqlite3.Error` from
+  `QueryWindow`.
 - **Release, Packaging, CI & E2E** -> [docs/release-and-ci.md](docs/release-and-ci.md): `__version__` lives
   only in `easydict_win/__init__.py`; PyInstaller explicitly lists Windows OCR assets (excluding Python ML/dev
   stacks) and keeps `Qt6Quick`/`Qt6Qml` for FFmpeg; new native DLL prefixes must be added to `check_bundle.py`'s
