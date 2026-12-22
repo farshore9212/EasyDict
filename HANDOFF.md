@@ -5,41 +5,41 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Current State
 
-- **Latest release**: **`v0.3.0`** (`0906b0a`, tagged & published 2026-12-19, `main` synced to `0906b0a`).
-  - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.3.0
-  - Assets: `Easydict-0.3.0-setup.exe` (55.7 MB), `Easydict-0.3.0-win-x64-portable.zip` (71.3 MB).
-- **Active branch**: `claude/keen-mccarthy-czy855` (clean, synced with `main` + this `[skip ci]` handoff note).
-- **Shipped in `v0.3.0`**:
-  - 13-item overhaul (`f59e3a2`, `993f09e`, `273ae29`): native `asyncio` service engine (`AsyncLoopThread`) +
-    Windows Winsock2 sync abort (`sock.close()`), CRLF-safe incremental Markdown streaming (`ui/markdown_fmt.py`),
-    single-instance IPC split + primary-only rotating log, FTS5 trigram history search + z-order & throttled
-    refresh, screenshot/config/clipboard hardening, popup ignore list + fullscreen/terminal empty-selection
-    guards, `Speaker` reuse, `ServiceEditor` `取消测试` cancel button, multi-monitor clamp, OCR split without
-    double-upscaling, and modular `selftest.py`.
-  - Context documentation refactor & guards (`febbeca`): `<200`-line `AGENTS.md` with rich-summary index and
-    auto-maintenance triggers, 4 topic docs under `docs/`, mechanized guards (`test_agent_docs.py`,
-    `test_invariants.py`, `test_i18n.py`).
-  - Test isolation fix (`test_i18n.py`): scoped 16 px QSS to `SettingsDialog` instead of calling
-    `qapp.setStyleSheet("")`, avoiding a Qt 6.12 `QStyleSheetStyle` UAF segfault across test orderings.
+- **Latest release**: `v0.3.0` (`0906b0a`, 2026-12-19); `main` is still there.
+- **Active branch**: `claude/keen-mccarthy-czy855`, 5 commits ahead of the release (`de3e268`..`89e6b78`), not
+  released and not merged to `main`. User-visible changes are listed under `## 未发布` in `CHANGELOG.md`.
+- **Contents** (the 13 items of the owner-approved project review):
+  - `de3e268`: settings never overwritten while unreadable + last-good copy, cut-off AI answers marked, system
+    proxy followed at runtime, loopback always direct, SSE connections reused.
+  - `37351d5`: settings dialog destroyed on close and merged field by field, window restored after OCR, one-off
+    history target language, deleted history scrubbed from disk.
+  - `f0fd88c`: `logs/crash.log` + thread/unraisable hooks, Claude default `claude-haiku-5-5`, no GUI freeze on a
+    second screenshot, DeepL keeps traditional Chinese.
+  - `ba3d919`: sync network path removed (`WorkerPool`, `QueryContext`, `query()` mirrors).
+  - `89e6b78`: docs/README corrections, CI `mypy --platform win32` and token permissions, two e2e checks.
 
 ## Key Active Decisions
 
-- Durable architecture/testing rules live in `AGENTS.md` and `docs/*.md` (and are mechanically enforced in
+- Durable architecture/testing rules live in `AGENTS.md` and `docs/*.md` (mechanically enforced in
   `tests/test_agent_docs.py`, `tests/test_invariants.py`, and `tests/test_i18n.py`).
-- Kept 38 existing `# noqa: N802` comments in `easydict_win/` untouched (ruff `N` rules are not enabled).
+- `claude-opus-5-5` is deliberately not in `RETIRED_DEFAULTS`: it is still available, and an explicit choice of
+  it would be stripped. Users who never picked a model move to Haiku with the new default.
+- `contents: write` stays on the whole `windows` CI job, because it builds and publishes in one job.
 
 ## Verification Status
 
-- **`v0.3.0` (`0906b0a`, 2026-12-19)**:
-  - Branch CI run `50468626838`: **100% green** (Linux `lint-test` 54s + Windows 5m7s).
-  - Release tag CI run `50469255688`: **100% green** (Linux `lint-test` 1m14s + Windows 4m43s: unit tests,
-    source & packaged `--selftest`, 44 e2e scenarios, PyInstaller build, `check_bundle.py`, Inno Setup
-    install/upgrade/uninstall round trip, CHANGELOG extraction, and GitHub Release publish).
+- Branch CI run `51089720117` on `89e6b78` (2026-12-22): **100% green**. Linux 385 passed / 2 skipped, `mypy` for
+  both platforms; Windows 384 passed / 3 skipped, source and packaged `--selftest`, 45 e2e scenarios (including
+  the new `app_silent_ocr_restores_open_window` and the destroyed settings dialog), PyInstaller build,
+  `check_bundle.py`, and the Inno Setup install/upgrade/uninstall round trip.
+- Local `--selftest` on the owner's Mac fails only `rapidocr`: the OCR assets are not downloaded there
+  (`scripts/fetch_ocr_assets.py`); `v0.3.0` behaves the same.
 
 ## Next Steps & Open Risks
 
-- Ready for next feature/fix work on `claude/keen-mccarthy-czy855` (add a new `## 未发布` section at the top
-  of `CHANGELOG.md` on the next user-visible change).
-- Hardware-only blind spots unverified outside CI: Chinese with *Windows* OCR, live API-key service
-  responses, physical multi-monitor / mixed-DPI setups, Win11 rounded frame appearance, audible playback
-  (incl. proxied online TTS), and non-ASCII Windows user profile paths.
+- Owner decision: release as 0.4.0 (bump `__version__`, rename `## 未发布`), and fast-forward `main`.
+- The release step has not run since the CI permission change; watch it on the next tag.
+- Not verified with live services: Claude Haiku 5.5 requests (checked against the docs only), the real end
+  reasons of each LLM API, and switching a real Windows system proxy while the app runs.
+- Hardware-only blind spots outside CI: Chinese with *Windows* OCR, physical multi-monitor / mixed-DPI setups,
+  Win11 rounded frame appearance, audible playback, and non-ASCII Windows user profile paths.
