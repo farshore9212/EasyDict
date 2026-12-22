@@ -7,13 +7,10 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _TARGET = {
@@ -69,15 +66,6 @@ class DeepLService(BaseService):
         if detected == "zh-Hans" and req.detected == "zh-Hant":
             detected = "zh-Hant"        # DeepL only says "ZH": keep the script found offline
         return QueryResult(self.id, translation=t["text"], detected_source=detected)
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        is_deeplx, endpoint, body, headers = self._prepare(req)
-        resp = ctx.http.post(endpoint, json=body, headers=headers or None)
-        if not is_deeplx and resp.status_code == 456:
-            raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
-        raise_for_status(resp)
-        return self._parse(is_deeplx, resp.json(), req)
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         is_deeplx, endpoint, body, headers = self._prepare(req)

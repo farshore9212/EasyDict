@@ -13,13 +13,10 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {
@@ -86,13 +83,6 @@ class TencentService(BaseService):
             raise ServiceError(tr("腾讯翻译错误：{code} {message}").format(
                 code=js["Error"].get("Code"), message=js["Error"].get("Message")))
         return QueryResult(self.id, translation=js["TargetText"], detected_source=_REVERSE.get(js.get("Source", "")))
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        content, headers = self._prepare(req)
-        resp = ctx.http.post(f"https://{HOST}", content=content, headers=headers)
-        raise_for_status(resp)
-        return self._parse(resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         content, headers = self._prepare(req)

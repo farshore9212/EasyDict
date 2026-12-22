@@ -45,15 +45,9 @@ def proxy_key(proxy: str | None) -> tuple[Any, ...]:
     return (explicit,) if explicit is not None else ("system", *sorted(getproxies().items()))
 
 
-def loopback_bypass_mounts() -> dict[str, httpx.BaseTransport]:
-    """Direct sync transport for local services (Ollama, LM Studio, DeepLX), whatever the proxy."""
-    direct = httpx.HTTPTransport(limits=HTTP_LIMITS)
-    return {f"all://{host}": direct for host in LOOPBACK_HOSTS}
-
-
 def async_loopback_bypass_mounts() -> dict[str, httpx.AsyncBaseTransport]:
-    """Direct async transport for local services, whatever the proxy. Not only for a proxy from
-    the settings: httpx ignores the exceptions of the Windows system proxy (ProxyOverride)."""
+    """Direct transport for local services (Ollama, LM Studio, DeepLX), whatever the proxy. Not only
+    for one from the settings: httpx ignores the exceptions of the Windows system proxy."""
     direct = httpx.AsyncHTTPTransport(limits=HTTP_LIMITS)
     return {f"all://{host}": direct for host in LOOPBACK_HOSTS}
 

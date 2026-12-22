@@ -175,13 +175,22 @@ def _check_query_pipeline(ctx: _SelftestContext) -> object:
 def _check_live_https(_ctx: _SelftestContext) -> object:
     """Real HTTPS requests (non-critical: needs network). Verifies TLS certificates work
     in a frozen build."""
-    from .query import build_http_client
-    out = {}
-    with build_http_client("", 15) as http:
-        resp = http.get("https://dict.youdao.com/jsonapi", params={"q": "hello", "le": "eng"})
-        out["youdao_status"] = resp.status_code
-        out["youdao_has_entry"] = "ec" in resp.json()
-        out["anthropic_status"] = http.get("https://api.anthropic.com/v1/models").status_code  # 401 = TLS ok
+    from .net import AsyncLoopThread, build_async_http_client
+    out: dict[str, object] = {}
+
+    async def fetch() -> None:
+        async with build_async_http_client("", 15) as http:
+            resp = await http.get("https://dict.youdao.com/jsonapi", params={"q": "hello", "le": "eng"})
+            out["youdao_status"] = resp.status_code
+            out["youdao_has_entry"] = "ec" in resp.json()
+            resp = await http.get("https://api.anthropic.com/v1/models")
+            out["anthropic_status"] = resp.status_code      # 401 = TLS ok
+
+    runner = AsyncLoopThread(name="selftest-io")
+    try:
+        runner.submit(fetch()).result(40)
+    finally:
+        runner.shutdown()
     assert out["youdao_status"] == 200 and out["youdao_has_entry"] and out["anthropic_status"] in (401, 403), out
     return out
 

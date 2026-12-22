@@ -7,13 +7,10 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {"zh-Hans": "zh", "zh-Hant": "zh-Hant", "en": "en", "ja": "ja", "ko": "ko", "fr": "fr", "de": "de",
@@ -42,13 +39,6 @@ class CaiyunService(BaseService):
         target = js["target"]
         text = "\n".join(target) if isinstance(target, list) else str(target)
         return QueryResult(self.id, translation=text)
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        body, headers = self._prepare(req)
-        resp = ctx.http.post("https://api.interpreter.caiyunai.com/v1/translator", json=body, headers=headers)
-        raise_for_status(resp)
-        return self._parse(resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         body, headers = self._prepare(req)

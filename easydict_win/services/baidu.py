@@ -10,13 +10,10 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {
@@ -65,12 +62,6 @@ class BaiduService(BaseService):
                 code=code, message=tr(_ERRORS[code]) if code in _ERRORS else js.get("error_msg", "")))
         text = "\n".join(item["dst"] for item in js["trans_result"])
         return QueryResult(self.id, translation=text, detected_source=_REVERSE.get(js.get("from", "")))
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        resp = ctx.http.post("https://fanyi-api.baidu.com/api/trans/vip/translate", data=self._params(req))
-        raise_for_status(resp)
-        return self._parse(resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         resp = await ctx.http.post("https://fanyi-api.baidu.com/api/trans/vip/translate", data=self._params(req))

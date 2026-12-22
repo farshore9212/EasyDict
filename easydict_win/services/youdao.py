@@ -17,13 +17,10 @@ from .base import (
     ConfigField,
     Definition,
     Phonetic,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _POS_RE = re.compile(r"^([a-z]+\.(?:\s*&\s*[a-z]+\.)?)\s*(.*)$", re.S)
@@ -63,13 +60,6 @@ class YoudaoDictService(BaseService):
         result = self.parse(word, data)
         result.link = f"https://dict.youdao.com/result?word={quote(word)}&lang=en"
         return result
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        word = req.text.strip()
-        resp = ctx.http.get("https://dict.youdao.com/jsonapi", params={"q": word, "le": "eng"})
-        raise_for_status(resp)
-        return self._finish(word, resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         word = req.text.strip()
@@ -203,12 +193,6 @@ class YoudaoService(BaseService):
             m = _POS_RE.match(ex)
             result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", ex))
         return result
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        resp = ctx.http.post("https://openapi.youdao.com/api", data=self._data(req))
-        raise_for_status(resp)
-        return self._parse(req, resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         resp = await ctx.http.post("https://openapi.youdao.com/api", data=self._data(req))

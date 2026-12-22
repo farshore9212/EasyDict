@@ -6,10 +6,11 @@ import asyncio
 import copy
 import html
 import re
-import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from typing import Any
 
+import httpx
 from PySide6.QtCore import QLocale, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
@@ -50,12 +51,10 @@ from ..services import (
     CancelEvent,
     Cancelled,
     ConfigField,
-    QueryContext,
     ServiceError,
     new_custom_id,
     service_class,
     service_name,
-    supports_native_async,
 )
 
 HOTKEY_LABELS = {
@@ -109,13 +108,11 @@ class ServiceEditor(QWidget):
 
     enabled_changed = Signal(bool)
 
-    def __init__(self, cls: type[BaseService], settings: Settings, http_factory,
-                 enabled: bool = True, async_runner: AsyncLoopThread | None = None,
-                 async_http_factory=None) -> None:
+    def __init__(self, cls: type[BaseService], settings: Settings, runner: AsyncLoopThread,
+                 http_factory: Callable[[], httpx.AsyncClient], enabled: bool = True) -> None:
         super().__init__()
         self.cls, self.settings, self.http_factory = cls, settings, http_factory
-        self._async_runner = async_runner
-        self._async_http_factory = async_http_factory
+        self._runner = runner
         self.widgets: dict[str, QWidget] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
@@ -263,68 +260,27 @@ class ServiceEditor(QWidget):
         self._test_cancel = cancel
         bridge = self._bridge
 
-        use_async = (
-            self._async_runner is not None
-            and not self._async_runner.closed
-            and self._async_http_factory is not None
-            and supports_native_async(self.cls)
-            and self.cls.run is BaseService.run
-        )
-        if use_async:
-            assert self._async_runner is not None
-            assert self._async_http_factory is not None
-            try:
-                preload_async_http()
-                ahttp = self._async_http_factory()
-            except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
-                self._test_done(tr("✘ 代理设置无效：{e}").format(e=e), False, seq)
-                return
-
-            async def awork() -> None:
-                out: tuple[str, bool] | None = None
-                try:
-                    res = await service.run_async(req, AsyncQueryContext(ahttp, cancel_event=cancel))
-                    msg = res.copy_text()[:120] or tr("（成功，但结果为空）")
-                    out = (f"✔ {msg}", True)
-                except (Cancelled, asyncio.CancelledError):
-                    return
-                except ServiceError as e:
-                    out = (f"✘ {e}", False)
-                except Exception as e:  # pragma: no cover
-                    out = (f"✘ {e!r}", False)
-                finally:
-                    await ahttp.aclose()
-                if out is None or cancel.is_set():
-                    return
-                try:
-                    bridge.done.emit(*out, seq)
-                except RuntimeError:  # dialog or custom service editor was closed/deleted while testing
-                    pass
-
-            fut: Future[Any] = self._async_runner.submit(awork())
-            cancel.on_cancel(fut.cancel)
-            return
-
         try:
+            preload_async_http()
             http = self.http_factory()
         except Exception as e:  # e.g. invalid proxy URL / missing SOCKS support
             self._test_done(tr("✘ 代理设置无效：{e}").format(e=e), False, seq)
             return
 
-        def work():
+        async def work() -> None:
             out: tuple[str, bool] | None = None
             try:
-                res = service.run(req, QueryContext(http, cancel_event=cancel))
+                res = await service.run_async(req, AsyncQueryContext(http, cancel_event=cancel))
                 msg = res.copy_text()[:120] or tr("（成功，但结果为空）")
                 out = (f"✔ {msg}", True)
-            except Cancelled:
+            except (Cancelled, asyncio.CancelledError):
                 return
             except ServiceError as e:
                 out = (f"✘ {e}", False)
             except Exception as e:  # pragma: no cover
                 out = (f"✘ {e!r}", False)
             finally:
-                http.close()
+                await http.aclose()
             if out is None or cancel.is_set():
                 return
             try:
@@ -332,7 +288,8 @@ class ServiceEditor(QWidget):
             except RuntimeError:  # dialog or custom service editor was closed/deleted while testing
                 pass
 
-        threading.Thread(target=work, daemon=True).start()
+        fut: Future[Any] = self._runner.submit(work())
+        cancel.on_cancel(fut.cancel)
 
     def _test_done(self, msg: str, ok: bool, seq: int | None = None) -> None:
         if seq is not None and seq != self._test_seq:
@@ -393,7 +350,8 @@ class SettingsDialog(QDialog):
         self.original = settings
         self.s = copy.deepcopy(settings)
         self.hotkey_errors = hotkey_errors or {}
-        self._async_runner = async_runner
+        self._own_runner = async_runner is None
+        self._async_runner = async_runner or AsyncLoopThread(name="settings-io")    # starts on first use
 
         lay = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -636,10 +594,7 @@ class SettingsDialog(QDialog):
         if cls is None:  # pragma: no cover - _add_service_row validates service_class(sid)
             raise KeyError(sid)
         checked = item.checkState() == Qt.CheckState.Checked
-        editor = ServiceEditor(
-            cls, self.s, self._test_http_client, enabled=checked,
-            async_runner=self._async_runner, async_http_factory=self._test_async_http_client,
-        )
+        editor = ServiceEditor(cls, self.s, self._async_runner, self._test_http_client, enabled=checked)
 
         def on_editor_toggled(on: bool, item=item) -> None:
             state = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
@@ -728,15 +683,8 @@ class SettingsDialog(QDialog):
             self.service_stack.setCurrentWidget(page)
         self.remove_custom_btn.setEnabled(sid.startswith(CUSTOM_PREFIX))
 
-    def _test_http_client(self):
+    def _test_http_client(self) -> httpx.AsyncClient:
         """HTTP client for the 测试 button, using the proxy/timeout typed in this dialog."""
-        from ..query import build_http_client
-        self.s.proxy = self.proxy.text().strip()
-        self.s.timeout = float(self.timeout.value())
-        return build_http_client(self.s.proxy, self.s.timeout)
-
-    def _test_async_http_client(self):
-        """Async HTTP client for the 测试 button, using the proxy/timeout typed in this dialog."""
         self.s.proxy = self.proxy.text().strip()
         self.s.timeout = float(self.timeout.value())
         return build_async_http_client(self.s.proxy, self.s.timeout)
@@ -831,6 +779,8 @@ class SettingsDialog(QDialog):
     def done(self, r: int) -> None:
         for editor in self.editors.created_values():
             editor.cancel_test()
+        if self._own_runner:
+            self._async_runner.shutdown()
         super().done(r)
 
     def result_settings(self) -> Settings:

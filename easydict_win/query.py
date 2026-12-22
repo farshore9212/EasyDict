@@ -1,10 +1,9 @@
 """Runs a query against all enabled services concurrently.
 
-Native async services run as ``asyncio.Task``s on a single dedicated background I/O thread
+Services run as ``asyncio.Task``s on a single dedicated background I/O thread
 (``AsyncLoopThread`` + shared ``httpx.AsyncClient``), allowing clean cancellation at any
 stage (DNS, TCP, TLS, response headers, streaming or non-streaming body) without spawning
-per-service OS threads or closing sockets cross-thread. Custom/monkeypatched sync services
-fall back transparently to :class:`WorkerPool`.
+per-service OS threads or closing sockets cross-thread.
 """
 
 from __future__ import annotations
@@ -14,11 +13,10 @@ import dataclasses
 import itertools
 import json
 import logging
-import queue
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Protocol
+from typing import Any
 
 import httpx
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -28,26 +26,20 @@ from .i18n import language, tr
 from .langdetect import detect
 from .languages import AUTO, pick_target
 from .net import (
-    HTTP_LIMITS,
     AsyncLoopThread,
     build_async_http_client,
-    loopback_bypass_mounts,
-    normalize_proxy,
     preload_async_http,
     proxy_key,
-    user_agent,
 )
 from .services import (
     AsyncQueryContext,
     BaseService,
     CancelEvent,
     Cancelled,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     service_class,
-    supports_native_async,
 )
 
 log = logging.getLogger(__name__)
@@ -90,153 +82,6 @@ class _ResultCache:
         self._entries.clear()
 
 
-def build_http_client(proxy: str, timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
-    if transport is not None:  # selftest / tests: in-memory transport, no proxy
-        return httpx.Client(transport=transport, follow_redirects=True)
-    timeout = max(1.0, float(timeout))
-    return httpx.Client(
-        proxy=normalize_proxy(proxy),
-        mounts=loopback_bypass_mounts(),
-        limits=HTTP_LIMITS,
-        timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
-        follow_redirects=True,
-        headers={"User-Agent": user_agent()},
-    )
-
-
-class _Runnable(Protocol):
-    def run(self) -> None: ...
-
-
-class WorkerPool:
-    """A small pool of daemon worker threads fed from a queue.
-
-    Deliberately not QThreadPool + QRunnable: a Python QRunnable subclass has its
-    lifetime split between C++ (autoDelete) and Python, and on Windows that crashed
-    in the garbage collector while a job was running. Plain Python objects on
-    Python threads avoid the problem; Qt signals emitted from these threads are
-    queued to the GUI thread as usual. Daemon threads never block quitting.
-    """
-
-    def __init__(self, max_threads: int = 8, idle_timeout: float = 60.0, min_threads: int = 2) -> None:
-        self._queue: queue.SimpleQueue[_Runnable] = queue.SimpleQueue()
-        self._max_threads = max_threads
-        self._idle_timeout = idle_timeout
-        self._min_threads = max(0, min_threads)
-        self._threads: list[threading.Thread] = []
-        self._thread_seq = itertools.count(1)
-        self._outstanding = 0  # queued + running
-        self._queued = 0       # submitted, not yet picked up by a worker
-        self._idle = 0         # workers waiting for a job
-        self._cond = threading.Condition()
-
-    @property
-    def thread_count(self) -> int:
-        with self._cond:
-            return len([t for t in self._threads if t.is_alive()])
-
-    def set_max_threads(self, count: int) -> None:
-        with self._cond:
-            self._max_threads = max(1, count)
-
-    def start(self, job: _Runnable) -> None:
-        with self._cond:
-            self._outstanding += 1
-            self._queued += 1
-            self._queue.put(job)
-            self._threads = [t for t in self._threads if t.is_alive()]
-            # a new thread only when the idle workers cannot take everything that is queued
-            if self._queued > self._idle and len(self._threads) < self._max_threads:
-                t = threading.Thread(target=self._work, name=f"query-{next(self._thread_seq)}", daemon=True)
-                self._threads.append(t)
-                t.start()
-
-    def clear(self) -> int:
-        """Drop jobs that have not started yet; returns how many were dropped."""
-        with self._cond:
-            dropped = 0
-            while True:
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    break
-                dropped += 1
-            if dropped:
-                self._outstanding -= dropped
-                self._queued -= dropped
-                self._cond.notify_all()
-            return dropped
-
-    def wait_for_done(self, timeout_ms: int) -> bool:
-        with self._cond:
-            return self._cond.wait_for(lambda: self._outstanding <= 0, timeout_ms / 1000)
-
-    def _work(self) -> None:
-        me = threading.current_thread()
-        while True:
-            with self._cond:
-                self._idle += 1
-            try:
-                job = self._queue.get(timeout=self._idle_timeout if self._idle_timeout > 0 else None)
-            except queue.Empty:
-                with self._cond:
-                    self._idle -= 1
-                    if self._queued == 0 and len(self._threads) > self._min_threads:
-                        self._threads = [t for t in self._threads if t is not me and t.is_alive()]
-                        return
-                continue
-            with self._cond:
-                self._idle -= 1
-                self._queued -= 1
-            try:
-                job.run()
-            except Exception:  # pragma: no cover - _Job.run already catches everything
-                log.exception("worker job crashed")
-            finally:
-                with self._cond:
-                    self._outstanding -= 1
-                    self._cond.notify_all()
-
-
-class _Job:
-    def __init__(self, controller: QueryController, qid: int, service: BaseService,
-                 req: QueryRequest, cancel: CancelEvent) -> None:
-        self.controller, self.qid, self.service, self.req, self.cancel = controller, qid, service, req, cancel
-
-    def _on_partial(self, text: str) -> None:
-        if not self.cancel.is_set():
-            self.controller._emit_job_event(self.cancel, "partial", self.qid, self.service.id, text)
-
-    def run(self) -> None:
-        sid = self.service.id
-        if self.cancel.is_set():  # superseded while waiting in the pool queue
-            return
-        try:
-            http = self.controller.http()
-        except Exception as e:  # invalid proxy URL (ValueError, httpx.InvalidURL), missing SOCKS support...
-            if not self.cancel.is_set():
-                self.controller._emit_job_event(
-                    self.cancel, "failed", self.qid, sid, tr("代理设置无效：{e}").format(e=e))
-            return
-        try:
-            ctx = QueryContext(http, self.cancel, self._on_partial, partial_interval=_PARTIAL_INTERVAL)
-            result = self.service.run(self.req, ctx)
-        except Cancelled:
-            return
-        except ServiceError as e:
-            if not self.cancel.is_set():
-                self.controller._emit_job_event(self.cancel, "failed", self.qid, sid, str(e))
-            return
-        except Exception as e:  # never let a worker crash silently (e.g. a bad proxy URL)
-            log.exception("service %s crashed", sid)
-            if not self.cancel.is_set():
-                self.controller._emit_job_event(
-                    self.cancel, "failed", self.qid, sid, tr("内部错误：{e!r}").format(e=e))
-            return
-        if not self.cancel.is_set():
-            self.controller._emit_job_event(self.cancel, "finished", self.qid, sid, result)
-
-
 class QueryController(QObject):
     #: (query id, request, service ids shown in order, ids deferred until expanded)
     started = Signal(int, object, list, list)
@@ -251,29 +96,23 @@ class QueryController(QObject):
     _job_event = Signal(object, str, int, str, object)
 
     #: selftest/tests inject an ``httpx.MockTransport`` here
-    transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None
+    transport: httpx.AsyncBaseTransport | None = None
 
     def __init__(self, store: ConfigStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
-        # Primary I/O path: one daemon asyncio thread + shared httpx.AsyncClient.
+        # One daemon asyncio thread + shared httpx.AsyncClient.
         self._async = AsyncLoopThread(name="query-io")
         self._async_cond = threading.Condition()
         self._async_outstanding = 0
-        # Fallback pool for custom/monkeypatched sync services.
-        self.pool = WorkerPool(32)
         self._ids = itertools.count(1)
         self._cancel: CancelEvent | None = None
         self._service_cancels: dict[str, CancelEvent] = {}
         self._shown: list[str] = []
-        self._http: httpx.Client | None = None
-        self._http_key: tuple | None = None
-        self._http_error: tuple[tuple, Exception] | None = None
         self._async_http: httpx.AsyncClient | None = None
         self._async_http_key: tuple | None = None
         self._async_http_error: tuple[tuple, Exception] | None = None
         self._http_lock = threading.Lock()
-        self._stale_clients: list[tuple[threading.Timer, httpx.Client]] = []
         self._stale_async_clients: list[tuple[threading.Timer, httpx.AsyncClient]] = []
         self._cache = _ResultCache()
         self._job_cache_keys: dict[tuple[int, str], tuple[Any, ...]] = {}
@@ -341,45 +180,18 @@ class QueryController(QObject):
             if key != self._warned_http_key:
                 self._warned_http_key = key
                 log.warning("could not create the HTTP client (proxy %r): %s", s.proxy, e)
-                # still load the transport modules here, or a later job would import them on a worker
-                build_http_client("", 5, None).close()
 
     # ------------------------------------------------------------------ http
-    def http(self) -> httpx.Client:
-        s = self.store.settings
-        transport = self.transport if isinstance(self.transport, httpx.BaseTransport) else None
-        key = (proxy_key(s.proxy), s.timeout, id(transport))
-        with self._http_lock:
-            if self._http is None or key != self._http_key:
-                if self._http_error is not None and self._http_error[0] == key:
-                    raise self._http_error[1]
-                old = self._http
-                try:
-                    self._http = build_http_client(s.proxy, s.timeout, transport)  # may raise on a bad proxy
-                except Exception as e:
-                    self._http_error = (key, e)
-                    raise
-                self._http_error = None
-                self._http_key = key
-                if old is not None:
-                    # close later; in-flight sync requests may still use it
-                    t = threading.Timer(300, self._close_stale, args=(old,))
-                    t.daemon = True
-                    self._stale_clients.append((t, old))
-                    t.start()
-            return self._http
-
     def async_http(self) -> httpx.AsyncClient:
         s = self.store.settings
-        transport = self.transport if isinstance(self.transport, httpx.AsyncBaseTransport) else None
-        key = (proxy_key(s.proxy), s.timeout, id(transport))
+        key = (proxy_key(s.proxy), s.timeout, id(self.transport))
         with self._http_lock:
             if self._async_http is None or key != self._async_http_key:
                 if self._async_http_error is not None and self._async_http_error[0] == key:
                     raise self._async_http_error[1]
                 old = self._async_http
                 try:
-                    self._async_http = build_async_http_client(s.proxy, s.timeout, transport)
+                    self._async_http = build_async_http_client(s.proxy, s.timeout, self.transport)
                 except Exception as e:
                     self._async_http_error = (key, e)
                     raise
@@ -391,14 +203,6 @@ class QueryController(QObject):
                     self._stale_async_clients.append((t, old))
                     t.start()
             return self._async_http
-
-    def _close_stale(self, client: httpx.Client) -> None:
-        with self._http_lock:
-            self._stale_clients = [(t, c) for t, c in self._stale_clients if c is not client]
-        try:
-            client.close()
-        except Exception:
-            pass
 
     def _close_stale_async(self, client: httpx.AsyncClient) -> None:
         with self._http_lock:
@@ -438,9 +242,6 @@ class QueryController(QObject):
         return classes
 
     def _dispatch(self, req: QueryRequest, *, bypass_cache: bool = False) -> int:
-        # Sync jobs of the previous query that have not started yet are dropped outright,
-        # so stalled requests cannot keep the pool busy for the new query.
-        self.pool.clear()
         qid = next(self._ids)
         self.current_id = qid
         self.current_request = req
@@ -475,14 +276,6 @@ class QueryController(QObject):
         return False
 
     def _start_job(self, qid: int, service: BaseService, req: QueryRequest, job_cancel: CancelEvent) -> None:
-        can_async = (
-            supports_native_async(type(service))
-            and (self.transport is None or isinstance(self.transport, httpx.AsyncBaseTransport))
-        )
-        if not can_async:
-            self.pool.start(_Job(self, qid, service, req, job_cancel))
-            return
-
         with self._async_cond:
             self._async_outstanding += 1
 
@@ -533,15 +326,9 @@ class QueryController(QObject):
         job_cancel.on_cancel(fut.cancel)
 
     def wait_for_done(self, timeout_ms: int) -> bool:
-        """Wait until all active async and sync service jobs finish."""
-        deadline = time.monotonic() + timeout_ms / 1000.0
+        """Wait until all active service jobs finish."""
         with self._async_cond:
-            ok_async = self._async_cond.wait_for(
-                lambda: self._async_outstanding <= 0, max(0.0, deadline - time.monotonic()),
-            )
-        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
-        ok_sync = self.pool.wait_for_done(remaining_ms)
-        return ok_async and ok_sync
+            return self._async_cond.wait_for(lambda: self._async_outstanding <= 0, timeout_ms / 1000)
 
     def run_service(self, service_id: str, force: bool = False) -> bool:
         """Run one service for the current query (retry, or a card that was
@@ -644,21 +431,10 @@ class QueryController(QObject):
     def shutdown(self) -> None:
         self._shutting_down = True
         self.cancel()
-        self.pool.clear()
         self.wait_for_done(2000)
         with self._http_lock:
-            http, self._http = self._http, None
-            stale, self._stale_clients = self._stale_clients, []
             async_http, self._async_http = self._async_http, None
             stale_async, self._stale_async_clients = self._stale_async_clients, []
-        for timer, client in stale:
-            timer.cancel()
-            try:
-                client.close()
-            except Exception:
-                pass
-        if http is not None:
-            http.close()
         to_aclose = [c for _, c in stale_async]
         for timer, _ in stale_async:
             timer.cancel()

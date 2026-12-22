@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 from concurrent.futures import Future
 from typing import Any
 
@@ -14,7 +13,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLocale, QObject, QUr
 from ..config import Settings
 from ..languages import LANGUAGES
 from ..net import AsyncLoopThread, build_async_http_client, preload_async_http
-from ..services.base import CancelEvent, abort_sync_response
+from ..services.base import CancelEvent
 from ..services.youdao import voice_url
 
 log = logging.getLogger(__name__)
@@ -30,7 +29,8 @@ class Speaker(QObject):
                  runner: AsyncLoopThread | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
-        self._runner = runner
+        self._own_runner = runner is None
+        self._runner = runner or AsyncLoopThread(name="speech-io")     # its thread starts on first use
         # created lazily; _player becomes False if QtMultimedia is unavailable
         self._player: Any = None
         self._audio: Any = None
@@ -42,8 +42,6 @@ class Speaker(QObject):
         self._fallback: tuple[str, str] | None = None  # (text, lang) spoken locally if online audio fails
         self._play_seq = 0
         self._fetch_cancel: CancelEvent | None = None
-        self._sync_client: httpx.Client | None = None
-        self._sync_client_key: tuple[str, float] | None = None
         self._async_client: httpx.AsyncClient | None = None
         self._async_client_key: tuple[str, float] | None = None
         self._bridge = _AudioBridge(self)
@@ -113,35 +111,15 @@ class Speaker(QObject):
     def close(self) -> None:
         """Stop playback and close any cached HTTP clients used for proxied audio."""
         self.stop()
-        if self._sync_client is not None:
-            client, self._sync_client, self._sync_client_key = self._sync_client, None, None
-            try:
-                client.close()
-            except Exception:
-                pass
         if self._async_client is not None:
             aclient, self._async_client, self._async_client_key = self._async_client, None, None
-            if self._runner is not None and not self._runner.closed:
+            if not self._runner.closed:
                 try:
                     self._runner.submit(aclient.aclose()).result(timeout=1.0)
                 except Exception:
                     pass
-
-    def _get_sync_client(self, proxy: str, timeout: float) -> httpx.Client:
-        key = (proxy, timeout)
-        if self._sync_client is not None and self._sync_client_key == key:
-            return self._sync_client
-        from ..query import build_http_client
-        client = build_http_client(proxy, timeout)
-        old = self._sync_client
-        self._sync_client = client
-        self._sync_client_key = key
-        if old is not None:
-            try:
-                old.close()
-            except Exception:
-                pass
-        return client
+        if self._own_runner:
+            self._runner.shutdown()
 
     def _get_async_client(self, proxy: str, timeout: float) -> httpx.AsyncClient:
         key = (proxy, timeout)
@@ -152,7 +130,7 @@ class Speaker(QObject):
         old = self._async_client
         self._async_client = client
         self._async_client_key = key
-        if old is not None and self._runner is not None and not self._runner.closed:
+        if old is not None and not self._runner.closed:
             try:
                 self._runner.submit(old.aclose())
             except Exception:
@@ -190,6 +168,8 @@ class Speaker(QObject):
             player.setSource(QUrl(url))
             player.play()
             return True
+        if self._runner.closed:     # quitting
+            return False
         timeout = min(self.settings.timeout, 10.0)
         self._play_seq += 1
         seq = self._play_seq
@@ -197,78 +177,31 @@ class Speaker(QObject):
         self._fetch_cancel = cancel
         bridge = self._bridge
 
-        # Prefer the shared asyncio I/O loop when available: reuses connection pool and
-        # cancels cleanly at any stage (DNS/TCP/TLS/headers/body).
-        if self._runner is not None and not self._runner.closed:
-            try:
-                aclient = self._get_async_client(proxy, timeout)
-            except Exception:
-                log.warning("proxy invalid for online pronunciation; falling back", exc_info=True)
-                self._fetch_cancel = None
-                return False
-
-            async def afetch() -> None:
-                payload: bytes | None = None
-                try:
-                    async with aclient.stream("GET", url) as resp:
-                        if resp.status_code < 400:
-                            chunks: list[bytes] = []
-                            total = 0
-                            async for chunk in resp.aiter_bytes():
-                                if cancel.is_set():
-                                    return
-                                total += len(chunk)
-                                if total > _MAX_AUDIO_BYTES:
-                                    break
-                                chunks.append(chunk)
-                            if total <= _MAX_AUDIO_BYTES and chunks:
-                                payload = b"".join(chunks)
-                except asyncio.CancelledError:
-                    return
-                except Exception:
-                    if cancel.is_set():
-                        return
-                    log.debug("proxied pronunciation fetch failed", exc_info=True)
-                if not cancel.is_set():
-                    try:
-                        bridge.ready.emit(seq, payload)
-                    except RuntimeError:
-                        pass
-
-            fut: Future[Any] = self._runner.submit(afetch())
-            cancel.on_cancel(fut.cancel)
-            return True
-
-        # Standalone fallback (no shared AsyncLoopThread): reuse a cached sync httpx.Client
-        # created on the GUI thread (zero first-imports on worker threads).
         try:
-            client = self._get_sync_client(proxy, timeout)
+            aclient = self._get_async_client(proxy, timeout)
         except Exception:
             log.warning("proxy invalid for online pronunciation; falling back", exc_info=True)
             self._fetch_cancel = None
             return False
 
-        def work() -> None:
+        async def afetch() -> None:
             payload: bytes | None = None
             try:
-                with client.stream("GET", url) as resp:
-                    abort = lambda: abort_sync_response(resp)  # noqa: E731
-                    cancel.on_cancel(abort)
-                    try:
-                        if resp.status_code < 400:
-                            chunks: list[bytes] = []
-                            total = 0
-                            for chunk in resp.iter_bytes():
-                                if cancel.is_set():
-                                    return
-                                total += len(chunk)
-                                if total > _MAX_AUDIO_BYTES:
-                                    break
-                                chunks.append(chunk)
-                            if total <= _MAX_AUDIO_BYTES and chunks:
-                                payload = b"".join(chunks)
-                    finally:
-                        cancel.remove_callback(abort)
+                async with aclient.stream("GET", url) as resp:
+                    if resp.status_code < 400:
+                        chunks: list[bytes] = []
+                        total = 0
+                        async for chunk in resp.aiter_bytes():
+                            if cancel.is_set():
+                                return
+                            total += len(chunk)
+                            if total > _MAX_AUDIO_BYTES:
+                                break
+                            chunks.append(chunk)
+                        if total <= _MAX_AUDIO_BYTES and chunks:
+                            payload = b"".join(chunks)
+            except asyncio.CancelledError:
+                return
             except Exception:
                 if cancel.is_set():
                     return
@@ -279,7 +212,8 @@ class Speaker(QObject):
                 except RuntimeError:
                     pass
 
-        threading.Thread(target=work, daemon=True).start()
+        fut: Future[Any] = self._runner.submit(afetch())
+        cancel.on_cancel(fut.cancel)
         return True
 
     def speak(self, text: str, lang: str = "en", audio_url: str = "") -> None:

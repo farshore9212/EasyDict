@@ -16,13 +16,10 @@ from .base import (
     ConfigField,
     Definition,
     Phonetic,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {
@@ -107,23 +104,6 @@ class GoogleService(BaseService):
             translation=html.unescape(t["translatedText"]),
             detected_source=_REVERSE.get(detected) if detected else None,
         )
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        if self.option("api_key"):
-            url, headers, body = self._official_request(req)
-            resp = ctx.http.post(url, headers=headers, json=body)
-            raise_for_status(resp)
-            return self._parse_official(resp.json())
-        use_post, url, params = self._free_request(req)
-        if use_post:
-            # long text (or CJK whose UTF-8 URL encoding is 9x wider) would make the URL too long
-            resp = ctx.http.post(url, params=params[:-1], data={"q": req.text})
-        else:
-            resp = ctx.http.get(url, params=params)
-        self._check_free_block(resp.status_code)
-        raise_for_status(resp)
-        return self._finish_free(req, resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         if self.option("api_key"):

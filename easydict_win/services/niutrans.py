@@ -7,13 +7,10 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {
@@ -42,12 +39,6 @@ class NiutransService(BaseService):
             raise ServiceError(tr("小牛翻译错误 {code}：{message}").format(
                 code=js["error_code"], message=js.get("error_msg", "")))
         return QueryResult(self.id, translation=js["tgt_text"])
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        resp = ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=self._data(req))
-        raise_for_status(resp)
-        return self._parse(resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         resp = await ctx.http.post("https://api.niutrans.com/NiuTransServer/translation", data=self._data(req))

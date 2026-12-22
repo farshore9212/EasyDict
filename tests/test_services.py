@@ -14,7 +14,6 @@ from easydict_win.services import (
     SERVICE_CLASSES,
     AsyncQueryContext,
     NotConfigured,
-    QueryContext,
     QueryRequest,
     ServiceError,
     UnsupportedLanguage,
@@ -32,8 +31,14 @@ def make(sid, **options):
     return SERVICE_CLASSES[sid](s)
 
 
-def ctx(partials=None):
-    return QueryContext(httpx.Client(), on_partial=(partials.append if partials is not None else None))
+def run(service, req, partials=None, *, transport=None, partial_interval=0.0):
+    """Run ``service`` the way the app does (async, on an event loop); respx mocks the network
+    unless a ``transport`` is given."""
+    async def go():
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as http:
+            return await service.run_async(req, AsyncQueryContext(
+                http, on_partial=partials.append if partials is not None else None, partial_interval=partial_interval))
+    return asyncio.run(go())
 
 
 EN_ZH = QueryRequest("hello", "auto", "zh-Hans", "en")
@@ -57,7 +62,7 @@ def test_google_free():
         "dict": [{"pos": "noun", "terms": ["你好", "招呼"]}],
         "src": "en",
     }))
-    r = make("google").run(EN_ZH, ctx())
+    r = run(make("google"), EN_ZH)
     assert r.translation == "你好"
     assert r.definitions[0].pos == "n." and "招呼" in r.definitions[0].meaning
     assert r.detected_source == "en"
@@ -69,7 +74,7 @@ def test_google_free():
 def test_google_official_api():
     respx.post("https://translation.googleapis.com/language/translate/v2").mock(return_value=httpx.Response(200, json={
         "data": {"translations": [{"translatedText": "你好 &amp; 世界", "detectedSourceLanguage": "en"}]}}))
-    r = make("google", api_key="k").run(EN_ZH, ctx())
+    r = run(make("google", api_key="k"), EN_ZH)
     assert r.translation == "你好 & 世界"
     request = respx.calls.last.request
     assert request.headers["X-goog-api-key"] == "k" and "key" not in request.url.params
@@ -87,7 +92,7 @@ def test_youdao_dict_english_word():
     svc = make("youdao_dict")
     assert svc.accepts(EN_ZH)
     assert not svc.accepts(SENT)
-    r = svc.run(EN_ZH, ctx())
+    r = run(svc, EN_ZH)
     assert [p.label for p in r.phonetics] == ["英", "美"]
     assert r.phonetics[1].audio_url.endswith("audio=hello&type=2")
     assert r.definitions[0].pos == "int." and r.definitions[0].meaning == "喂，你好"
@@ -100,7 +105,7 @@ def test_youdao_dict_chinese_word():
         "ce": {"word": [{"phone": "nǐ hǎo", "trs": [{"tr": [{"l": {
             "i": ["", {"#text": "hello"}], "#tran": "喂，你好"}}]}]}]}}))
     req = QueryRequest("你好", "auto", "en", "zh-Hans")
-    r = make("youdao_dict").run(req, ctx())
+    r = run(make("youdao_dict"), req)
     assert r.phonetics[0].text == "nǐ hǎo"
     assert r.definitions[0].pos == "hello"
 
@@ -109,28 +114,28 @@ def test_youdao_dict_chinese_word():
 def test_deepl_free_endpoint_and_quota():
     route = respx.post("https://api-free.deepl.com/v2/translate").mock(return_value=httpx.Response(200, json={
         "translations": [{"text": "你今天好吗？", "detected_source_language": "EN"}]}))
-    r = make("deepl", api_key="xyz:fx").run(SENT, ctx())
+    r = run(make("deepl", api_key="xyz:fx"), SENT)
     assert r.translation == "你今天好吗？" and r.detected_source == "en"
     body = json.loads(route.calls[0].request.content)
     assert body == {"text": [SENT.text], "target_lang": "ZH-HANS"}
     assert route.calls[0].request.headers["Authorization"] == "DeepL-Auth-Key xyz:fx"
     route.mock(return_value=httpx.Response(456))
     with pytest.raises(ServiceError, match="额度"):
-        make("deepl", api_key="xyz:fx").run(SENT, ctx())
+        run(make("deepl", api_key="xyz:fx"), SENT)
 
 
 @respx.mock
 def test_deeplx():
     respx.post("http://127.0.0.1:1188/translate").mock(return_value=httpx.Response(200, json={"code": 200, "data": "好"}))
-    r = make("deepl", endpoint="http://127.0.0.1:1188/translate").run(SENT, ctx())
+    r = run(make("deepl", endpoint="http://127.0.0.1:1188/translate"), SENT)
     assert r.translation == "好"
 
 
 def test_not_configured_and_unsupported():
     with pytest.raises(NotConfigured):
-        make("baidu").run(SENT, ctx())
+        run(make("baidu"), SENT)
     with pytest.raises(UnsupportedLanguage):
-        make("caiyun", token="t").run(QueryRequest("x", "auto", "fil", "en"), ctx())
+        run(make("caiyun", token="t"), QueryRequest("x", "auto", "fil", "en"))
 
 
 def test_signatures():
@@ -146,17 +151,17 @@ def test_baidu_error_code():
     respx.post("https://fanyi-api.baidu.com/api/trans/vip/translate").mock(
         return_value=httpx.Response(200, json={"error_code": "54001", "error_msg": "Invalid Sign"}))
     with pytest.raises(ServiceError, match="签名错误"):
-        make("baidu", app_id="a", secret="b").run(SENT, ctx())
+        run(make("baidu", app_id="a", secret="b"), SENT)
 
 
 @respx.mock
 def test_http_errors_are_mapped():
     respx.post("https://api.niutrans.com/NiuTransServer/translation").mock(return_value=httpx.Response(401, text="bad key"))
     with pytest.raises(ServiceError, match="认证失败"):
-        make("niutrans", api_key="k").run(SENT, ctx())
+        run(make("niutrans", api_key="k"), SENT)
     respx.post("https://api.niutrans.com/NiuTransServer/translation").mock(side_effect=httpx.ConnectTimeout("t"))
     with pytest.raises(ServiceError, match="超时"):
-        make("niutrans", api_key="k").run(SENT, ctx())
+        run(make("niutrans", api_key="k"), SENT)
 
 
 @respx.mock
@@ -167,7 +172,7 @@ def test_openai_streaming():
                   {"choices": [{"delta": {"content": "你今天"}}]},
                   {"choices": [{"delta": {"content": "好吗？"}}]}])))
     partials = []
-    r = make("openai", api_key="sk").run(SENT, ctx(partials))
+    r = run(make("openai", api_key="sk"), SENT, partials)
     assert r.translation == "你今天好吗？"
     assert partials[-1] == "你今天好吗？"
     body = json.loads(route.calls[0].request.content)
@@ -180,12 +185,12 @@ def test_openai_streaming():
 def test_ollama_needs_no_key_and_custom_base():
     respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    assert make("ollama").run(SENT, ctx()).translation == "好"
+    assert run(make("ollama"), SENT).translation == "好"
     respx.post("https://my.host/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "ok"}}]}])))
     svc = make("custom_openai", base_url="https://my.host/v1", model="m")
     assert svc.is_configured()
-    assert svc.run(SENT, ctx()).translation == "ok"
+    assert run(svc, SENT).translation == "ok"
     assert not make("custom_openai").is_configured()
 
 
@@ -195,7 +200,7 @@ def test_gemini_streaming():
         return_value=httpx.Response(200, text=sse([
             {"candidates": [{"content": {"parts": [{"text": "你"}]}}]},
             {"candidates": [{"content": {"parts": [{"text": "好"}]}}]}])))
-    assert make("gemini", api_key="g").run(SENT, ctx()).translation == "你好"
+    assert run(make("gemini", api_key="g"), SENT).translation == "你好"
     assert route.calls[0].request.headers["x-goog-api-key"] == "g"
     assert "generationConfig" not in json.loads(route.calls[0].request.content)  # default temperature
 
@@ -218,7 +223,7 @@ def test_claude_streaming():
     route = respx.post("https://api.anthropic.com/v1/messages").mock(
         return_value=httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body))
     partials = []
-    r = make("claude", api_key="sk-ant").run(SENT, ctx(partials))
+    r = run(make("claude", api_key="sk-ant"), SENT, partials)
     assert r.translation == "你今天好吗？"
     assert partials
     req = route.calls[0].request
@@ -228,7 +233,7 @@ def test_claude_streaming():
     assert sent["model"] == "claude-haiku-5-5" and sent["stream"] is True
     assert sent["output_config"] == {"effort": "low"}
     assert "fallbacks" not in sent and "anthropic-beta" not in req.headers      # none for Haiku
-    make("claude", api_key="sk-ant", model="claude-opus-5-6").run(SENT, ctx())
+    run(make("claude", api_key="sk-ant", model="claude-opus-5-6"), SENT)
     req = route.calls[1].request
     assert json.loads(req.content)["fallbacks"] == "default"
     assert req.headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
@@ -253,18 +258,18 @@ def test_reasoning_models_get_no_temperature():
 def test_reasoning_effort_only_for_reasoning_models():
     route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("openai", api_key="k").run(SENT, ctx())  # default model is a reasoning model
+    run(make("openai", api_key="k"), SENT)  # default model is a reasoning model
     body = json.loads(route.calls[0].request.content)
     assert body["model"] == "gpt-6-luna" and body["reasoning_effort"] == "low" and "temperature" not in body
-    make("openai", api_key="k", model="gpt-4.1-mini").run(SENT, ctx())
+    run(make("openai", api_key="k", model="gpt-4.1-mini"), SENT)
     body = json.loads(route.calls[1].request.content)
     assert "reasoning_effort" not in body and body["temperature"] == 0.2
     # custom endpoints: only when the user asked for it, whatever the model is called
     custom = respx.post("https://my.host/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("custom_openai", base_url="https://my.host/v1", model="gpt-6-luna").run(SENT, ctx())
+    run(make("custom_openai", base_url="https://my.host/v1", model="gpt-6-luna"), SENT)
     assert "reasoning_effort" not in json.loads(custom.calls[0].request.content)
-    make("custom_openai", base_url="https://my.host/v1", model="m", reasoning_effort="high").run(SENT, ctx())
+    run(make("custom_openai", base_url="https://my.host/v1", model="m", reasoning_effort="high"), SENT)
     assert json.loads(custom.calls[1].request.content)["reasoning_effort"] == "high"
 
 
@@ -272,14 +277,14 @@ def test_reasoning_effort_only_for_reasoning_models():
 def test_deepseek_thinking_is_off_unless_enabled():
     route = respx.post("https://api.deepseek.com/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("deepseek", api_key="k").run(SENT, ctx())
+    run(make("deepseek", api_key="k"), SENT)
     body = json.loads(route.calls[0].request.content)
     assert body["model"] == "deepseek-flash" and body["thinking"] == {"type": "disabled"}
-    make("deepseek", api_key="k", thinking=True).run(SENT, ctx())
+    run(make("deepseek", api_key="k", thinking=True), SENT)
     assert json.loads(route.calls[1].request.content)["thinking"] == {"type": "enabled"}
     ollama = respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("ollama").run(SENT, ctx())
+    run(make("ollama"), SENT)
     sent = json.loads(ollama.calls[0].request.content)
     assert "thinking" not in sent and "reasoning_effort" not in sent
 
@@ -288,7 +293,7 @@ def test_deepseek_thinking_is_off_unless_enabled():
 def test_gpt5_request_has_no_temperature():
     route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("openai", api_key="k", model="gpt-5-mini").run(SENT, ctx())
+    run(make("openai", api_key="k", model="gpt-5-mini"), SENT)
     assert "temperature" not in json.loads(route.calls[0].request.content)
 
 
@@ -311,7 +316,7 @@ def test_google_long_text_uses_post():
     route = respx.post("https://translate.googleapis.com/translate_a/single").mock(
         return_value=httpx.Response(200, json={"sentences": [{"trans": "长"}], "src": "en"}))
     long_text = "word " * 400
-    r = make("google").run(QueryRequest(long_text, "auto", "zh-Hans", "en"), ctx())
+    r = run(make("google"), QueryRequest(long_text, "auto", "zh-Hans", "en"))
     assert r.translation == "长"
     req = route.calls[0].request
     assert "q" not in req.url.params and b"q=word" in req.content
@@ -321,9 +326,9 @@ def test_google_long_text_uses_post():
 def test_azure_region_can_be_empty():
     route = respx.post("https://api.cognitive.microsofttranslator.com/translate").mock(
         return_value=httpx.Response(200, json=[{"translations": [{"text": "好"}]}]))
-    make("azure", api_key="k", region="").run(SENT, ctx())
+    run(make("azure", api_key="k", region=""), SENT)
     assert "Ocp-Apim-Subscription-Region" not in route.calls[0].request.headers
-    make("azure", api_key="k", region="eastasia").run(SENT, ctx())
+    run(make("azure", api_key="k", region="eastasia"), SENT)
     assert route.calls[1].request.headers["Ocp-Apim-Subscription-Region"] == "eastasia"
 
 
@@ -338,7 +343,7 @@ def test_openai_stream_with_string_error():
     respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
         200, text='data: {"error": "quota exceeded"}\n\n'))
     with pytest.raises(ServiceError, match="quota exceeded"):
-        make("openai", api_key="k").run(SENT, ctx())
+        run(make("openai", api_key="k"), SENT)
 
 
 def test_no_temperature_for_claude_models_via_relay():
@@ -347,26 +352,11 @@ def test_no_temperature_for_claude_models_via_relay():
         assert not supports_temperature(m)
 
 
-def test_build_http_client_bypasses_proxy_for_loopback():
-    from easydict_win.query import build_http_client
-    client = build_http_client("127.0.0.1:7890", 7.0)
-    try:
-        assert client.timeout.connect == 7.0
-        for url in ("http://localhost:11434/v1/chat/completions", "http://127.0.0.1:1188/translate", "http://[::1]:8080/v1"):
-            transport = client._transport_for_url(httpx.URL(url))
-            assert type(transport._pool).__name__ == "ConnectionPool"
-        ext = client._transport_for_url(httpx.URL("https://api.anthropic.com/v1/messages"))
-        assert type(ext._pool).__name__ == "HTTPProxy"
-    finally:
-        client.close()
-
-
-def test_build_http_client_rejects_invalid_proxy():
-    from easydict_win.query import build_http_client
+def test_http_client_rejects_invalid_proxy():
     with pytest.raises((ValueError, httpx.InvalidURL)):
-        build_http_client("socks9://bad", 5.0)
+        build_async_http_client("socks9://bad", 5.0)
     with pytest.raises((ValueError, httpx.InvalidURL)):
-        build_http_client("http://127.0.0.1:abc", 5.0)
+        build_async_http_client("http://127.0.0.1:abc", 5.0)
 
 
 @respx.mock
@@ -377,26 +367,26 @@ def test_claude_refusal_custom_base_and_errors():
             'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"好"}}\n\n'
             'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
         )))
-    assert make("claude", api_key="k", base_url="https://relay.example/v1").run(SENT, ctx()).translation == "好"
+    assert run(make("claude", api_key="k", base_url="https://relay.example/v1"), SENT).translation == "好"
     assert route.called
 
     # Refusal stop_reason raises a readable error
     respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
         200, text='event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"refusal"}}\n\n'))
     with pytest.raises(ServiceError, match="拒绝"):
-        make("claude", api_key="k").run(SENT, ctx())
+        run(make("claude", api_key="k"), SENT)
 
     # Streaming error event surfaces its message
     respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
         200, text='event: error\ndata: {"type":"error","error":{"message":"overloaded"}}\n\n'))
     with pytest.raises(ServiceError, match="overloaded"):
-        make("claude", api_key="k").run(SENT, ctx())
+        run(make("claude", api_key="k"), SENT)
 
     # HTTP 401 goes through shared raise_for_status
     respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
         401, json={"error": {"message": "invalid x-api-key"}}))
     with pytest.raises(ServiceError, match="认证失败.*invalid x-api-key"):
-        make("claude", api_key="k").run(SENT, ctx())
+        run(make("claude", api_key="k"), SENT)
 
 
 def test_strip_reasoning():
@@ -427,26 +417,25 @@ def test_reasoning_filter_matches_strip_reasoning_for_every_prefix():
 
 
 def test_long_think_block_is_not_rescanned_per_delta():
-    import threading
     import time
 
-    from easydict_win.services.llm import LLMService
+    from easydict_win.services.llm import LLMService, StreamEnd
 
     class Thinker(LLMService):
         id, name, config_fields = "thinker", "Thinker", []
 
-        def stream(self, system, user, ctx):
+        async def astream(self, system, user, ctx):
             yield "<think>"
             for _ in range(20_000):
                 yield "word "
             yield "</think>\n\n你好"
+            yield StreamEnd()
 
     # Nothing is shown while thinking, so the partial throttle never applied and the joined
     # text was re-scanned per delta: ~2.5 s of CPU here (100K characters); now milliseconds.
     partials: list[str] = []
-    context = QueryContext(httpx.Client(), threading.Event(), partials.append, partial_interval=0.06)
     start = time.perf_counter()
-    result = Thinker(Settings()).run(SENT, context)
+    result = run(Thinker(Settings()), SENT, partials, partial_interval=0.06)
     assert result.translation == "你好" and partials == ["你好"]
     assert time.perf_counter() - start < 0.5
 
@@ -457,7 +446,7 @@ def test_local_model_think_block_is_hidden():
     respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": c}}]} for c in chunks])))
     partials = []
-    r = make("ollama").run(SENT, ctx(partials))
+    r = run(make("ollama"), SENT, partials)
     assert r.translation == "你今天好吗？"
     assert partials == ["你今天", "你今天好吗？"]                         # nothing shown while thinking
 
@@ -493,7 +482,7 @@ def test_custom_instances_have_their_own_options_and_names():
         200, text=sse([{"choices": [{"delta": {"content": "一"}}]}])))
     two = respx.post("https://two.host/openai/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "二"}}]}])))
-    r1, r2 = first(s).run(SENT, ctx()), second(s).run(SENT, ctx())
+    r1, r2 = run(first(s), SENT), run(second(s), SENT)
     assert (r1.translation, r1.service_id) == ("一", "custom_openai")
     assert (r2.translation, r2.service_id) == ("二", "custom_openai:2")
     assert json.loads(one.calls[0].request.content)["model"] == "m1"
@@ -515,7 +504,7 @@ def test_reasoning_model_detection_edge_cases():
 def test_reasoning_effort_can_be_left_to_the_model():
     route = respx.post("https://api.openai.com/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": "好"}}]}])))
-    make("openai", api_key="k", reasoning_effort="default").run(SENT, ctx())
+    run(make("openai", api_key="k", reasoning_effort="default"), SENT)
     body = json.loads(route.calls[0].request.content)
     assert "reasoning_effort" not in body and "temperature" not in body
 
@@ -524,7 +513,7 @@ def test_editor_stores_only_what_differs_from_the_defaults(qtbot):
     from easydict_win.services import service_class
     from easydict_win.ui.settings_dialog import ServiceEditor
     s = Settings()
-    editor = ServiceEditor(service_class("openai"), s, lambda: None)
+    editor = ServiceEditor(service_class("openai"), s, None, None)
     qtbot.addWidget(editor)
     editor.apply()
     assert "openai" not in s.service_options                 # nothing typed: nothing pinned
@@ -544,7 +533,7 @@ def test_editor_stores_only_what_differs_from_the_defaults(qtbot):
 def test_google_and_youdao_phonetics_have_speak_text():
     respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
         200, json={"sentences": [{"trans": "Hello"}, {"src_translit": "Nǐ hǎo"}], "src": "zh-CN"}))
-    g_res = make("google").run(QueryRequest("你好", "auto", "en", "zh-Hans"), ctx())
+    g_res = run(make("google"), QueryRequest("你好", "auto", "en", "zh-Hans"))
     assert len(g_res.phonetics) == 1
     assert g_res.phonetics[0].speak_text == "你好" and g_res.phonetics[0].lang == "zh-Hans"
 
@@ -552,7 +541,7 @@ def test_google_and_youdao_phonetics_have_speak_text():
         "errorCode": "0", "translation": ["你好"],
         "basic": {"uk-phonetic": "həˈləʊ", "us-phonetic": "həˈloʊ", "explains": ["int. 你好"]},
     }))
-    y_res = make("youdao", app_key="id", app_secret="sec").run(QueryRequest("hello", "en", "zh-Hans", "en"), ctx())
+    y_res = run(make("youdao", app_key="id", app_secret="sec"), QueryRequest("hello", "en", "zh-Hans", "en"))
     assert [p.speak_text for p in y_res.phonetics] == ["hello", "hello"]
 
 
@@ -561,18 +550,18 @@ def test_youdao_errors_detected_source_and_dict_string_i():
     # Known Youdao error code returns a human-readable message
     respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={"errorCode": "401"}))
     with pytest.raises(ServiceError, match="401.*欠费"):
-        make("youdao", app_key="id", app_secret="sec").run(SENT, ctx())
+        run(make("youdao", app_key="id", app_secret="sec"), SENT)
 
     # Unknown Youdao error code falls back cleanly
     respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={"errorCode": "9999"}))
     with pytest.raises(ServiceError, match="9999"):
-        make("youdao", app_key="id", app_secret="sec").run(SENT, ctx())
+        run(make("youdao", app_key="id", app_secret="sec"), SENT)
 
     # Successful Youdao API response parses detected source from "l" ("en2zh-CHS")
     respx.post("https://openapi.youdao.com/api").mock(return_value=httpx.Response(200, json={
         "errorCode": "0", "translation": ["你好"], "l": "en2zh-CHS",
     }))
-    r = make("youdao", app_key="id", app_secret="sec").run(QueryRequest("hello", "auto", "zh-Hans", "es"), ctx())
+    r = run(make("youdao", app_key="id", app_secret="sec"), QueryRequest("hello", "auto", "zh-Hans", "es"))
     assert r.detected_source == "en"
 
     # YoudaoDictService handles string (non-list) "i" fields without iterating per character
@@ -588,7 +577,7 @@ def test_caiyun_error_and_google_host_sanitization_and_hl():
     respx.post("https://api.interpreter.caiyunai.com/v1/translator").mock(
         return_value=httpx.Response(200, json={"message": "invalid token"}))
     with pytest.raises(ServiceError, match="彩云小译错误：invalid token"):
-        make("caiyun", token="bad").run(SENT, ctx())
+        run(make("caiyun", token="bad"), SENT)
 
     # Host with https:// prefix and trailing path is normalized safely
     route = respx.get("https://mirror.example/translate_a/single").mock(
@@ -596,7 +585,7 @@ def test_caiyun_error_and_google_host_sanitization_and_hl():
     prev = i18n.language()
     try:
         i18n.set_language("en")
-        r = make("google", host="https://mirror.example/extra/path").run(SENT, ctx())
+        r = run(make("google", host="https://mirror.example/extra/path"), SENT)
         assert r.translation == "你好"
         assert route.calls[0].request.url.params["hl"] == "en"
     finally:
@@ -610,7 +599,7 @@ def test_split_think_tag_across_streaming_chunks_stays_hidden():
     respx.post("http://localhost:11434/v1/chat/completions").mock(return_value=httpx.Response(
         200, text=sse([{"choices": [{"delta": {"content": c}}]} for c in chunks])))
     partials = []
-    r = make("ollama").run(SENT, ctx(partials))
+    r = run(make("ollama"), SENT, partials)
     assert r.translation == "结果"
     assert partials == ["结果"]
 
@@ -621,7 +610,7 @@ def test_custom_service_errors_use_custom_name():
     s = Settings()
     s.service_options["custom_openai:2"] = {"name": "Groq"}
     with pytest.raises(NotConfigured, match="Groq"):
-        service_class("custom_openai:2")(s).run(SENT, ctx())
+        run(service_class("custom_openai:2")(s), SENT)
 
 
 GOOGLE_SORRY = ("<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"/>"
@@ -637,20 +626,20 @@ def test_google_rate_limit_page_gives_an_explanation_not_html():
     respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
         429, headers={"content-type": "text/html; charset=UTF-8"}, text=GOOGLE_SORRY))
     with pytest.raises(ServiceError) as info:
-        make("google").run(SENT, ctx())
+        run(make("google"), SENT)
     message = str(info.value)
     assert "<" not in message and "font" not in message
     assert "429" in message and "代理" in message and "API Key" in message
     respx.get("https://translate.googleapis.com/translate_a/single").mock(return_value=httpx.Response(
         403, headers={"content-type": "text/html"}, text=GOOGLE_SORRY))
     with pytest.raises(ServiceError, match="403") as info:
-        make("google").run(SENT, ctx())
+        run(make("google"), SENT)
     assert "检查 API Key" not in str(info.value)          # the free endpoint has no key to check
 
 
 @respx.mock
 def test_error_details_are_short_and_readable():
-    from easydict_win.services.base import MAX_ERROR_DETAIL, error_detail
+    from easydict_win.services.base import MAX_ERROR_DETAIL, aerror_detail
     cases = [
         (httpx.Response(502, headers={"content-type": "text/html"},
                         text="<html><head><title>502 Bad &amp; Gateway</title></head><body>x</body></html>"),
@@ -663,13 +652,13 @@ def test_error_details_are_short_and_readable():
         (httpx.Response(400, text=""), ""),
     ]
     for resp, expected in cases:
-        assert error_detail(resp) == expected
-    long = error_detail(httpx.Response(400, text="x" * 1000))
+        assert asyncio.run(aerror_detail(resp)) == expected
+    long = asyncio.run(aerror_detail(httpx.Response(400, text="x" * 1000)))
     assert len(long) == MAX_ERROR_DETAIL and long.endswith("…")
     route = respx.post("https://api.deepl.com/v2/translate").mock(return_value=httpx.Response(
         502, headers={"content-type": "text/html"}, text="<html><title>Bad gateway</title><body>...</body></html>"))
     with pytest.raises(ServiceError) as info:
-        make("deepl", api_key="k").run(SENT, ctx())
+        run(make("deepl", api_key="k"), SENT)
     assert route.called and str(info.value) == "HTTP 502: Bad gateway"
 
 
@@ -681,7 +670,7 @@ def test_llm_null_tail_chunks_gemini_prefix_claude3_and_deeplx_zh_hant():
             {"choices": [{"delta": {"content": "你好"}}]},
             {"choices": None, "usage": {"total_tokens": 10}},
         ])))
-    assert make("openai", api_key="k").run(SENT, ctx()).translation == "你好"
+    assert run(make("openai", api_key="k"), SENT).translation == "你好"
 
     # Gemini strips accidental "models/" prefix and tolerates null candidates/parts
     g_route = respx.post(
@@ -691,13 +680,13 @@ def test_llm_null_tail_chunks_gemini_prefix_claude3_and_deeplx_zh_hant():
             {"candidates": [{"content": {"parts": [{"text": "世界"}]}}]},
             {"candidates": None},
         ])))
-    assert make("gemini", api_key="k", model="models/gemini-3.5-flash-lite").run(SENT, ctx()).translation == "世界"
+    assert run(make("gemini", api_key="k", model="models/gemini-3.5-flash-lite"), SENT).translation == "世界"
     assert g_route.called
 
     # Legacy claude-3-* omits output_config and caps max_tokens <= 8192
     c_route = respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(
         200, text=sse([{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "好"}}])))
-    assert make("claude", api_key="k", model="claude-3-5-sonnet-20241022").run(SENT, ctx()).translation == "好"
+    assert run(make("claude", api_key="k", model="claude-3-5-sonnet-20241022"), SENT).translation == "好"
     c_body = json.loads(c_route.calls[0].request.content)
     assert "output_config" not in c_body and c_body["max_tokens"] <= 8192
 
@@ -705,33 +694,15 @@ def test_llm_null_tail_chunks_gemini_prefix_claude3_and_deeplx_zh_hant():
     dx = respx.post("https://deeplx.example/translate").mock(return_value=httpx.Response(
         200, json={"code": 200, "data": "你好"}))
     req_hant = QueryRequest("hello", "en", "zh-Hant", "en")
-    assert make("deepl", endpoint="https://deeplx.example/translate").run(req_hant, ctx()).translation == "你好"
+    assert run(make("deepl", endpoint="https://deeplx.example/translate"), req_hant).translation == "你好"
     assert json.loads(dx.calls[0].request.content)["target_lang"] == "ZH-HANT"
 
     # Google free switches to POST for long CJK text (> 1200 UTF-8 bytes even with < 500 chars)
     g_post = respx.post("https://translate.googleapis.com/translate_a/single").mock(
         return_value=httpx.Response(200, json={"sentences": [{"trans": "ok"}], "src": "zh-CN"}))
     long_zh = QueryRequest("测" * 450, "zh-Hans", "en", "zh-Hans")
-    assert make("google").run(long_zh, ctx()).translation == "ok"
+    assert run(make("google"), long_zh).translation == "ok"
     assert g_post.called
-
-
-def test_cancel_event_closes_tracked_response_immediately():
-    from easydict_win.services.base import CancelEvent, Cancelled
-
-    closed = []
-
-    class FakeResp:
-        def close(self):
-            closed.append(1)
-
-    cancel = CancelEvent()
-    qctx = QueryContext(None, cancel_event=cancel)
-    with qctx.track_response(FakeResp()):
-        cancel.set()
-        assert closed == [1]
-        with pytest.raises(Cancelled):
-            qctx.check()
 
 
 def test_gemini_endpoint_handles_existing_version_and_option_none_uses_default():
@@ -753,81 +724,10 @@ def test_gemini_endpoint_handles_existing_version_and_option_none_uses_default()
         assert svc.endpoint().startswith(expected_prefix), (base, svc.endpoint())
 
 
-def test_abort_sync_response_unblocks_stalled_sse_stream_immediately():
-    """Real loopback TCP server stalling mid-SSE: CancelEvent aborts via socket.shutdown without waiting."""
-    import socket
-    import threading
-    import time
-
-    from easydict_win.services.base import CancelEvent, Cancelled
-
-    streaming = threading.Event()
-    release = threading.Event()
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(4)
-    port = srv.getsockname()[1]
-
-    def serve() -> None:
-        try:
-            conn, _ = srv.accept()
-            conn.recv(4096)
-            conn.sendall(
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: text/event-stream\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n"
-                b'39\r\ndata: {"choices":[{"delta":{"content":"hi"}}]}\n\n\r\n'
-            )
-            streaming.set()
-            release.wait(10)
-            conn.close()
-        except OSError:
-            pass
-
-    server_t = threading.Thread(target=serve, daemon=True)
-    server_t.start()
-
-    cancel = CancelEvent()
-    outcome: list[object] = []
-
-    def worker() -> None:
-        with httpx.Client(timeout=20.0) as client:
-            try:
-                make("ollama", base_url=f"http://127.0.0.1:{port}/v1").run(
-                    SENT, QueryContext(client, cancel_event=cancel)
-                )
-                outcome.append("done")
-            except Cancelled:
-                outcome.append("cancelled")
-            except Exception as e:
-                outcome.append(e)
-
-    worker_t = threading.Thread(target=worker, daemon=True)
-    worker_t.start()
-    try:
-        assert streaming.wait(5), "server never started streaming"
-        time.sleep(0.05)  # let client read first chunk and block on the next read
-        t0 = time.monotonic()
-        cancel.set()
-        worker_t.join(2.0)
-        elapsed = time.monotonic() - t0
-        assert not worker_t.is_alive(), "sync stream worker stayed blocked after cancel"
-        assert outcome == ["cancelled"] and elapsed < 0.8, (outcome, elapsed)
-    finally:
-        release.set()
-        srv.close()
-        server_t.join(2)
-
-
 # ---- answers that were cut off, connection reuse, proxies ---------------------
 
-def arun(service, req, handler, partials=None):
-    """Run ``service`` through the async path the app uses, against ``handler(request)``."""
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            return await service.run_async(req, AsyncQueryContext(
-                http, on_partial=partials.append if partials is not None else None))
-    return asyncio.run(go())
+def answering(body):
+    return httpx.MockTransport(lambda request: httpx.Response(200, text=body))
 
 
 def _openai(finish=None, text="half", done=True):
@@ -872,7 +772,7 @@ def _claude(stop=None, end=True):
 ])
 def test_cut_off_answers_are_reported(sid, body, reason):
     service = make(sid, api_key="k", **({"base_url": "https://x.test/v1", "model": "m"} if sid == "custom_openai" else {}))
-    r = arun(service, SENT, lambda request: httpx.Response(200, text=body))
+    r = run(service, SENT, transport=answering(body))
     assert r.translation == "half"
     assert reason in r.incomplete and bool(r.incomplete) == bool(reason)
 
@@ -880,9 +780,9 @@ def test_cut_off_answers_are_reported(sid, body, reason):
 def test_empty_answers_say_why():
     blocked = f"data: {json.dumps({'promptFeedback': {'blockReason': 'SAFETY'}})}\n\n"
     with pytest.raises(ServiceError, match="没有返回内容.*安全策略"):
-        arun(make("gemini", api_key="k"), SENT, lambda request: httpx.Response(200, text=blocked))
+        run(make("gemini", api_key="k"), SENT, transport=answering(blocked))
     with pytest.raises(ServiceError, match="没有返回内容.*长度上限"):     # all tokens went into reasoning
-        arun(make("openai", api_key="k"), SENT, lambda request: httpx.Response(200, text=_openai("length", text="")))
+        run(make("openai", api_key="k"), SENT, transport=answering(_openai("length", text="")))
 
 
 @pytest.mark.parametrize("sid", ["openai", "claude"])

@@ -14,12 +14,10 @@ from .base import (
     Definition,
     NotConfigured,
     Phonetic,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     UnsupportedLanguage,
-    supports_native_async,
 )
 from .caiyun import CaiyunService
 from .deepl import DeepLService
@@ -127,7 +125,7 @@ def secret_keys(service_id: str) -> set[str]:
 
 __all__ = [
     "SERVICE_CLASSES", "AsyncQueryContext", "BaseService", "CancelEvent", "Cancelled", "ConfigField", "Definition",
-    "NotConfigured", "Phonetic", "QueryContext", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
+    "NotConfigured", "Phonetic", "QueryRequest", "QueryResult", "ServiceError", "UnsupportedLanguage",
     "CUSTOM_ID", "CUSTOM_PREFIX", "CUSTOM_PRESETS", "RETIRED_DEFAULTS", "is_custom_instance", "new_custom_id",
-    "normalize_options", "secret_keys", "service_class", "service_name", "supports_native_async",
+    "normalize_options", "secret_keys", "service_class", "service_name",
 ]

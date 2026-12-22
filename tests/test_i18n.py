@@ -170,17 +170,19 @@ def test_translation_table_is_loaded_with_the_module():
 
 
 def test_service_errors_and_names_follow_the_language():
+    import asyncio
+
     from easydict_win.config import Settings
     from easydict_win.languages import display_name
-    from easydict_win.services import QueryContext, QueryRequest, ServiceError, service_class, service_name
+    from easydict_win.services import AsyncQueryContext, QueryRequest, ServiceError, service_class, service_name
     req = QueryRequest("hello", "auto", "zh-Hans", "en")
     deepl = service_class("deepl")(Settings())
     with pytest.raises(ServiceError, match="尚未配置"):
-        deepl.run(req, QueryContext(None))
+        asyncio.run(deepl.run_async(req, AsyncQueryContext(None)))
     assert service_name("google") == "Google 翻译" and display_name("auto") == "自动检测"
     i18n.set_language("en")
     with pytest.raises(ServiceError, match="DeepL is not configured"):
-        deepl.run(req, QueryContext(None))
+        asyncio.run(deepl.run_async(req, AsyncQueryContext(None)))
     assert service_name("google") == "Google Translate" and service_name("baidu") == "Baidu Translate"
     assert display_name("auto") == "Auto detect" and display_name("zh-Hans") == "Simplified Chinese"
     s = Settings()

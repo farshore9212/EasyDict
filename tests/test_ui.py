@@ -346,17 +346,20 @@ def test_painted_frame_fallback(store, qtbot, monkeypatch):
 
 
 def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
-    from easydict_win import query as query_mod
     from easydict_win.services.llm import ClaudeService
+    from easydict_win.ui import settings_dialog
     seen = []
-    real_build = query_mod.build_http_client
+    real_build = settings_dialog.build_async_http_client
 
     def spy_build(proxy, timeout, transport=None):
         seen.append((proxy, timeout))
         return real_build("", timeout, transport)
 
-    monkeypatch.setattr(query_mod, "build_http_client", spy_build)
-    monkeypatch.setattr(ClaudeService, "run", lambda self, req, ctx: QueryResult("claude", translation="ok"))
+    async def answer(self, req, ctx):
+        return QueryResult("claude", translation="ok")
+
+    monkeypatch.setattr(settings_dialog, "build_async_http_client", spy_build)
+    monkeypatch.setattr(ClaudeService, "aquery", answer)
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
     dlg.proxy.setText("127.0.0.1:7890")                    # typed, not saved yet
@@ -1254,3 +1257,47 @@ def test_complete_answers_are_preferred_for_copy_and_history(store, qtbot):
     finally:
         ctrl.shutdown()
         history.close()
+
+
+def test_pronunciation_is_fetched_through_the_proxy(qtbot, monkeypatch):
+    import http.server
+    import threading
+
+    from easydict_win.config import Settings
+    requested = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            requested.append(self.path)
+            self.send_response(200 if "good" in self.path else 404)
+            self.end_headers()
+            self.wfile.write(b"mp3 data")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    class Player:
+        def stop(self):
+            pass
+
+    settings = Settings()
+    settings.proxy = f"127.0.0.1:{server.server_port}"
+    sp = Speaker(settings)                                  # no shared runner: it starts its own
+    monkeypatch.setattr(sp, "_media", Player)
+    fetched = []
+    sp._bridge.ready.disconnect()
+    sp._bridge.ready.connect(lambda seq, data: fetched.append(data))
+    try:
+        assert sp.play_url("http://voice.test/good") and sp.play_url("http://voice.test/missing")
+        qtbot.waitUntil(lambda: len(fetched) == 2, timeout=5000)
+    finally:
+        sp.close()
+        server.shutdown()
+        server.server_close()
+    assert sorted(fetched, key=str) == [None, b"mp3 data"]
+    assert sorted(requested) == ["http://voice.test/good", "http://voice.test/missing"]
+    assert sp._runner.closed and not sp.play_url("http://voice.test/good")

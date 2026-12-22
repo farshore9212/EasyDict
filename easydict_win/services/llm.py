@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,15 +23,11 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     ServiceError,
     aiter_sse,
     araise_for_status,
-    builtin_sync_query,
-    iter_sse,
-    raise_for_status,
 )
 
 # LLMs may think before the first token; allow a long read timeout.
@@ -223,29 +219,8 @@ class LLMService(BaseService):
     #: the API always says when an answer has ended, so a stream without it was cut off
     reports_end = True
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
-        raise NotImplementedError
-
     def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         raise NotImplementedError
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        system, user = build_prompt(req, bool(self.option("dict_mode")))
-        reasoning = ReasoningFilter()
-        for delta in self.stream(system, user, ctx):
-            ctx.check()
-            if not delta:
-                continue
-            reasoning.feed(delta)
-            if ctx.partial_ready():
-                visible = reasoning.visible()
-                if visible:
-                    ctx.partial(visible)
-        text = reasoning.text().strip()
-        if not text:
-            raise ServiceError(tr("模型没有返回内容"))
-        return QueryResult(self.id, translation=text)
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         system, user = build_prompt(req, bool(self.option("dict_mode")))
@@ -354,14 +329,6 @@ class OpenAICompatService(LLMService):
             body["temperature"] = 0.2
         body.update(self.extra_body(model))
         return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
-
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
-        url, body, headers, timeout = self._prepare_stream(system, user)
-        with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
-            with ctx.track_response(resp):
-                raise_for_status(resp)
-                for chunk in iter_sse(resp, ctx):
-                    yield from _extract_openai_deltas(chunk)
 
     async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
@@ -496,15 +463,6 @@ class GeminiService(LLMService):
         headers = {"x-goog-api-key": self.option("api_key")}
         return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
-        url, body, headers, timeout = self._prepare_stream(system, user)
-        with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
-                             headers=headers) as resp:
-            with ctx.track_response(resp):
-                raise_for_status(resp)
-                for chunk in iter_sse(resp, ctx):
-                    yield from _extract_gemini_deltas(chunk)
-
     async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
         async with ctx.http.stream("POST", url, params={"alt": "sse"}, json=body, timeout=timeout,
@@ -519,21 +477,18 @@ class GeminiService(LLMService):
                         yield end
 
 
-def _extract_claude_event(event: dict[str, Any]) -> tuple[bool, str | None]:
-    """Return ``(stop, text_delta)`` for a Claude SSE event."""
+def _extract_claude_delta(event: dict[str, Any]) -> str | None:
     if "error" in event or event.get("type") == "error":
         raise ServiceError(_error_text(event.get("error", event)))
     etype = event.get("type")
     if etype == "content_block_delta":
         delta = event.get("delta") or {}
         if delta.get("type") == "text_delta" and delta.get("text"):
-            return False, str(delta["text"])
+            return str(delta["text"])
     elif etype == "message_delta":
         if (event.get("delta") or {}).get("stop_reason") == "refusal":
             raise ServiceError(tr("Claude 拒绝了此请求"))
-    elif etype == "message_stop":
-        return True, None
-    return False, None
+    return None
 
 
 def _claude_end(event: dict[str, Any]) -> StreamEnd | None:
@@ -590,25 +545,13 @@ class ClaudeService(LLMService):
             body["fallbacks"] = "default"
         return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)
 
-    def stream(self, system: str, user: str, ctx: QueryContext) -> Iterator[str]:
-        url, body, headers, timeout = self._prepare_stream(system, user)
-        with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
-            with ctx.track_response(resp):
-                raise_for_status(resp)
-                for event in iter_sse(resp, ctx):
-                    stop, delta = _extract_claude_event(event)
-                    if delta:
-                        yield delta
-                    if stop:
-                        return
-
     async def astream(self, system: str, user: str, ctx: AsyncQueryContext) -> AsyncGenerator[str | StreamEnd, None]:
         url, body, headers, timeout = self._prepare_stream(system, user)
         async with ctx.http.stream("POST", url, json=body, headers=headers, timeout=timeout) as resp:
             await araise_for_status(resp)
             async with contextlib.aclosing(aiter_sse(resp, ctx)) as events:
                 async for event in events:
-                    _stop, delta = _extract_claude_event(event)
+                    delta = _extract_claude_delta(event)
                     if delta:
                         yield delta
                     end = _claude_end(event)

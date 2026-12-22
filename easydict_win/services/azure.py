@@ -7,12 +7,9 @@ from .base import (
     AsyncQueryContext,
     BaseService,
     ConfigField,
-    QueryContext,
     QueryRequest,
     QueryResult,
     araise_for_status,
-    builtin_sync_query,
-    raise_for_status,
 )
 
 _MAP = {
@@ -55,13 +52,6 @@ class AzureService(BaseService):
         detected = (item.get("detectedLanguage") or {}).get("language")
         return QueryResult(self.id, translation=item["translations"][0]["text"],
                            detected_source=_REVERSE.get(detected) if detected else None)
-
-    @builtin_sync_query
-    def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
-        url, params, headers, body = self._prepare(req)
-        resp = ctx.http.post(url, params=params, headers=headers, json=body)
-        raise_for_status(resp)
-        return self._parse(resp.json())
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         url, params, headers, body = self._prepare(req)

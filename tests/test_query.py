@@ -60,11 +60,11 @@ def test_bad_proxy_reports_error_instead_of_hanging(store, qtbot):
 
 
 def test_proxy_without_scheme_is_accepted():
-    from easydict_win.query import build_http_client, normalize_proxy
+    from easydict_win.net import build_async_http_client, normalize_proxy
     assert normalize_proxy("127.0.0.1:7890") == "http://127.0.0.1:7890"
     assert normalize_proxy(" ") is None
-    build_http_client("127.0.0.1:7890", 5).close()
-    build_http_client("socks5://127.0.0.1:1080", 5).close()  # httpx[socks] installed
+    build_async_http_client("127.0.0.1:7890", 5)
+    build_async_http_client("socks5://127.0.0.1:1080", 5)  # httpx[socks] installed
 
 
 # ---- single-service retry, collapsed services, stale queued jobs -----------
@@ -117,59 +117,6 @@ def test_collapsed_services_are_deferred(store, qtbot, monkeypatch):
     ctrl.shutdown()
 
 
-def test_new_query_drops_queued_jobs(store, qtbot, monkeypatch):
-    import threading
-    gate = threading.Event()
-    ran = []
-    store.settings.enabled_services = ["google"]
-    ctrl = QueryController(store)
-    ctrl.pool.set_max_threads(1)
-    from easydict_win.services.google import GoogleService
-
-    def slow_query(self, req, ctx):
-        ran.append(req.text)
-        gate.wait(5)
-        from easydict_win.services import QueryResult
-        return QueryResult("google", translation="ok")
-    monkeypatch.setattr(GoogleService, "query", slow_query)
-    ctrl.query("first")                 # occupies the only thread
-    qtbot.waitUntil(lambda: ran == ["first"], timeout=3000)
-    ctrl.query("second")                # queued behind it
-    ctrl.query("third")                 # clears "second" from the queue
-    gate.set()
-    qtbot.waitUntil(lambda: "third" in ran, timeout=5000)
-    ctrl.pool.wait_for_done(3000)
-    assert ran == ["first", "third"]
-    ctrl.shutdown()
-
-
-# ---- worker pool (replaces QThreadPool/QRunnable, which crashed under GC on Windows)
-def test_worker_pool_runs_clears_and_waits():
-    import threading
-
-    from easydict_win.query import WorkerPool
-    pool = WorkerPool(1)
-    gate, ran = threading.Event(), []
-
-    class Job:
-        def __init__(self, name, block=False):
-            self.name, self.block = name, block
-
-        def run(self):
-            if self.block:
-                gate.wait(5)
-            ran.append(self.name)
-
-    pool.start(Job("first", block=True))
-    pool.start(Job("queued-1"))
-    pool.start(Job("queued-2"))
-    assert not pool.wait_for_done(50)          # still busy
-    assert pool.clear() == 2                   # the two queued jobs are dropped
-    gate.set()
-    assert pool.wait_for_done(3000)
-    assert ran == ["first"]
-
-
 def test_many_queries_with_gc_pressure(store, qtbot):
     """Regression for a crash in the cyclic GC while query jobs ran (Windows)."""
     import gc
@@ -219,39 +166,6 @@ def test_invalid_proxy_url_reports_proxy_error(store, qtbot):
     qtbot.waitUntil(lambda: bool(failed), timeout=5000)
     assert failed[0].startswith("代理设置无效")
     ctrl.shutdown()
-
-
-def test_worker_pool_reuses_idle_threads():
-    import threading
-
-    from easydict_win.query import WorkerPool
-    pool = WorkerPool(32)
-
-    class Quick:
-        def run(self):
-            pass
-
-    for _ in range(20):
-        pool.start(Quick())
-        assert pool.wait_for_done(2000)
-    assert pool.thread_count <= 2                 # was 20: one new thread per job
-
-    gate = threading.Event()
-    running = []
-
-    class Blocking:
-        def run(self):
-            running.append(1)
-            gate.wait(5)
-
-    for _ in range(5):                            # concurrent jobs still get their own threads
-        pool.start(Blocking())
-    deadline = __import__("time").monotonic() + 3
-    while len(running) < 5 and __import__("time").monotonic() < deadline:
-        __import__("time").sleep(0.01)
-    assert len(running) == 5
-    gate.set()
-    assert pool.wait_for_done(3000)
 
 
 def test_cancel_drops_results_already_on_their_way(store, qtbot):
@@ -329,9 +243,10 @@ def test_redetect_incrementally_adds_newly_accepted_services(store, qtbot):
 
 
 def test_cancel_service_stops_single_inflight_job_and_allows_rerun(store, qtbot):
+    import asyncio
     import threading
 
-    from easydict_win.services import QueryContext, QueryResult
+    from easydict_win.services import QueryResult
 
     class SlowService:
         id = "google"
@@ -347,11 +262,10 @@ def test_cancel_service_stops_single_inflight_job_and_allows_rerun(store, qtbot)
         def accepts(self, req):
             return True
 
-        def run(self, req, ctx: QueryContext):
+        async def run_async(self, req, ctx):
             started_ev.set()
-            while not ctx.cancelled:
-                ctx.check()
-                release_ev.wait(0.02)
+            while not release_ev.is_set():
+                await asyncio.sleep(0.02)
             return QueryResult("google", translation="done")
 
     started_ev = threading.Event()
@@ -376,31 +290,6 @@ def test_cancel_service_stops_single_inflight_job_and_allows_rerun(store, qtbot)
     finally:
         query_mod.service_class = orig_sc
         ctrl.shutdown()
-
-
-def test_worker_pool_reclaims_idle_threads():
-    import threading
-    import time
-
-    from easydict_win.query import WorkerPool
-    pool = WorkerPool(max_threads=4, idle_timeout=0.05, min_threads=1)
-    gate = threading.Event()
-    ready = threading.Barrier(4)
-
-    class _Task:
-        def run(self) -> None:
-            ready.wait(2)
-            gate.wait(2)
-
-    for _ in range(4):
-        pool.start(_Task())
-    gate.set()
-    assert pool.wait_for_done(2000)
-    assert pool.thread_count == 4
-    deadline = time.monotonic() + 1.5
-    while pool.thread_count > 1 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert pool.thread_count == 1
 
 
 @respx.mock
