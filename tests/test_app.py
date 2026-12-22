@@ -750,3 +750,116 @@ def test_unreadable_config_changes_nothing_until_it_is_recovered(store, qtbot, q
         assert a.history.count() == 1
     finally:
         a._cleanup()
+
+
+def _run_dialog(app, monkeypatch, interact, result=True):
+    """open_settings() with ``interact(dialog)`` in place of the modal loop."""
+    from easydict_win.ui.settings_dialog import SettingsDialog
+
+    def fake_exec(self):
+        interact(self)
+        if result:
+            assert self.collect() is not None
+        return result
+
+    monkeypatch.setattr(SettingsDialog, "exec", fake_exec)
+    app.open_settings()
+
+
+def test_closed_settings_dialogs_are_destroyed(app, qapp, monkeypatch):
+    from PySide6.QtCore import QEvent
+    counts = []
+    for _ in range(3):
+        _run_dialog(app, monkeypatch, lambda dlg: None, result=False)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        counts.append(len(qapp.allWidgets()))
+    assert counts[0] == counts[1] == counts[2]
+
+
+def test_changes_made_while_the_settings_are_open_survive_saving(app, monkeypatch):
+    s = app.store.settings
+    s.mouse_select_translate = True
+    registered = []
+    monkeypatch.setattr(app.hotkeys, "set_bindings", lambda b: registered.append("set") or {})
+    monkeypatch.setattr(app.hotkeys, "stop", lambda: registered.append("stop"))
+
+    def interact(dlg):
+        app._toggle_mouse_select(False)                     # from the tray menu
+        assert registered == ["stop"]                       # shortcuts can still be recorded
+        app.open_settings()                                 # "设置…" again: raises the open one
+        s.window_width = 555
+        s.service_options["openai"] = {"api_key": "late"}   # e.g. the file could only be read now
+        dlg.font_size.setValue(19)
+        dlg.editors["deepl"].widgets["api_key"].setText("typed")
+
+    _run_dialog(app, monkeypatch, interact)
+    assert registered == ["stop", "set"]
+    assert (s.mouse_select_translate, s.window_width, s.font_size) == (False, 555, 19)
+    assert s.service_option("openai", "api_key") == "late" and s.service_option("deepl", "api_key") == "typed"
+
+
+def test_history_target_applies_to_that_text_only(app):
+    w = app.window
+    app._show_for_history("你好", "ja")
+    assert app.controller.current_request.target == "ja" == w.target
+    w.submit()                                              # Enter on the same text keeps it
+    assert app.controller.current_request.target == "ja"
+    app._show_for_text("今天天气很好")
+    assert w.target == "auto" and app.controller.current_request.target == "en"
+
+    app._show_for_history("你好", "ja")
+    w.input.setPlainText("typed something else")
+    w.submit()
+    assert w.target == "auto"
+
+    app._show_for_history("你好", "ja")                      # chosen by hand: stays
+    w.target_combo.setCurrentIndex(w.target_combo.findData("fr"))
+    w.target_combo.activated.emit(w.target_combo.currentIndex())
+    app._show_for_text("今天天气很好")
+    assert w.target == "fr"
+
+
+def test_window_hidden_for_a_screenshot_comes_back(app, qtbot, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QImage
+
+    from easydict_win import app as app_module
+    img = QImage(200, 100, QImage.Format.Format_RGB32)
+    img.fill(0xFFFFFF)
+    outcome = {}
+
+    class Session(QObject):
+        finished = Signal(QImage)
+        cancelled = Signal()
+
+        def __init__(self, *_args):
+            super().__init__()
+
+        def start(self):
+            assert not app.window.isVisible()               # not part of the screenshot
+            if outcome["grabbed"]:
+                self.finished.emit(img)
+            else:
+                self.cancelled.emit()
+
+    def recognize(*_args, **_kwargs):
+        if isinstance(outcome["text"], Exception):
+            raise outcome["text"]
+        return outcome["text"]
+
+    monkeypatch.setattr(app_module, "ScreenshotSession", Session)
+    monkeypatch.setattr(app_module.ocr, "preload", lambda *_: None)
+    monkeypatch.setattr(app_module.ocr, "recognize", recognize)
+    notes = []
+    monkeypatch.setattr(app, "notify", notes.append)
+    for silent, grabbed, text in ((False, True, ""), (False, True, RuntimeError("x")), (True, True, "text"),
+                                  (True, False, ""), (False, False, "")):
+        outcome.update(grabbed=grabbed, text=text)
+        for visible in (True, False):
+            app.window.show_at(None) if visible else app.window.hide()
+            notes.clear()
+            app.snip_translate(silent)
+            qtbot.waitUntil(lambda: app._snip is None, timeout=2000)
+            if grabbed:
+                qtbot.waitUntil(lambda: bool(notes), timeout=2000)
+            assert app.window.isVisible() is visible, (silent, grabbed, text)

@@ -247,8 +247,9 @@ class QueryWindow(QWidget):
         lrow.addWidget(self.source_combo, 1)
         lrow.addWidget(self.swap_btn)
         lrow.addWidget(self.target_combo, 1)
-        self.source_combo.activated.connect(lambda _: self.requery())
-        self.target_combo.activated.connect(lambda _: self.requery())
+        self._language_override: tuple[str, str, str] | None = None     # text, source, target to go back to
+        self.source_combo.activated.connect(lambda _: self._on_language_chosen())
+        self.target_combo.activated.connect(lambda _: self._on_language_chosen())
         lay.addLayout(lrow)
 
         # --- results
@@ -377,6 +378,15 @@ class QueryWindow(QWidget):
             force_foreground(int(self.winId()))
         except Exception:
             log.debug("force_foreground failed", exc_info=True)
+
+    def show_inactive(self) -> None:
+        """Show the window where it was, without taking the focus from the program in use."""
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        try:
+            self.show()
+        finally:
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        self.schedule_fit()
 
     def show_near_cursor(self) -> None:
         cur = QCursor.pos()
@@ -555,7 +565,32 @@ class QueryWindow(QWidget):
         text = self.input.toPlainText().strip()
         if not text:
             return
+        if self._language_override is not None and self._language_override[0] != text:
+            self.end_language_override()
         self.controller.query(text, self.source, self.target)
+
+    def override_target(self, text: str, target: str) -> None:
+        """Select a history entry's target language for ``text`` only; the next text gets the
+        user's own choice back (it used to stay, and translated everything into e.g. Japanese)."""
+        if self.target_combo.findData(target) < 0:
+            return
+        self._language_override = (text.strip(), self.source, self.target)
+        self._select_languages(AUTO, target)
+
+    def end_language_override(self) -> None:
+        override, self._language_override = self._language_override, None
+        if override is not None:
+            self._select_languages(override[1], override[2])
+
+    def _select_languages(self, source: str, target: str) -> None:
+        for combo, code in ((self.source_combo, source), (self.target_combo, target)):
+            index = combo.findData(code)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+
+    def _on_language_chosen(self) -> None:
+        self._language_override = None      # the user's own choice now
+        self.requery()
 
     def requery(self) -> None:
         text = self.input.toPlainText().strip()
@@ -574,7 +609,7 @@ class QueryWindow(QWidget):
             return
         self.source_combo.setCurrentIndex(src_idx)
         self.target_combo.setCurrentIndex(tgt_idx)
-        self.requery()
+        self._on_language_chosen()
 
     def _remove_card(self, sid: str) -> None:
         card = self.cards.pop(sid, None)

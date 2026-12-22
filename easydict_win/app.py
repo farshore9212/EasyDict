@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
 import os
 import sys
@@ -31,7 +32,6 @@ from . import APP_NAME, __version__, i18n
 from .config import ConfigStore, Settings, config_dir
 from .history import HistoryRecorder, HistoryStore
 from .i18n import tr
-from .languages import AUTO
 from .platform import autostart, ocr, selection, win32
 from .platform.hotkey import HotkeyManager
 from .platform.mouse_hook import MouseSelectionWatcher
@@ -61,7 +61,25 @@ log = logging.getLogger("easydict")
 
 PRELOAD_DELAY_MS = 1500
 CONFIG_RETRY_MS, CONFIG_RETRY_MAX_MS = 2000, 60_000
-_LIVE_UI_SETTINGS = frozenset({"window_width", "window_height", "collapsed_services"})
+
+
+def merge_edited_settings(live: Settings, before: Settings, edited: Settings) -> None:
+    """Take over what the settings dialog changed (``before`` -> ``edited``), in place.
+
+    ``live`` can change while the dialog is open: window size, collapsed cards, a tray toggle,
+    the font size, or settings that could only be read now. Untouched fields keep those values."""
+    for f in fields(Settings):
+        old, new = getattr(before, f.name), getattr(edited, f.name)
+        if f.name == "service_options":
+            for sid in {*old, *new}:
+                if sid not in new:
+                    live.service_options.pop(sid, None)
+                elif new[sid] != old.get(sid):
+                    live.service_options[sid] = new[sid]
+        elif f.name == "enabled_services" and set(old) == set(new):
+            continue        # the dialog lists them in display order, which service_order keeps
+        elif new != old:
+            setattr(live, f.name, new)
 
 
 class _Bridge(QObject):
@@ -89,7 +107,9 @@ class EasydictApp(QObject):
         self._capturing = False
         self._snip: ScreenshotSession | None = None
         self._settings_open = False
+        self._settings_dialog: SettingsDialog | None = None
         self._history_demoted_window = False
+        self._restore_after_ocr = False     # the window was hidden for a screenshot
         self._quitting = False
         self._cleaned_up = False
         self._ocr_seq = 0
@@ -269,6 +289,8 @@ class EasydictApp(QObject):
 
     def _toggle_mouse_select(self, on: bool) -> None:
         self.store.settings.mouse_select_translate = on
+        if self._settings_dialog is not None:   # keep the open dialog in step
+            self._settings_dialog.checks["mouse_select_translate"].setChecked(on)
         self.store.save()
         self.apply_settings()
 
@@ -291,7 +313,9 @@ class EasydictApp(QObject):
         s = self.store.settings
         self.apply_theme(force=initial)
         bindings = self._hotkey_bindings()
-        if initial or not self._hotkeys_active or bindings != self._applied_hotkeys:
+        # not while the settings dialog is open: it needs the key presses to record shortcuts
+        if self._settings_dialog is None and (
+                initial or not self._hotkeys_active or bindings != self._applied_hotkeys):
             self._register_hotkeys()
         if s.mouse_select_translate:
             self.watcher.start()
@@ -332,6 +356,9 @@ class EasydictApp(QObject):
 
     def open_settings(self) -> None:
         if self._settings_open:
+            if self._settings_dialog is not None:   # may be buried under other windows
+                self._settings_dialog.raise_()
+                self._settings_dialog.activateWindow()
             return
         self._settings_open = True
         self.window.suppress_auto_hide = True
@@ -344,18 +371,18 @@ class EasydictApp(QObject):
             win32.set_topmost(int(self.window.winId()), False)
             demoted = True
         accepted = False
+        dlg: SettingsDialog | None = None
         try:
+            before = copy.deepcopy(self.store.settings)
             dlg = SettingsDialog(self.store.settings, self.hotkey_errors, async_runner=self.controller.async_runner)
             dlg.setWindowIcon(app_icon())
-            if dlg.exec():
+            self._settings_dialog = dlg
+            result = dlg.exec()
+            self._settings_dialog = None
+            if result:
                 accepted = True
                 old = self.store.settings.to_dict()
-                new: Settings = dlg.result_settings()
-                # Preserve live window geometry & collapsed cards updated while the dialog was open
-                for f in fields(Settings):
-                    if f.name in _LIVE_UI_SETTINGS:
-                        continue
-                    setattr(self.store.settings, f.name, getattr(new, f.name))
+                merge_edited_settings(self.store.settings, before, dlg.result_settings())
                 if dlg.removed_services:
                     self.store.settings.collapsed_services = [
                         x for x in self.store.settings.collapsed_services if x not in dlg.removed_services
@@ -371,11 +398,16 @@ class EasydictApp(QObject):
                         self.window.requery()
         finally:
             self._settings_open = False
+            self._settings_dialog = None
+            if dlg is not None:
+                # Its signal connections keep a closed dialog alive: ~190 widgets each time, all
+                # of them re-polished on every theme or font size change.
+                dlg.deleteLater()
             self.window.suppress_auto_hide = False
             if demoted and self.window.isVisible():
                 win32.set_topmost(int(self.window.winId()), True)
             if not accepted:
-                self._register_hotkeys()
+                self.apply_settings()       # hotkeys again, and whatever changed in the meantime
 
     def open_history(self) -> None:
         if self.history_window is None:
@@ -405,13 +437,9 @@ class EasydictApp(QObject):
                 win32.set_topmost(int(self.window.winId()), True)
 
     def _show_for_history(self, text: str, target: str = "") -> None:
+        self.window.end_language_override()
         if target:
-            src_idx = self.window.source_combo.findData(AUTO)
-            if src_idx >= 0:
-                self.window.source_combo.setCurrentIndex(src_idx)
-            tgt_idx = self.window.target_combo.findData(target)
-            if tgt_idx >= 0:
-                self.window.target_combo.setCurrentIndex(tgt_idx)
+            self.window.override_target(text, target)
         self.window.show_at(None)
         self._restore_topmost_after_history()
         self.window.query(text)
@@ -438,6 +466,7 @@ class EasydictApp(QObject):
         if self._quitting:
             return
         self._hide_popup()
+        self.window.end_language_override()
         if self.store.settings.clear_input_on_show:
             self.window.clear()
         self.window.show_at(None)
@@ -461,6 +490,7 @@ class EasydictApp(QObject):
 
     def _show_for_text(self, text: str, query: bool = True) -> None:
         self._hide_popup()
+        self.window.end_language_override()
         if self.store.settings.window_follows_cursor and not self.window.pinned:
             self.window.show_near_cursor()
         else:
@@ -521,6 +551,8 @@ class EasydictApp(QObject):
             return
         self._hide_popup()
         was_visible = self.window.isVisible()
+        # still pending: an earlier screenshot is being recognised, and this one supersedes it
+        self._restore_after_ocr = was_visible or self._restore_after_ocr
         self.window.suppress_auto_hide = True
         self.window.hide()
         session = ScreenshotSession(self.palette.accent, self)
@@ -530,14 +562,15 @@ class EasydictApp(QObject):
             self._snip = None
             session.deleteLater()
             self.window.suppress_auto_hide = False
+            if silent:      # its result goes to the clipboard: nothing else brings the window back
+                self._restore_window()
             self._ocr_image(img, silent)
 
         def cancelled() -> None:
             self._snip = None
             session.deleteLater()
             self.window.suppress_auto_hide = False
-            if was_visible and not silent:
-                self.window.show_at(None)
+            self._restore_window(activate=not silent)
 
         def start_snip() -> None:
             if not self._quitting and self._snip is session:
@@ -547,6 +580,15 @@ class EasydictApp(QObject):
         session.cancelled.connect(cancelled)
         # give the window time to disappear before grabbing the screen
         QTimer.singleShot(150 if was_visible else 10, self, start_snip)
+
+    def _restore_window(self, activate: bool = False) -> None:
+        """Show the window again if a screenshot hid it."""
+        restore, self._restore_after_ocr = self._restore_after_ocr, False
+        if restore and not self._quitting and not self.window.isVisible():
+            if activate:
+                self.window.show_at(None)
+            else:
+                self.window.show_inactive()
 
     def _ocr_image(self, img: QImage, silent: bool) -> None:
         s = self.store.settings
@@ -594,12 +636,15 @@ class EasydictApp(QObject):
         if seq is not None and seq != self._ocr_seq:
             return
         if isinstance(result, Exception):
+            self._restore_window()
             self.notify(tr("文字识别失败：{result}").format(result=result))
             return
         text = (result or "").strip()
         if not text:
+            self._restore_window()
             self.notify(tr("没有识别到文字"))
             return
+        self._restore_after_ocr = False
         s = self.store.settings
         if silent:
             QGuiApplication.clipboard().setText(text)

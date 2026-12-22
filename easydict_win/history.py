@@ -107,6 +107,7 @@ class HistoryStore:
             if path != ":memory:":
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA secure_delete=ON")   # deleted queries are overwritten, not just unlinked
             had_fts = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history_fts'"
             ).fetchone() is not None
@@ -226,6 +227,7 @@ class HistoryStore:
         with self._db:
             self._db.executemany("DELETE FROM history WHERE id = ?", [(i,) for i in entry_ids])
         self._non_fav_count = None
+        self._scrub()
 
     def discard_unused(self, entry_id: int) -> bool:
         """Delete an entry unless it is starred or has a result (an abandoned attempt)."""
@@ -239,7 +241,22 @@ class HistoryStore:
         with self._db:
             cur = self._db.execute("DELETE FROM history" + (" WHERE favorite = 0" if keep_favorites else ""))
         self._non_fav_count = 0
+        self._scrub(everything=True)
         return cur.rowcount
+
+    def _scrub(self, everything: bool = False) -> None:
+        """Remove what the user deleted from the files too. ``secure_delete`` misses the stale copies
+        a page split leaves in unused page space, so rewrite the database (3 ms for 2,000 entries,
+        125 ms for 100,000); old page images stay in the WAL until it is truncated. ``everything``
+        also rebuilds the search index, which keeps the three-letter pieces of deleted text."""
+        try:
+            if everything and self._has_fts:
+                with self._db:
+                    self._db.execute("INSERT INTO history_fts(history_fts) VALUES ('rebuild')")
+            self._db.execute("VACUUM")
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except sqlite3.Error:       # the entries are gone from the list in any case
+            log.warning("could not scrub deleted history entries from the file", exc_info=True)
 
     def prune(self, limit: int) -> int:
         """Keep the ``limit`` most recent entries; favourites are never removed."""

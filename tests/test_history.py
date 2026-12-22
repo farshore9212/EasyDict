@@ -386,3 +386,42 @@ def test_history_search_handles_nul_and_fts5_operational_error_fallback():
         h.close()
 
 
+def _on_disk(directory, needle: str) -> int:
+    return sum(f.read_bytes().count(needle.encode()) for f in directory.iterdir())
+
+
+def test_deleted_history_is_removed_from_the_files(tmp_path):
+    store = HistoryStore(tmp_path / "history.db")
+    ids = [store.record_start(f"PRIVATE{i} text " + "x" * 100, "en", "zh-Hans", 1000)[0] for i in range(200)]
+    for i in ids:
+        store.set_result(i, "s", "ANSWER " + "y" * 100)
+    store.set_favorite(ids[7], True)
+    assert _on_disk(tmp_path, "PRIVATE12 ")
+    store.delete([ids[12]])
+    assert not _on_disk(tmp_path, "PRIVATE12 ") and _on_disk(tmp_path, "PRIVATE13 ")
+    assert store.clear() == 198
+    assert not _on_disk(tmp_path, "PRIVATE13 ") and _on_disk(tmp_path, "PRIVATE7 ")
+    assert [e.id for e in store.search("PRIVATE7")] == [ids[7]] and store.search("PRIVATE13") == []
+    store.clear(keep_favorites=False)
+    assert not _on_disk(tmp_path, "PRIVATE") and not _on_disk(tmp_path, "ANSWER")
+    assert store.add("after clearing", "en", "zh-Hans") and store.search("clearing")
+    store.close()
+
+
+def test_clearing_also_removes_leftovers_of_older_versions(tmp_path):
+    """Free pages written without secure_delete still hold the text."""
+    import sqlite3
+    path = tmp_path / "history.db"
+    store = HistoryStore(path)
+    store._db.execute("PRAGMA secure_delete=OFF")
+    for i in range(300):
+        store.add(f"LEFTOVER{i} " + "z" * 200, "en", "zh-Hans")
+    store._db.execute("DELETE FROM history")
+    store._db.commit()
+    store.close()
+    assert _on_disk(tmp_path, "LEFTOVER")
+    store = HistoryStore(path)
+    store.clear()
+    store.close()
+    assert not _on_disk(tmp_path, "LEFTOVER")
+    assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone() == ("ok",)
