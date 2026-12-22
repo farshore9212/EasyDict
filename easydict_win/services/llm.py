@@ -548,8 +548,8 @@ class ClaudeService(LLMService):
     default_base = "https://api.anthropic.com"
     config_fields = [
         ConfigField("api_key", "API Key", kind="secret", required=True),
-        ConfigField("model", N_("模型"), kind="choice", default="claude-opus-5-5",
-                    choices=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")),
+        ConfigField("model", N_("模型"), kind="choice", default="claude-haiku-5-5",
+                    choices=("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")),
         ConfigField("effort", N_("推理强度 (effort)"), kind="choice", default="low",
                     choices=("low", "medium", "high")),
         ConfigField("base_url", N_("API 地址（可选）"), placeholder="https://api.anthropic.com",
@@ -583,8 +583,9 @@ class ClaudeService(LLMService):
         }
         if not legacy_claude:
             body["output_config"] = {"effort": self.option("effort") or "low"}
-        if not custom_base:
-            # Server-side refusal fallback (first-party API only; relays may reject it).
+        if not custom_base and "haiku" not in model:
+            # Server-side refusal fallback (first-party API only; relays may reject it). Haiku has
+            # no fallback models and is not on the list of models the beta supports.
             headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
             body["fallbacks"] = "default"
         return self.endpoint(), body, headers, _llm_timeout(self.settings.timeout)

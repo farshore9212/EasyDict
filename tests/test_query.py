@@ -551,3 +551,29 @@ def test_incomplete_answers_are_not_cached(store, qtbot):
     finally:
         ctrl.shutdown()
     assert results == [("answer 1", True), ("answer 2", False), ("answer 2", False)] and len(calls) == 2
+
+
+def test_deepl_does_not_turn_traditional_chinese_into_simplified(store, qtbot):
+    """With zh-Hans/zh-Hant as the language pair, "ZH" used to flip the target to the source's script."""
+    store.settings.enabled_services = ["deepl"]
+    store.settings.first_language, store.settings.second_language = "zh-Hans", "zh-Hant"
+    store.settings.set_service_option("deepl", "api_key", "k:fx")
+    sent = []
+
+    def answer(request):
+        sent.append(json.loads(request.content)["target_lang"])
+        return httpx.Response(200, json={"translations": [{"text": "译文", "detected_source_language": "ZH"}]})
+
+    ctrl = QueryController(store)
+    ctrl.transport = httpx.MockTransport(answer)
+    results = []
+    ctrl.finished.connect(lambda qid, sid, r: results.append(r.detected_source))
+    try:
+        ctrl.query("這個問題應該怎麼解決呢？")
+        qtbot.waitUntil(lambda: bool(results), timeout=5000)
+        ctrl.query("这个问题应该怎么解决呢？")
+        qtbot.waitUntil(lambda: len(results) == 2, timeout=5000)
+        qtbot.wait(50)
+    finally:
+        ctrl.shutdown()
+    assert sent == ["ZH-HANS", "ZH-HANT"] and results == ["zh-Hant", "zh-Hans"]

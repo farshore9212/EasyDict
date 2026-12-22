@@ -183,11 +183,16 @@ def _load_rapid_lib_locked() -> ctypes.CDLL | None:
         log.warning("RapidOCRLite library could not be loaded from %s", lib_path, exc_info=True)
         return None
     _destroy_handle_locked()
-    _rapid_lib, _rapid_lib_dir = lib, base
+    _rapid_lib, _rapid_lib_dir = lib, base      # in this order: read without the lock above
     return lib
 
 
 def _load_rapid_lib() -> ctypes.CDLL | None:
+    # Without the lock when there is nothing to do: a recognition holds it for a second or more,
+    # and this runs on the GUI thread before every screenshot.
+    base = rapidocr_dir()
+    if _rapid_lib is not None and _rapid_lib_dir == base and rapidocr_installed():
+        return _rapid_lib
     with _rapid_lock:
         return _load_rapid_lib_locked()
 

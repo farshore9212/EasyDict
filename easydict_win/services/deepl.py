@@ -59,14 +59,16 @@ class DeepLService(BaseService):
             body["source_lang"] = source
         return False, endpoint, body, {"Authorization": f"DeepL-Auth-Key {key}"}
 
-    def _parse(self, is_deeplx: bool, js: dict) -> QueryResult:
+    def _parse(self, is_deeplx: bool, js: dict, req: QueryRequest) -> QueryResult:
         if is_deeplx:
             if js.get("code", 200) != 200 or "data" not in js:
                 raise ServiceError(tr("DeepLX 返回错误：{message}").format(message=js.get("message") or js))
             return QueryResult(self.id, translation=js["data"])
         t = js["translations"][0]
-        return QueryResult(self.id, translation=t["text"],
-                           detected_source=_REVERSE.get(t.get("detected_source_language", "")))
+        detected = _REVERSE.get(t.get("detected_source_language", ""))
+        if detected == "zh-Hans" and req.detected == "zh-Hant":
+            detected = "zh-Hant"        # DeepL only says "ZH": keep the script found offline
+        return QueryResult(self.id, translation=t["text"], detected_source=detected)
 
     @builtin_sync_query
     def query(self, req: QueryRequest, ctx: QueryContext) -> QueryResult:
@@ -75,7 +77,7 @@ class DeepLService(BaseService):
         if not is_deeplx and resp.status_code == 456:
             raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
         raise_for_status(resp)
-        return self._parse(is_deeplx, resp.json())
+        return self._parse(is_deeplx, resp.json(), req)
 
     async def aquery(self, req: QueryRequest, ctx: AsyncQueryContext) -> QueryResult:
         is_deeplx, endpoint, body, headers = self._prepare(req)
@@ -83,4 +85,4 @@ class DeepLService(BaseService):
         if not is_deeplx and resp.status_code == 456:
             raise ServiceError(tr("DeepL 本月额度已用完 (HTTP 456)"))
         await araise_for_status(resp)
-        return self._parse(is_deeplx, resp.json())
+        return self._parse(is_deeplx, resp.json(), req)

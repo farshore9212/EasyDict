@@ -863,3 +863,57 @@ def test_window_hidden_for_a_screenshot_comes_back(app, qtbot, monkeypatch):
             if grabbed:
                 qtbot.waitUntil(lambda: bool(notes), timeout=2000)
             assert app.window.isVisible() is visible, (silent, grabbed, text)
+
+
+def test_crashes_and_thread_exceptions_reach_the_log(monkeypatch, tmp_path, caplog):
+    import faulthandler
+    import gc
+    import sys
+    import threading
+
+    from easydict_win import app as app_module
+    monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path))
+    for name in ("excepthook", "unraisablehook"):
+        monkeypatch.setattr(sys, name, getattr(sys, name))
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    app_module.setup_logging(file_logging=False)
+
+    def fail():
+        raise ValueError("from a thread")
+
+    t = threading.Thread(target=fail, name="worker-7")
+    t.start()
+    t.join()
+    assert "uncaught exception in thread worker-7" in caplog.text and "from a thread" in caplog.text
+
+    class Bad:
+        def __repr__(self):
+            return "the user's text"
+
+        def __del__(self):
+            raise ValueError("from __del__")
+
+    Bad()
+    gc.collect()
+    assert "from __del__" in caplog.text and "the user's text" not in caplog.text
+
+    was_enabled = faulthandler.is_enabled()
+    crash_log = tmp_path / "logs" / "crash.log"
+    try:
+        file = app_module.enable_crash_log()
+        assert file is not None and faulthandler.is_enabled()
+        faulthandler.dump_traceback(file, all_threads=False)
+        file.close()
+        assert "test_crashes_and_thread_exceptions" in crash_log.read_text("utf-8")
+        caplog.clear()
+        file = app_module.enable_crash_log()        # the next start moves it into the log
+        assert "previous run" in caplog.text and "test_crashes_and_thread_exceptions" in caplog.text
+        assert crash_log.read_text("utf-8") == ""
+        caplog.clear()
+        file.close()
+        app_module.enable_crash_log().close()
+        assert caplog.text == ""
+    finally:
+        faulthandler.disable()
+        if was_enabled:
+            faulthandler.enable(sys.__stderr__)

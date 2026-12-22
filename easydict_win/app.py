@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import faulthandler
 import logging
 import os
 import sys
@@ -12,7 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import fields
 from logging.handlers import RotatingFileHandler
-from typing import Any
+from typing import Any, TextIO
 
 from PySide6.QtCore import (
     QLibraryInfo,
@@ -768,6 +769,7 @@ class EasydictApp(QObject):
 
 
 # =============================================================== bootstrap ===
+CRASH_LOG_TAIL = 6000        # characters of the previous run's crash.log copied into the log
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
@@ -804,6 +806,19 @@ def setup_logging(verbose: bool = False, file_logging: bool = True) -> None:
         log.critical("uncaught exception", exc_info=(exc_type, exc, tb))
     sys.excepthook = excepthook
 
+    # The packaged app has no console, so what Python prints by default would be lost.
+    def thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is not SystemExit:
+            log.critical("uncaught exception in thread %s", args.thread.name if args.thread else "?",
+                         exc_info=(args.exc_type, args.exc_value or args.exc_type(), args.exc_traceback))
+    threading.excepthook = thread_excepthook
+
+    def unraisablehook(args: Any) -> None:
+        # only the type of the object: its repr may contain the user's text
+        log.error("%s in %s", args.err_msg or "exception ignored", type(args.object).__name__,
+                  exc_info=(args.exc_type, args.exc_value or args.exc_type(), args.exc_traceback))
+    sys.unraisablehook = unraisablehook
+
 
 def enable_file_logging(verbose: bool = False) -> None:
     """Attach the rotating log file handler once this process owns the single-instance lock."""
@@ -814,6 +829,28 @@ def enable_file_logging(verbose: bool = False) -> None:
     if fh is not None:
         root.addHandler(fh)
     quiet_network_loggers(verbose)
+
+
+def enable_crash_log() -> TextIO | None:
+    """Write the Python stack to ``logs/crash.log`` on a native crash (Qt, COM, the OCR library), and
+    move what the previous run left there into the normal log. Primary process only, like the log.
+
+    Windows also reports native exceptions that COM handles by itself, so an entry is not always a
+    crash. For the same reason only the current thread is dumped: the others keep running then."""
+    path = config_dir() / "logs" / "crash.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            left = path.read_text("utf-8", "replace").strip()
+            if left:
+                log.warning("native exceptions in the previous run (it crashed if it ended there):\n%s",
+                            left[-CRASH_LOG_TAIL:])
+        file = path.open("w", encoding="utf-8")
+        faulthandler.enable(file, all_threads=False)
+        return file         # must stay open: faulthandler keeps the descriptor
+    except (OSError, RuntimeError):
+        log.warning("cannot write %s", path, exc_info=True)
+        return None
 
 
 #: HTTP libraries log every request line at INFO, including the full URL. For GET-based
@@ -913,6 +950,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     enable_file_logging(args.verbose)
+    crash_log = enable_crash_log()
     QLocalServer.removeServer(server_name)
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)  # only this user may connect
@@ -939,4 +977,6 @@ def main(argv: list[str] | None = None) -> int:
         app._cleanup()
         ocr.shutdown_rapidocr()
         server.close()
+        if crash_log is not None:
+            crash_log.flush()       # keeps it referenced (and open) until here
         lock.unlock()

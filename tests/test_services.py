@@ -225,10 +225,13 @@ def test_claude_streaming():
     assert req.headers["x-api-key"] == "sk-ant"
     assert req.headers["anthropic-version"] == "2023-06-01"
     sent = json.loads(req.content)
-    assert sent["model"] == "claude-opus-5-5" and sent["stream"] is True
+    assert sent["model"] == "claude-haiku-5-5" and sent["stream"] is True
     assert sent["output_config"] == {"effort": "low"}
-    assert sent["fallbacks"] == "default"
-    assert "server-side-fallback-2026-07-01" in req.headers.get("anthropic-beta", "")
+    assert "fallbacks" not in sent and "anthropic-beta" not in req.headers      # none for Haiku
+    make("claude", api_key="sk-ant", model="claude-opus-5-6").run(SENT, ctx())
+    req = route.calls[1].request
+    assert json.loads(req.content)["fallbacks"] == "default"
+    assert req.headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
 
 
 def test_llm_dict_mode_prompt():

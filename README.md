@@ -48,7 +48,7 @@ Easydict for Windows 用 **Python + PySide6 (Qt 6)** 从零实现，复刻了 ma
 | Google 翻译 | 翻译 | 无需配置（中国大陆需代理或镜像域名；也可填 Cloud Translation API Key） |
 | DeepL | 翻译 | Auth Key（`:fx` 结尾自动用免费版）或 DeepLX 地址 |
 | OpenAI | AI | API Key（默认 `gpt-6-luna`，可改 API 地址 / 模型 / 推理强度） |
-| Claude | AI | API Key（默认 `claude-opus-5-5`，可选 Sonnet / Haiku） |
+| Claude | AI | API Key（默认 `claude-haiku-5-5`，可选 Sonnet / Opus） |
 | Gemini | AI | API Key（默认 `gemini-3.5-flash-lite`） |
 | DeepSeek | AI | API Key（默认 `deepseek-flash`，可开启深度思考） |
 | Ollama | AI（本地） | 无需 Key，需本地运行 Ollama |
@@ -119,7 +119,7 @@ Python 3.10+。发布版安装包和便携版已内置离线 OCR 文件，开箱
   `%APPDATA%\Easydict\history.db`（SQLite），可在历史窗口中清空，或在 *设置 → 通用* 中关闭记录。
 - **鼠标划词**：仅在拖选/双击后显示图标，不会自动读取剪贴板；鼠标悬停（或点击）图标时才模拟 `Ctrl+C` 取词。
   可在托盘菜单中一键开关。系统繁忙时 Windows 可能悄悄移除鼠标钩子，程序会自动检测并重新安装。
-- **模型名称**：各家模型更新很快，设置里的“模型”可以直接输入任意名称；默认值于 2026 年 11 月按官方文档核对。
+- **模型名称**：各家模型更新很快，设置里的“模型”可以直接输入任意名称；默认值按官方文档核对（Claude 为 2026 年 12 月，其余为 2026 年 11 月）。
 - **命令行**：
   ```powershell
   Easydict.exe --text "hello world"   # 翻译文字（若已在运行，则交给运行中的实例）

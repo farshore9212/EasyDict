@@ -829,3 +829,19 @@ def test_win32_monitorinfo_fullscreen_and_terminal_empty_selection_guard(monkeyp
     assert sent_copy == []
 
 
+def test_ocr_preload_does_not_wait_for_a_running_recognition(monkeypatch, tmp_path):
+    """The GUI thread preloads before every screenshot; a recognition holds the lock for over a second."""
+    import threading
+
+    from easydict_win.platform import ocr, ocr_rapid
+    monkeypatch.setenv("EASYDICT_OCR_DIR", str(tmp_path))
+    for path in ocr_rapid.rapidocr_files(tmp_path):
+        path.write_bytes(b"x")
+    monkeypatch.setattr(ocr_rapid, "_rapid_lib", object())
+    monkeypatch.setattr(ocr_rapid, "_rapid_lib_dir", tmp_path)
+    with ocr_rapid._rapid_lock:
+        t = threading.Thread(target=ocr.preload, args=("rapidocr",), daemon=True)
+        t.start()
+        t.join(2)
+        blocked = t.is_alive()
+    assert not blocked
