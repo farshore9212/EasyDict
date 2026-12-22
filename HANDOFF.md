@@ -5,10 +5,11 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Current State
 
-- **Latest release**: `v0.3.0` (`0906b0a`, 2026-12-19); `main` is still there.
-- **Active branch**: `claude/keen-mccarthy-czy855`, 5 commits ahead of the release (`de3e268`..`89e6b78`), not
-  released and not merged to `main`. User-visible changes are listed under `## 未发布` in `CHANGELOG.md`.
-- **Contents** (the 13 items of the owner-approved project review):
+- **Latest release**: **`v0.4.0`** (`5ca3ac1`, tagged & published 2026-12-22, `main` synced to `5ca3ac1`).
+  - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.4.0
+  - Assets: `Easydict-0.4.0-setup.exe` (55.6 MB), `Easydict-0.4.0-win-x64-portable.zip` (71.3 MB).
+- **Active branch**: `claude/keen-mccarthy-czy855` (`main` + this `[skip ci]` handoff note).
+- **Shipped in `v0.4.0`** (the 13 items of the owner-approved project review):
   - `de3e268`: settings never overwritten while unreadable + last-good copy, cut-off AI answers marked, system
     proxy followed at runtime, loopback always direct, SSE connections reused.
   - `37351d5`: settings dialog destroyed on close and merged field by field, window restored after OCR, one-off
@@ -28,17 +29,16 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Verification Status
 
-- Branch CI run `51089720117` on `89e6b78` (2026-12-22): **100% green**. Linux 385 passed / 2 skipped, `mypy` for
-  both platforms; Windows 384 passed / 3 skipped, source and packaged `--selftest`, 45 e2e scenarios (including
-  the new `app_silent_ocr_restores_open_window` and the destroyed settings dialog), PyInstaller build,
-  `check_bundle.py`, and the Inno Setup install/upgrade/uninstall round trip.
+- **`v0.4.0` (`5ca3ac1`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are
+  **100% green** (Linux checks with `mypy` for both platforms; Windows unit tests, source and packaged
+  `--selftest`, e2e, PyInstaller build, `check_bundle.py`, installer round trip, release publish).
 - Local `--selftest` on the owner's Mac fails only `rapidocr`: the OCR assets are not downloaded there
   (`scripts/fetch_ocr_assets.py`); `v0.3.0` behaves the same.
 
 ## Next Steps & Open Risks
 
-- Owner decision: release as 0.4.0 (bump `__version__`, rename `## 未发布`), and fast-forward `main`.
-- The release step has not run since the CI permission change; watch it on the next tag.
+- Ready for the next work on `claude/keen-mccarthy-czy855` (add a new `## 未发布` section at the top of
+  `CHANGELOG.md` on the next user-visible change).
 - Not verified with live services: Claude Haiku 5.5 requests (checked against the docs only), the real end
   reasons of each LLM API, and switching a real Windows system proxy while the app runs.
 - Hardware-only blind spots outside CI: Chinese with *Windows* OCR, physical multi-monitor / mixed-DPI setups,
