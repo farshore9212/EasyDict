@@ -293,7 +293,7 @@ class EasydictApp(QObject):
     def _toggle_mouse_select(self, on: bool) -> None:
         self.store.settings.mouse_select_translate = on
         if self._settings_dialog is not None:   # keep the open dialog in step
-            self._settings_dialog.checks["mouse_select_translate"].setChecked(on)
+            self._settings_dialog.general.checks["mouse_select_translate"].setChecked(on)
         self.store.save()
         self.apply_settings()
 
@@ -397,9 +397,9 @@ class EasydictApp(QObject):
                 accepted = True
                 old = self.store.settings.to_dict()
                 merge_edited_settings(self.store.settings, before, dlg.result_settings())
-                if dlg.removed_services:
+                if dlg.services.removed_services:
                     self.store.settings.collapsed_services = [
-                        x for x in self.store.settings.collapsed_services if x not in dlg.removed_services
+                        x for x in self.store.settings.collapsed_services if x not in dlg.services.removed_services
                     ]
                 if not self.store.save():
                     self.notify(tr("设置未能保存到文件，重新启动后会丢失：{path}").format(path=self.store.path))

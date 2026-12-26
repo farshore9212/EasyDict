@@ -511,7 +511,7 @@ def test_reasoning_effort_can_be_left_to_the_model():
 
 def test_editor_stores_only_what_differs_from_the_defaults(qtbot):
     from easydict_win.services import service_class
-    from easydict_win.ui.settings_dialog import ServiceEditor
+    from easydict_win.ui.service_editor import ServiceEditor
     s = Settings()
     editor = ServiceEditor(service_class("openai"), s, None, None)
     qtbot.addWidget(editor)
@@ -800,7 +800,7 @@ def test_streamed_queries_reuse_the_connection(sid):
         def log_message(self, *args):
             pass
 
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             self.rfile.read(int(self.headers["content-length"]))
             self.send_response(200)
             self.send_header("transfer-encoding", "chunked")

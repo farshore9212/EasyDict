@@ -78,17 +78,17 @@ def test_sync_color_scheme(monkeypatch):
     calls = []
 
     class Hints:
-        def setColorScheme(self, scheme):  # noqa: N802
+        def setColorScheme(self, scheme):
             calls.append(scheme)
 
-        def unsetColorScheme(self):  # noqa: N802
+        def unsetColorScheme(self):
             calls.append(None)
 
     class App:
         hints: object = Hints()
 
         @classmethod
-        def styleHints(cls):  # noqa: N802
+        def styleHints(cls):
             return cls.hints
     monkeypatch.setattr(theme, "QGuiApplication", App)
     for name in ("dark", "light", "system"):

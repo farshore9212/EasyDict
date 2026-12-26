@@ -249,8 +249,9 @@ def test_english_ui_shows_no_chinese(qtbot, store, qapp):
 
     dlg = SettingsDialog(store.settings, {"input_translate": i18n.tr("{seq} 已被其他程序占用").format(seq="Ctrl+Alt+E")})
     qtbot.addWidget(dlg)
-    dlg.add_custom_service(i18n.tr("智谱 AI"), "https://open.bigmodel.cn/api/paas/v4")
-    dlg.editors.values()  # materialize all lazy service editors so every label is inspected
+    dlg.services.add_custom_service(i18n.tr("智谱 AI"), "https://open.bigmodel.cn/api/paas/v4")
+    for sid in dlg.services._service_ids():
+        dlg.services.editor(sid)  # materialize all lazy service editors so every label is inspected
     texts = _ui_texts(dlg)
     assert not _chinese(texts), _chinese(texts)
     assert {"General", "Hotkeys", "Services", "About", "Save", "Cancel", "Google Translate", "Zhipu AI", "Enable"} <= set(texts)
@@ -320,8 +321,8 @@ def test_settings_store_the_interface_language(qtbot, store):
     assert store.settings.ui_language == "system"
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    assert [dlg.ui_language.itemData(i) for i in range(dlg.ui_language.count())] == ["system", "zh", "en"]
-    dlg.ui_language.setCurrentIndex(dlg.ui_language.findData("en"))
+    assert [dlg.general.ui_language.itemData(i) for i in range(dlg.general.ui_language.count())] == ["system", "zh", "en"]
+    dlg.general.ui_language.setCurrentIndex(dlg.general.ui_language.findData("en"))
     assert dlg.collect().ui_language == "en"
 
 
@@ -350,13 +351,13 @@ def test_settings_pages_fit_without_horizontal_scrolling(qtbot, store, qapp, lan
     for index in range(tabs.count()):
         tabs.setCurrentIndex(index)
         services_tab = index == 2
-        for row in (range(dlg.service_list.count()) if services_tab else [0]):
+        for row in (range(dlg.services.service_list.count()) if services_tab else [0]):
             if services_tab:
-                dlg.service_list.setCurrentRow(row)
+                dlg.services.service_list.setCurrentRow(row)
             qapp.processEvents()
             page = tabs.currentWidget()
             for area in [page, *page.findChildren(QScrollArea)]:
                 if isinstance(area, QScrollArea) and area.isVisible() and area.horizontalScrollBar().maximum() > 0:
                     overflow[(tabs.tabText(index), row)] = area.horizontalScrollBar().maximum()
     assert not overflow, f"too wide by (px): {overflow}"
-    assert dlg.service_list.horizontalScrollBar().maximum() == 0
+    assert dlg.services.service_list.horizontalScrollBar().maximum() == 0

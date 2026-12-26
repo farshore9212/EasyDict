@@ -64,8 +64,8 @@ def test_render_result():
 def test_settings_dialog_collect(store, qtbot):
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    dlg.first_lang.setCurrentIndex(dlg.first_lang.findData("ja"))
-    dlg.editors["deepl"].widgets["api_key"].setText("k:fx")
+    dlg.general.first_lang.setCurrentIndex(dlg.general.first_lang.findData("ja"))
+    dlg.services.editor("deepl").widgets["api_key"].setText("k:fx")
     s = dlg.collect()
     assert s is not None
     assert s.first_language == "ja"
@@ -362,8 +362,8 @@ def test_settings_test_button_uses_typed_proxy(store, qtbot, monkeypatch):
     monkeypatch.setattr(ClaudeService, "aquery", answer)
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    dlg.proxy.setText("127.0.0.1:7890")                    # typed, not saved yet
-    editor = dlg.editors["claude"]
+    dlg.general.proxy.setText("127.0.0.1:7890")                    # typed, not saved yet
+    editor = dlg.services.editor("claude")
     editor.widgets["api_key"].setText("k")
     editor.run_test()
     qtbot.waitUntil(lambda: editor.test_btn.isEnabled(), timeout=3000)
@@ -512,16 +512,17 @@ def test_rapidocr_only_offered_when_installed(store, qtbot, monkeypatch):
     monkeypatch.setattr(ocr, "rapidocr_installed", lambda: False)      # like the packaged app
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    assert dlg.ocr.findData("rapidocr") == -1
+    assert dlg.general.ocr.findData("rapidocr") == -1
     monkeypatch.setattr(ocr, "rapidocr_installed", lambda: True)
     dlg2 = SettingsDialog(store.settings)
     qtbot.addWidget(dlg2)
-    assert dlg2.ocr.findData("rapidocr") != -1
+    assert dlg2.general.ocr.findData("rapidocr") != -1
 
 
 def test_settings_ocr_language_choices(qtbot, store, monkeypatch):
     from easydict_win.platform import ocr
-    from easydict_win.ui.settings_dialog import SettingsDialog, ocr_language_choices
+    from easydict_win.ui.settings_dialog import SettingsDialog
+    from easydict_win.ui.settings_general import ocr_language_choices
     monkeypatch.setattr(ocr, "windows_ocr_languages", lambda: ["en-US", "zh-Hans-CN"])
     choices = ocr_language_choices("auto")
     assert [v for v, _ in choices] == ["auto", "en-US", "zh-Hans-CN"]
@@ -530,8 +531,8 @@ def test_settings_ocr_language_choices(qtbot, store, monkeypatch):
     assert ocr_language_choices("ja")[-1] == ("ja", "ja（未安装）")
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    dlg.ocr_language.setCurrentIndex(dlg.ocr_language.findData("zh-Hans-CN"))
-    dlg.checks["ocr_merge_lines"].setChecked(False)
+    dlg.general.ocr_language.setCurrentIndex(dlg.general.ocr_language.findData("zh-Hans-CN"))
+    dlg.general.checks["ocr_merge_lines"].setChecked(False)
     s = dlg.collect()
     assert s.ocr_language == "zh-Hans-CN" and s.ocr_merge_lines is False
 
@@ -543,27 +544,27 @@ def test_settings_add_and_remove_custom_services(qtbot, store):
     store.settings.service_options["custom_openai:2"] = {"name": "Old one", "base_url": "https://old.host/v1"}
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    assert "custom_openai:2" in dlg.editors
-    sid = dlg.add_custom_service("Groq", "https://api.groq.com/openai/v1")
+    assert "custom_openai:2" in dlg.services._service_items
+    sid = dlg.services.add_custom_service("Groq", "https://api.groq.com/openai/v1")
     assert sid == "custom_openai:3"
-    item = dlg.service_list.currentItem()
+    item = dlg.services.service_list.currentItem()
     assert item.text() == "Groq" and item.checkState() == Qt.CheckState.Checked
-    assert dlg.remove_custom_btn.isEnabled()
-    editor = dlg.editors[sid]
+    assert dlg.services.remove_custom_btn.isEnabled()
+    editor = dlg.services.editor(sid)
     assert editor.widgets["base_url"].text() == "https://api.groq.com/openai/v1"
     editor.widgets["name"].setText("My Groq")                   # the list follows the typed name
     assert item.text() == "My Groq"
     editor.widgets["model"].setCurrentText("some-model")
     editor.widgets["api_key"].setText("gsk")
     # remove the older instance; built-in services cannot be removed
-    dlg.service_list.setCurrentItem(next(dlg.service_list.item(i) for i in range(dlg.service_list.count())
-                                         if dlg.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "custom_openai:2"))
-    dlg.remove_current_service()
-    dlg.service_list.setCurrentRow(0)
-    assert not dlg.remove_custom_btn.isEnabled()
-    count = dlg.service_list.count()
-    dlg.remove_current_service()
-    assert dlg.service_list.count() == count
+    dlg.services.service_list.setCurrentItem(next(dlg.services.service_list.item(i) for i in range(dlg.services.service_list.count())
+                                         if dlg.services.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "custom_openai:2"))
+    dlg.services.remove_current_service()
+    dlg.services.service_list.setCurrentRow(0)
+    assert not dlg.services.remove_custom_btn.isEnabled()
+    count = dlg.services.service_list.count()
+    dlg.services.remove_current_service()
+    assert dlg.services.service_list.count() == count
     s = dlg.collect()
     assert "custom_openai:2" not in s.service_order and "custom_openai:2" not in s.service_options
     assert s.collapsed_services == []
@@ -573,7 +574,7 @@ def test_settings_add_and_remove_custom_services(qtbot, store):
         "name": "My Groq", "api_key": "gsk", "base_url": "https://api.groq.com/openai/v1", "model": "some-model"}
     assert "openai" not in s.service_options and "google" not in s.service_options
     # a new one does not reuse the id that was removed in this session
-    assert dlg.add_custom_service("", "") == "custom_openai:4"
+    assert dlg.services.add_custom_service("", "") == "custom_openai:4"
 
 
 def test_cards_use_the_custom_service_name(qtbot, store):
@@ -746,8 +747,8 @@ def test_settings_hotkey_tab_switch_dedup_html_escape_and_deleted_editor(qtbot, 
     assert dlg.hotkey_status.text()
 
     # Custom service names are HTML-escaped; test_result is PlainText; _test_done survives deletion
-    sid = dlg.add_custom_service("<b>Groq</b>", "https://api.groq.com/openai/v1")
-    editor = dlg.editors[sid]
+    sid = dlg.services.add_custom_service("<b>Groq</b>", "https://api.groq.com/openai/v1")
+    editor = dlg.services.editor(sid)
     assert "&lt;b&gt;Groq&lt;/b&gt;" in editor.title.text()
     assert editor.test_result.textFormat() == Qt.TextFormat.PlainText
     editor.widgets["name"].setText("A < B")
@@ -797,14 +798,14 @@ def test_settings_lazy_editors_and_enable_checkbox_sync(qtbot, store):
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
     # Only the initially selected row's editor is created on open
-    assert len(dlg.editors._created) == 1
-    assert "openai" in dlg.editors
+    assert len(dlg.services._editors) == 1
+    assert "openai" in dlg.services._service_items
 
     # Accessing openai creates it with enable_check matching the list item
-    ed = dlg.editors["openai"]
-    row = next(i for i in range(dlg.service_list.count())
-               if dlg.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "openai")
-    item = dlg.service_list.item(row)
+    ed = dlg.services.editor("openai")
+    row = next(i for i in range(dlg.services.service_list.count())
+               if dlg.services.service_list.item(i).data(Qt.ItemDataRole.UserRole) == "openai")
+    item = dlg.services.service_list.item(row)
     assert ed.enable_check.isChecked() == (item.checkState() == Qt.CheckState.Checked)
 
     # Toggling the editor checkbox updates the list item
@@ -1003,7 +1004,7 @@ def test_speaker_clears_fallback_on_playback_and_settings_done_cancels_test(sett
     from easydict_win.services.base import CancelEvent
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    ed = dlg.editors["google"]
+    ed = dlg.services.editor("google")
     cancel = CancelEvent()
     ed._test_cancel = cancel
     dlg.reject()
@@ -1092,10 +1093,10 @@ def test_service_editor_cancel_button_aborts_slow_async_test(store, qtbot):
         store.settings.set_service_option("ollama", "base_url", f"http://127.0.0.1:{port}/v1")
         dlg = SettingsDialog(store.settings, async_runner=runner)
         qtbot.addWidget(dlg)
-        dlg.popup_ignored_apps.setText("WindowsTerminal.exe, mstsc.exe; WindowsTerminal.exe")
+        dlg.general.popup_ignored_apps.setText("WindowsTerminal.exe, mstsc.exe; WindowsTerminal.exe")
         assert dlg.collect().popup_ignored_apps == ["WindowsTerminal.exe", "mstsc.exe"]
 
-        ed = dlg.editors["ollama"]
+        ed = dlg.services.editor("ollama")
         ed.run_test()
         assert not ed.test_btn.isEnabled() and not ed.cancel_test_btn.isHidden()
         assert accepted.wait(5), "async test never connected to slow server"
@@ -1117,7 +1118,7 @@ def test_query_window_clamp_prefers_center_screen(store, qtbot, monkeypatch):
         def __init__(self, rect: QRect) -> None:
             self._rect = rect
 
-        def availableGeometry(self) -> QRect:  # noqa: N802
+        def availableGeometry(self) -> QRect:
             return self._rect
 
     left = FakeScreen(QRect(0, 0, 1920, 1040))
@@ -1179,11 +1180,11 @@ def test_speaker_caches_tts_locales_and_detaches_media_before_buffer_release(set
             self.locale_queries = 0
             self.said: list[str] = []
 
-        def availableLocales(self):  # noqa: N802
+        def availableLocales(self):
             self.locale_queries += 1
             return [QLocale("en_US")]
 
-        def setLocale(self, _loc) -> None:  # noqa: N802
+        def setLocale(self, _loc) -> None:
             pass
 
         def say(self, text: str) -> None:
@@ -1204,10 +1205,10 @@ def test_speaker_caches_tts_locales_and_detaches_media_before_buffer_release(set
         def stop(self) -> None:
             events.append("stop")
 
-        def setSource(self, _url) -> None:  # noqa: N802
+        def setSource(self, _url) -> None:
             events.append("clear_source")
 
-        def setSourceDevice(self, _buf, _url) -> None:  # noqa: N802
+        def setSourceDevice(self, _buf, _url) -> None:
             events.append("set_device")
 
         def play(self) -> None:
@@ -1270,7 +1271,7 @@ def test_pronunciation_is_fetched_through_the_proxy(qtbot, monkeypatch):
         def log_message(self, *args):
             pass
 
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             requested.append(self.path)
             self.send_response(200 if "good" in self.path else 404)
             self.end_headers()

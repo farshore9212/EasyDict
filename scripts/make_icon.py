@@ -10,9 +10,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtGui import QGuiApplication, QImageWriter  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QImageWriter
 
-from easydict_win.ui.theme import (  # noqa: E402
+from easydict_win.ui.theme import (
     DARK,
     LIGHT,
     app_icon,

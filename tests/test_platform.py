@@ -624,7 +624,7 @@ def test_raw_mouse_target_resizes_buffer(monkeypatch):
     calls = []
 
     class FakeUser32:
-        def GetRegisteredRawInputDevices(self, devs, count_ptr, elem_size):  # noqa: N802
+        def GetRegisteredRawInputDevices(self, devs, count_ptr, elem_size):
             cap = count_ptr._obj.value
             calls.append(cap)
             if cap < 12:

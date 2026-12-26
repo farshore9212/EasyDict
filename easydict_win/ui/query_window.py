@@ -33,44 +33,18 @@ from PySide6.QtWidgets import (
 
 from ..config import ConfigStore
 from ..history import HistoryRecorder
-from ..i18n import N_, tr
+from ..i18n import tr
 from ..languages import AUTO, LANGUAGE_CODES, display_name
 from ..query import QueryController
 from ..services import QueryRequest, QueryResult, service_class, service_name
 from .empty_state import EmptyState
 from .result_card import ResultCard
+from .shortcuts import IN_APP_SHORTCUTS, shortcut_of
 from .theme import Palette
 from .tts import Speaker
 from .widgets import flash_done, set_icon, set_tip, tool_button
 
 log = logging.getLogger(__name__)
-
-#: In-app shortcuts (active while the query window has focus), mirroring the
-#: macOS app with Cmd -> Ctrl. Ctrl+Y is redo in the input box, so "hide" is Ctrl+W.
-#: (key sequences, description, QueryWindow method)
-IN_APP_SHORTCUTS: list[tuple[tuple[str, ...], str, str]] = [
-    (("Ctrl+K",), N_("清空输入"), "clear_input"),
-    (("Ctrl+Shift+K",), N_("清空输入和结果"), "clear"),
-    (("Ctrl+Shift+C",), N_("复制查询文字"), "copy_query"),
-    (("Ctrl+Shift+J",), N_("复制第一个结果"), "copy_first_result"),
-    (("Ctrl+I",), N_("聚焦输入框"), "focus_input"),
-    (("Ctrl+S",), N_("朗读查询文字"), "speak_input"),
-    (("Ctrl+R",), N_("重新查询"), "requery"),
-    (("Ctrl+T",), N_("交换源语言和目标语言"), "swap_languages"),
-    (("Ctrl+P",), N_("固定 / 取消固定窗口"), "toggle_pin"),
-    (("Ctrl+D",), N_("收藏 / 取消收藏当前查询"), "toggle_favorite"),
-    (("Ctrl+H",), N_("打开查询历史"), "show_history"),
-    (("Ctrl+,",), N_("打开设置"), "show_settings"),
-    (("Ctrl+W",), N_("隐藏窗口（也可按 Esc）"), "hide"),
-    (("Ctrl+=", "Ctrl++"), N_("增大字号"), "increase_font"),
-    (("Ctrl+-",), N_("减小字号"), "decrease_font"),
-    (("Ctrl+Return", "Ctrl+Enter"), N_("用 Google 搜索输入内容"), "search_web"),
-]
-
-
-def shortcut_of(method: str) -> str:
-    """The first key sequence of a window action, for tooltips."""
-    return next((keys[0] for keys, _desc, name in IN_APP_SHORTCUTS if name == method), "")
 
 
 class InputEdit(QPlainTextEdit):
@@ -91,7 +65,7 @@ class InputEdit(QPlainTextEdit):
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self._fit()
 
-    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent) -> None:
         no_newline = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (e.modifiers() & no_newline):
             self.submitted.emit()
@@ -101,7 +75,7 @@ class InputEdit(QPlainTextEdit):
             return
         super().keyPressEvent(e)
 
-    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+    def changeEvent(self, e: QEvent) -> None:
         super().changeEvent(e)
         if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self._fit()  # line height changed (stylesheet font, Ctrl+= / Ctrl+-)
@@ -123,18 +97,18 @@ class TitleBar(QFrame):
         self._window = window
         self._drag: QPoint | None = None
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             handle = self._window.windowHandle()
             if handle is not None and handle.startSystemMove():
                 return
             self._drag = e.globalPosition().toPoint() - self._window.frameGeometry().topLeft()
 
-    def mouseMoveEvent(self, e):  # noqa: N802
+    def mouseMoveEvent(self, e):
         if self._drag is not None:
             self._window.move(e.globalPosition().toPoint() - self._drag)
 
-    def mouseReleaseEvent(self, e):  # noqa: N802
+    def mouseReleaseEvent(self, e):
         self._drag = None
 
 
@@ -363,7 +337,7 @@ class QueryWindow(QWidget):
             log.info("native window frame unavailable; using the painted frame")
         return ok
 
-    def showEvent(self, e) -> None:  # noqa: N802
+    def showEvent(self, e) -> None:
         super().showEvent(e)
         self.apply_native_frame()
 
@@ -465,7 +439,7 @@ class QueryWindow(QWidget):
             self.hide()
             self.auto_hidden_at = time.monotonic()
 
-    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+    def changeEvent(self, e: QEvent) -> None:
         if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
             self.deactivated_at = time.monotonic()
             # delay: a combo-box popup or our own dialogs may be taking focus
@@ -477,7 +451,7 @@ class QueryWindow(QWidget):
             self.maybe_auto_hide()
 
     # ------------------------------------------------------------ auto height
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+    def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.LayoutRequest:
             self.schedule_fit()
         elif obj is self.size_grip and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
@@ -530,7 +504,7 @@ class QueryWindow(QWidget):
         finally:
             self._auto_resizing = False
 
-    def resizeEvent(self, e) -> None:  # noqa: N802
+    def resizeEvent(self, e) -> None:
         # Only a user drag that changes the *height* sets the cap: widening a window that
         # auto-height has shrunk must not turn the shrunk height into the new maximum.
         # A size-grip drag also posts a LayoutRequest (_fit_pending) before the resize,
@@ -548,18 +522,18 @@ class QueryWindow(QWidget):
             self._height_cap = height
             self.store.save()
 
-    def hideEvent(self, e) -> None:  # noqa: N802
+    def hideEvent(self, e) -> None:
         self._grip_held = False
         self.save_size()
         self.speaker.stop()
         self.hidden.emit()
         super().hideEvent(e)
 
-    def closeEvent(self, e) -> None:  # noqa: N802
+    def closeEvent(self, e) -> None:
         e.ignore()
         self.hide()
 
-    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.key() == Qt.Key.Key_Escape:
             self.hide()
             return

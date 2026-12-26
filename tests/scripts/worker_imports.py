@@ -20,10 +20,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["EASYDICT_CONFIG_DIR"] = tempfile.mkdtemp()
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication
 
-from easydict_win.config import ConfigStore  # noqa: E402
-from easydict_win.query import QueryController  # noqa: E402
+from easydict_win.config import ConfigStore
+from easydict_win.query import QueryController
 
 CLAUDE_SSE = (
     'event: content_block_delta\n'
@@ -36,7 +36,7 @@ OPENAI_SSE += "data: [DONE]\n\n"
 
 
 class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length") or 0))
         body = (CLAUDE_SSE if self.path.startswith("/v1/messages") else OPENAI_SSE).encode()
         self.send_response(200)

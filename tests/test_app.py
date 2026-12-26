@@ -360,7 +360,7 @@ def test_system_ui_language_prefers_the_display_language(monkeypatch):
     from easydict_win import i18n
 
     class Chinese:  # Chinese Windows with English (United States) regional formats
-        def uiLanguages(self):  # noqa: N802
+        def uiLanguages(self):
             return ["zh-Hans-CN", "zh-CN"]
 
         def name(self):
@@ -371,7 +371,7 @@ def test_system_ui_language_prefers_the_display_language(monkeypatch):
     assert i18n.resolve("system", app_module.system_ui_language()) == "zh"
 
     class NoList(Chinese):
-        def uiLanguages(self):  # noqa: N802
+        def uiLanguages(self):
             return []
 
     monkeypatch.setattr(QLocale, "system", staticmethod(lambda: NoList()))
@@ -475,14 +475,14 @@ def test_read_message_handles_already_disconnected_socket():
         def state(self):
             return QLocalSocket.LocalSocketState.UnconnectedState
 
-        def bytesAvailable(self):  # noqa: N802
+        def bytesAvailable(self):
             return len(self._buf)
 
-        def readAll(self):  # noqa: N802
+        def readAll(self):
             data, self._buf = self._buf, b""
             return QByteArray(data)
 
-        def deleteLater(self):  # noqa: N802
+        def deleteLater(self):
             self.deleted = True
 
     sock = AlreadyClosedSocket()
@@ -558,7 +558,7 @@ def test_open_settings_preserves_live_geometry_and_clears_cache(app, monkeypatch
         app.store.settings.window_width = 580
         app.store.settings.collapsed_services = ["deepl", "openai"]
         self.s.timeout += 1.0
-        self.removed_services.add("deepl")
+        self.services.removed_services.add("deepl")
         return True
 
     monkeypatch.setattr(SettingsDialog, "exec", fake_exec)
@@ -789,8 +789,8 @@ def test_changes_made_while_the_settings_are_open_survive_saving(app, monkeypatc
         app.open_settings()                                 # "设置…" again: raises the open one
         s.window_width = 555
         s.service_options["openai"] = {"api_key": "late"}   # e.g. the file could only be read now
-        dlg.font_size.setValue(19)
-        dlg.editors["deepl"].widgets["api_key"].setText("typed")
+        dlg.general.font_size.setValue(19)
+        dlg.services.editor("deepl").widgets["api_key"].setText("typed")
 
     _run_dialog(app, monkeypatch, interact)
     assert registered == ["stop", "set"]

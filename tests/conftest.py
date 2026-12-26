@@ -2,9 +2,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import pytest  # noqa: E402
+import pytest
 
-from easydict_win.config import ConfigStore, Settings  # noqa: E402
+from easydict_win.config import ConfigStore, Settings
 
 
 @pytest.fixture

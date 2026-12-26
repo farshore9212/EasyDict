@@ -80,8 +80,8 @@ def test_settings_open_at_one_service(store, qtbot):
     dlg.show()
     dlg.show_service("deepl")
     assert dlg.tabs.currentIndex() == SERVICES_TAB
-    assert dlg.service_list.currentItem() is dlg._service_items["deepl"]
-    assert dlg.focusWidget() is dlg.editors["deepl"].widgets["api_key"]
+    assert dlg.services.service_list.currentItem() is dlg.services._service_items["deepl"]
+    assert dlg.focusWidget() is dlg.services.editor("deepl").widgets["api_key"]
     dlg.tabs.setCurrentIndex(HOTKEYS_TAB)
     dlg.show_service()
     assert dlg.tabs.currentIndex() == SERVICES_TAB
@@ -92,9 +92,9 @@ def test_app_opens_the_settings_of_a_service(store, qtbot, qapp, monkeypatch):
     seen = []
 
     def fake_exec(dlg):
-        seen.append(dlg.service_list.currentItem().data(Qt.ItemDataRole.UserRole))
+        seen.append(dlg.services.service_list.currentItem().data(Qt.ItemDataRole.UserRole))
         app.open_service_settings("openai")     # while it is open: the same dialog moves there
-        seen.append(dlg.service_list.currentItem().data(Qt.ItemDataRole.UserRole))
+        seen.append(dlg.services.service_list.currentItem().data(Qt.ItemDataRole.UserRole))
         return 0
     monkeypatch.setattr(SettingsDialog, "exec", fake_exec)
     app = EasydictApp(qapp, store, background=True)
@@ -108,11 +108,11 @@ def test_app_opens_the_settings_of_a_service(store, qtbot, qapp, monkeypatch):
 def test_settings_that_need_another_one_are_grayed_out(store, qtbot):
     dlg = SettingsDialog(store.settings)
     qtbot.addWidget(dlg)
-    dependent = [dlg.checks["popup_query_on_hover"], dlg.checks["popup_require_text_cursor"], dlg.popup_ignored_apps]
-    assert all(w.isEnabled() for w in dependent) and dlg.history_limit.isEnabled()
-    dlg.checks["mouse_select_translate"].setChecked(False)
-    dlg.checks["history_enabled"].setChecked(False)
-    assert not any(w.isEnabled() for w in dependent) and not dlg.history_limit.isEnabled()
+    dependent = [dlg.general.checks["popup_query_on_hover"], dlg.general.checks["popup_require_text_cursor"], dlg.general.popup_ignored_apps]
+    assert all(w.isEnabled() for w in dependent) and dlg.general.history_limit.isEnabled()
+    dlg.general.checks["mouse_select_translate"].setChecked(False)
+    dlg.general.checks["history_enabled"].setChecked(False)
+    assert not any(w.isEnabled() for w in dependent) and not dlg.general.history_limit.isEnabled()
     s = dlg.collect()       # their values are kept
     assert s.popup_query_on_hover and s.popup_require_text_cursor and s.history_limit == 2000
 

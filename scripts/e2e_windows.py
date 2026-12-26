@@ -220,7 +220,7 @@ def scenario(name: str):
         try:
             detail = fn()
             results[name] = {"ok": True, "detail": detail}
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             results[name] = {"ok": False, "detail": repr(e), "trace": traceback.format_exc(limit=6)}
         faulthandler.cancel_dump_traceback_later()
         results[name]["ms"] = round((time.perf_counter() - start) * 1000)
@@ -746,7 +746,7 @@ def _():
             return
         from PySide6.QtGui import QKeySequence
         dlg.hotkey_edits["clipboard_translate"].setKeySequence(QKeySequence("Ctrl+Alt+Shift+F7"))
-        dlg.checks["mouse_select_translate"].setChecked(False)
+        dlg.general.checks["mouse_select_translate"].setChecked(False)
         next(b for b in dlg.findChildren(QPushButton) if b.text() == "保存").click()
 
     QTimer.singleShot(800, click_save)
@@ -1234,9 +1234,9 @@ def _():
             tabs = dlg.findChildren(QTabWidget)[0]
             for index in range(tabs.count()):
                 tabs.setCurrentIndex(index)
-                for row in (range(dlg.service_list.count()) if index == 2 else [0]):
+                for row in (range(dlg.services.service_list.count()) if index == 2 else [0]):
                     if index == 2:
-                        dlg.service_list.setCurrentRow(row)
+                        dlg.services.service_list.setCurrentRow(row)
                     pump(0.02)
                     page = tabs.currentWidget()
                     for area in [page, *page.findChildren(QScrollArea)]:
