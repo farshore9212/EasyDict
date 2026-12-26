@@ -48,7 +48,7 @@ class ResultView(QTextBrowser):
         self._format = Qt.TextFormat.RichText
         self._raw_text = ""
         self._doc_rev = 0
-        self._height_cache: dict[tuple[int, int], int] = {}
+        self._height_cache: dict[tuple[int, int, str], int] = {}     # (content, width, font) -> height
         self._last_height = 0
         self._streaming = False
         self._stream_prefix = ""
@@ -180,11 +180,11 @@ class ResultView(QTextBrowser):
         if not self._raw_text:
             return 0
         w = max(1, width)
-        key = (self._doc_rev, w)
+        doc = self.document()
+        key = (self._doc_rev, w, doc.defaultFont().key())
         cached = self._height_cache.get(key)
         if cached is not None:
             return cached
-        doc = self.document()
         if doc.textWidth() != float(w):
             doc.setTextWidth(float(w))
         h = math.ceil(doc.size().height())
@@ -221,8 +221,10 @@ class ResultView(QTextBrowser):
     def changeEvent(self, e: QEvent) -> None:
         super().changeEvent(e)
         if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            # One stylesheet change sends dozens of these, switching back and forth between fonts:
+            # measure nothing here, the layout asks for the height (cached per font) afterwards.
             self._scratch.setDefaultFont(self.document().defaultFont())
-            self._on_doc_changed()
+            self.updateGeometry()
 
     def paintEvent(self, e: QPaintEvent) -> None:
         vw = self.viewport().width()

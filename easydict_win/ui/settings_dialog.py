@@ -61,13 +61,15 @@ class SettingsDialog(QDialog):
 
         lay = QVBoxLayout(self)
         self.tabs = QTabWidget()
+        # Outer widgets first, here and in the pages: with an application stylesheet, putting a widget
+        # into another one styles everything inside it again.
+        lay.addWidget(self.tabs)
         self.general = GeneralPage(self.s)
         self.services = ServicesPage(self.s, self._async_runner, self._test_http_client)
         self.tabs.addTab(self.general, tr("通用"))
         self.tabs.addTab(self._hotkey_tab(), tr("快捷键"))
         self.tabs.addTab(self.services, tr("服务"))
         self.tabs.addTab(self._about_tab(), tr("关于"))
-        lay.addWidget(self.tabs)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = QPushButton(tr("取消"))
@@ -87,7 +89,10 @@ class SettingsDialog(QDialog):
 
     # ------------------------------------------------------------ hotkeys
     def _hotkey_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
         page = QWidget()
+        scroll.setWidget(page)
         form = QFormLayout(page)
         form.setContentsMargins(16, 16, 16, 16)
         self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
@@ -128,9 +133,6 @@ class SettingsDialog(QDialog):
         in_app.setTextFormat(Qt.TextFormat.RichText)
         in_app.setWordWrap(True)
         form.addRow("", in_app)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(page)
         return scroll
 
     # -------------------------------------------------------------- about

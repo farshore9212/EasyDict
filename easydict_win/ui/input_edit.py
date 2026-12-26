@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QTextOption
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
@@ -14,6 +14,7 @@ class InputEdit(QPlainTextEdit):
     escaped = Signal()
 
     MIN_LINES, MAX_LINES = 2, 8
+    LONG_TEXT = 20_000      # characters that never fit into MAX_LINES, however wide the window is
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -26,6 +27,20 @@ class InputEdit(QPlainTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self._fit()
+
+    def setPlainText(self, text: str) -> None:
+        self._reserve_scroll_bar(len(text))
+        super().setPlainText(text)
+
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        self._reserve_scroll_bar(self.document().characterCount() + len(source.text()))
+        super().insertFromMimeData(source)
+
+    def _reserve_scroll_bar(self, length: int) -> None:
+        """Show the scroll bar before a long text arrives. Appearing afterwards it narrows the view, and
+        the whole text (a document of several 100,000 characters) is laid out a second time."""
+        if length > self.LONG_TEXT:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         no_newline = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier
@@ -43,6 +58,8 @@ class InputEdit(QPlainTextEdit):
             self._fit()  # line height changed (stylesheet font, Ctrl+= / Ctrl+-)
 
     def _fit(self, *_: object) -> None:
+        if self.document().characterCount() <= self.LONG_TEXT:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         line = self.fontMetrics().lineSpacing()
         doc_lines = max(1, int(self.document().size().height()))
         lines = min(max(doc_lines, self.MIN_LINES), self.MAX_LINES)

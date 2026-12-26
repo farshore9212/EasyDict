@@ -66,6 +66,8 @@ class GeneralPage(QScrollArea):
         #: check boxes by the name of their setting
         self.checks: dict[str, QCheckBox] = {}
         page = QWidget()
+        self.setWidgetResizable(True)
+        self.setWidget(page)
         form = QFormLayout(page)
         form.setContentsMargins(16, 8, 16, 16)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -82,8 +84,6 @@ class GeneralPage(QScrollArea):
             heading.setObjectName("Section")
             form.addRow(heading)
             add_rows(form)
-        self.setWidgetResizable(True)
-        self.setWidget(page)
 
     def _add_check(self, form: QFormLayout, key: str, label: str, needs: str = "") -> None:
         """A check box for the bool setting ``key``; grayed out while the one of ``needs`` is off."""

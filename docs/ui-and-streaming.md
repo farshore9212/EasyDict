@@ -90,6 +90,14 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
   `_hide_timer.start(POPUP_TIMEOUT_MS)` rather than no-arg `start()`.
 - **In-app shortcuts** live in one single table: `ui/shortcuts.py:IN_APP_SHORTCUTS` (drives the key
   bindings, the settings dialog list and, through `shortcut_of()`, the button tooltips).
+- **Layout work that is easy to double** (guarded by event counts in `tests/test_layout_cost.py`):
+  - Build windows from the outside in (`scroll.setWidget(page)`, `lay.addWidget(tabs)` before filling them): with
+    an application stylesheet, reparenting a filled widget styles everything inside it again.
+  - One `setStyleSheet()` sends each widget about seven rounds of font/style events, flipping between two fonts.
+    `ResultView` only marks itself outdated there; its height cache is keyed by content, width and font.
+  - `EasydictApp.apply_theme()` renders results again only when the colors change, not for another font size.
+  - A scroll bar that appears after a long text was set narrows the view and lays the whole text out twice:
+    `InputEdit` shows it before the text arrives.
 - **Icon buttons need a name**: create them with `widgets.tool_button()` / `set_tip()`, which set the tooltip and
   the accessible name together. `tests/test_usability.py` walks all three windows and fails on an unnamed control.
 - **Empty states**: `QueryWindow._update_empty_state()` is the only place that decides between the hotkey guide,

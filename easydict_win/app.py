@@ -266,13 +266,16 @@ class EasydictApp(QObject):
         if not force and key == self._applied_theme:
             self.window.refresh_height()
             return
+        recolor = force or self.palette.name != palette.name
         self._applied_theme = key
         self.palette = palette
-        self.qapp.setPalette(qt_palette(palette))
+        if recolor:
+            self.qapp.setPalette(qt_palette(palette))
         self.qapp.setStyleSheet(stylesheet(self.palette, s.font_size))
-        self.window.apply_palette(self.palette)
+        if recolor:         # renders every result again; another font size only needs a new layout
+            self.window.apply_palette(self.palette)
+            self.selection_popup.button.set_palette(self.palette)
         self.window.refresh_height()
-        self.selection_popup.button.set_palette(self.palette)
 
     def apply_settings(self, initial: bool = False) -> None:
         s = self.store.settings
