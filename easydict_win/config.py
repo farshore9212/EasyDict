@@ -157,42 +157,12 @@ class Settings:
             if key not in known:
                 continue
             if key == "hotkeys" and isinstance(value, dict):
-                hk = Hotkeys()
-                for hk_key, hk_val in value.items():
-                    if hasattr(hk, hk_key) and isinstance(hk_val, str):
-                        setattr(hk, hk_key, hk_val)
-                s.hotkeys = hk
+                s.hotkeys = _hotkeys_from(value)
                 continue
-            default = getattr(s, key)
-            if default is not None:
-                if isinstance(default, bool):
-                    if not isinstance(value, bool):
-                        log.warning("ignoring bad config value %s=%r", key, value)
-                        continue
-                elif isinstance(value, bool) or not isinstance(value, type(default)):
-                    # tolerate int/float mixups (excluding bool, which subclasses int), ignore other bad types
-                    if isinstance(default, float) and isinstance(value, int) and not isinstance(value, bool):
-                        value = float(value)
-                    else:
-                        log.warning("ignoring bad config value %s=%r", key, value)
-                        continue
-                elif isinstance(default, list):
-                    if key == "popup_ignored_apps":
-                        value = list(dict.fromkeys(x.strip() for x in value if isinstance(x, str) and x.strip()))
-                    else:
-                        value = list(dict.fromkeys(x for x in value if isinstance(x, str)))
-                elif key == "service_options":
-                    value = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, dict)}
-            if key in _VALID_ENUMS and value not in _VALID_ENUMS[key]:
-                log.warning("ignoring invalid config enum %s=%r", key, value)
-                continue
-            if key in ("first_language", "second_language") and value not in _VALID_LANGUAGES:
-                log.warning("ignoring unknown language code %s=%r", key, value)
-                continue
-            if key in _CLAMP_RANGES:
-                lo, hi = _CLAMP_RANGES[key]
-                value = type(default)(min(hi, max(lo, value)))
-            setattr(s, key, value)
+            try:
+                setattr(s, key, _checked_value(key, value, getattr(s, key)))
+            except _BadValue as e:
+                log.warning("ignoring %s %s=%r", e, key, value)
         if s.first_language == s.second_language:
             s.second_language = "en" if s.first_language != "en" else "zh-Hans"
         # make sure newly added services show up in the order list
@@ -200,6 +170,48 @@ class Settings:
             if sid not in s.service_order:
                 s.service_order.append(sid)
         return s
+
+
+class _BadValue(ValueError):
+    """A value in the settings file that is not used; the message says what is wrong with it."""
+
+
+def _hotkeys_from(data: dict[str, Any]) -> Hotkeys:
+    hotkeys = Hotkeys()
+    for key, value in data.items():
+        if hasattr(hotkeys, key) and isinstance(value, str):
+            setattr(hotkeys, key, value)
+    return hotkeys
+
+
+def _coerced(key: str, value: Any, default: Any) -> Any:
+    """``value`` in the type of ``default``, without list or dict items of a wrong type."""
+    if isinstance(default, bool) != isinstance(value, bool):    # bool is an int, but not a number here
+        raise _BadValue("bad config value")
+    if isinstance(default, float) and isinstance(value, int):
+        return float(value)
+    if not isinstance(value, type(default)):
+        raise _BadValue("bad config value")
+    if key == "popup_ignored_apps":
+        return list(dict.fromkeys(x.strip() for x in value if isinstance(x, str) and x.strip()))
+    if isinstance(default, list):
+        return list(dict.fromkeys(x for x in value if isinstance(x, str)))
+    if key == "service_options":
+        return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, dict)}
+    return value
+
+
+def _checked_value(key: str, value: Any, default: Any) -> Any:
+    if default is not None:
+        value = _coerced(key, value, default)
+    if key in _VALID_ENUMS and value not in _VALID_ENUMS[key]:
+        raise _BadValue("invalid config enum")
+    if key in ("first_language", "second_language") and value not in _VALID_LANGUAGES:
+        raise _BadValue("unknown language code")
+    if key in _CLAMP_RANGES:
+        lo, hi = _CLAMP_RANGES[key]
+        value = type(default)(min(hi, max(lo, value)))
+    return value
 
 
 class ConfigStore:

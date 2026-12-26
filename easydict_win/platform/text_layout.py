@@ -232,6 +232,72 @@ def join_soft_breaks(text: str) -> str:
     return "\n".join(paragraphs)
 
 
+class _Page:
+    """Measurements of the recognized lines, and how each line relates to the next one."""
+
+    def __init__(self, lines: list[OcrLine]) -> None:
+        self.lines = lines
+        self.widths = [_units(ln.text) for ln in lines]
+        self.line_h = median(ln.h for ln in lines) or 1.0
+        self.unit = median(ln.w / max(1, w) for ln, w in zip(lines, self.widths, strict=True)) or 1.0
+        self.right_edge = max(ln.right for ln in lines)
+        # The longest line always "reaches" the right edge, so a single long label in a menu
+        # would look wrapped: trust the edge when several lines reach it or there are only two.
+        reaching = sum(1 for ln in lines if self.right_edge - ln.right < 3 * self.unit)
+        self.margin_known = reaching >= 2 or len(lines) == 2
+        gaps = [b.y - a.bottom for a, b in pairwise(lines) if b.y >= a.y + a.h * 0.5]
+        self.typical_gap = median(gaps) if len(gaps) >= 3 else None
+        # Verse, lyrics, one sentence per line: (nearly) every line ends with punctuation;
+        # wrapped prose only does by chance.
+        ends = [ln.text[-1] in _PUNCT_END for ln in lines[:-1]]
+        self.verse = len(ends) >= 2 and sum(ends) >= (len(ends) if len(ends) < 4 else 0.75 * len(ends))
+
+    def relations(self) -> list[str]:
+        """``row``, ``para``, ``wrap`` or ``line`` for each pair of neighbours."""
+        found = [self._relation(i) for i in range(len(self.lines) - 1)]
+        if all(r == "para" for r in found):
+            return ["line"] * len(found)         # evenly spaced lines (menus, lists): no empty lines
+        return found
+
+    def _relation(self, i: int) -> str:
+        prev, cur = self.lines[i], self.lines[i + 1]
+        if abs((cur.y + cur.h / 2) - (prev.y + prev.h / 2)) < 0.5 * max(prev.h, cur.h):
+            return "row"                         # same visual row (table cells, columns)
+        if self._new_paragraph(prev, cur):
+            return "para"
+        if not self.verse and continues_sentence(prev.text, cur.text):
+            return "wrap"                        # "meet" / "your bridge to the": language says so
+        return "wrap" if self._wrapped(i) else "line"
+
+    def _new_paragraph(self, prev: OcrLine, cur: OcrLine) -> bool:
+        gap = cur.y - prev.bottom
+        if gap < -prev.h:                        # jumped back up: next column
+            return True
+        # Boxes hug the glyphs, so the gap between lines of one paragraph is already 0.5-1.5
+        # line heights depending on the line spacing: compare with the usual gap when known.
+        if self.typical_gap is None:
+            return gap > 1.6 * self.line_h
+        return gap > 2.0 * self.line_h or (gap > 1.6 * self.typical_gap and gap > 0.6 * self.line_h)
+
+    def _wrapped(self, i: int) -> bool:
+        """Whether the layout broke line ``i``: the start of the next one did not fit any more."""
+        prev, cur, width, unit = self.lines[i], self.lines[i + 1], self.widths[i], self.unit
+        if self.verse or _LIST_RE.match(cur.text) or width < MIN_WRAPPED_UNITS:
+            return False
+        if not self.margin_known and width < 2 * MIN_WRAPPED_UNITS:
+            return False
+        indent, short = cur.x - prev.x, prev.right - cur.right
+        if abs(indent) > 2 * unit and abs(indent - short) < max(2 * unit, 0.25 * abs(indent)):
+            return False                         # centred lines (titles)
+        ended = prev.text[-1] in _SENTENCE_END
+        if ended and indent > 3 * unit:
+            return False                         # first-line indent of a new paragraph
+        cur_unit = cur.w / max(1, self.widths[i + 1]) or unit
+        needed = _first_token_units(cur.text) * cur_unit
+        # Glyph widths vary, so be lenient in the middle of a sentence.
+        return self.right_edge - prev.right < needed * (1.0 if ended else 1.5)
+
+
 def merge_lines(lines: list[OcrLine]) -> str:
     """Join OCR lines into paragraphs.
 
@@ -247,64 +313,12 @@ def merge_lines(lines: list[OcrLine]) -> str:
     lines = [ln for ln in lines if ln.text]
     if not lines:
         return ""
-    widths = [_units(ln.text) for ln in lines]
-    line_h = median(ln.h for ln in lines) or 1.0
-    unit = median(ln.w / max(1, w) for ln, w in zip(lines, widths, strict=True)) or 1.0
-    right_edge = max(ln.right for ln in lines)
-    # The longest line always "reaches" the right edge, so a single long label in a menu
-    # would look wrapped: trust the edge when several lines reach it or there are only two.
-    reaching = sum(1 for ln in lines if right_edge - ln.right < 3 * unit)
-    margin_known = reaching >= 2 or len(lines) == 2
-    idx_pairs = list(pairwise(range(len(lines))))
-    gaps = [lines[j].y - lines[i].bottom for i, j in idx_pairs if lines[j].y >= lines[i].y + lines[i].h * 0.5]
-    typical_gap = median(gaps) if len(gaps) >= 3 else None
-    # Verse, lyrics, one sentence per line: (nearly) every line ends with punctuation;
-    # wrapped prose only does by chance.
-    ends = [lines[i].text[-1] in _PUNCT_END for i, _ in idx_pairs]
-    verse = len(ends) >= 2 and sum(ends) >= (len(ends) if len(ends) < 4 else 0.75 * len(ends))
-
-    def relation(i: int, j: int) -> str:
-        prev, cur = lines[i], lines[j]
-        if abs((cur.y + cur.h / 2) - (prev.y + prev.h / 2)) < 0.5 * max(prev.h, cur.h):
-            return "row"                         # same visual row (table cells, columns)
-        gap = cur.y - prev.bottom
-        if gap < -prev.h:                        # jumped back up: next column
-            return "para"
-        # Boxes hug the glyphs, so the gap between lines of one paragraph is already 0.5-1.5
-        # line heights depending on the line spacing: compare with the usual gap when known.
-        if typical_gap is None:
-            if gap > 1.6 * line_h:
-                return "para"
-        elif gap > 2.0 * line_h or (gap > 1.6 * typical_gap and gap > 0.6 * line_h):
-            return "para"
-        if not verse and continues_sentence(prev.text, cur.text):
-            return "wrap"                        # "meet" / "your bridge to the": language says so
-        width = widths[i]
-        if verse or _LIST_RE.match(cur.text) or width < MIN_WRAPPED_UNITS:
-            return "line"
-        if not margin_known and width < 2 * MIN_WRAPPED_UNITS:
-            return "line"
-        indent, short = cur.x - prev.x, prev.right - cur.right
-        if abs(indent) > 2 * unit and abs(indent - short) < max(2 * unit, 0.25 * abs(indent)):
-            return "line"                        # centred lines (titles)
-        ended = prev.text[-1] in _SENTENCE_END
-        if ended and indent > 3 * unit:
-            return "line"                        # first-line indent of a new paragraph
-        cur_unit = cur.w / max(1, widths[j]) or unit
-        needed = _first_token_units(cur.text) * cur_unit
-        # Glyph widths vary, so be lenient in the middle of a sentence.
-        room = right_edge - prev.right
-        return "wrap" if room < needed * (1.0 if ended else 1.5) else "line"
-
-    relations = [relation(i, j) for i, j in idx_pairs]
-    if relations and all(r == "para" for r in relations):
-        relations = ["line"] * len(relations)    # evenly spaced lines (menus, lists): no empty lines
-    sep_map = {"row": " ", "line": "\n", "para": "\n\n"}
+    separators = {"row": " ", "line": "\n", "para": "\n\n"}
     parts: list[str] = [lines[0].text]
-    for (_i, j), rel in zip(idx_pairs, relations, strict=True):
-        if rel == "wrap":
-            _append_wrapped(parts, lines[j].text)
+    for line, relation in zip(lines[1:], _Page(lines).relations(), strict=True):
+        if relation == "wrap":
+            _append_wrapped(parts, line.text)
         else:
-            parts.append(sep_map[rel])
-            parts.append(lines[j].text)
+            parts.append(separators[relation])
+            parts.append(line.text)
     return "".join(parts)

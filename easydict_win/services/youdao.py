@@ -6,6 +6,8 @@ import hashlib
 import re
 import time
 import uuid
+from collections.abc import Iterator
+from typing import Any
 from urllib.parse import quote
 
 from ..i18n import N_, tr
@@ -31,7 +33,7 @@ def voice_url(word: str, accent: int) -> str:
     return f"https://dict.youdao.com/dictvoice?audio={quote(word)}&type={accent}"
 
 
-def _text_of(node) -> str:
+def _text_of(node: Any) -> str:
     if isinstance(node, str):
         return node
     if isinstance(node, dict):
@@ -56,7 +58,7 @@ class YoudaoDictService(BaseService):
     def supports(self, req: QueryRequest) -> bool:
         return True
 
-    def _finish(self, word: str, data: dict) -> QueryResult:
+    def _finish(self, word: str, data: dict[str, Any]) -> QueryResult:
         result = self.parse(word, data)
         result.link = f"https://dict.youdao.com/result?word={quote(word)}&lang=en"
         return result
@@ -67,57 +69,65 @@ class YoudaoDictService(BaseService):
         await araise_for_status(resp)
         return self._finish(word, resp.json())
 
-    def parse(self, word: str, data: dict) -> QueryResult:
+    def parse(self, word: str, data: dict[str, Any]) -> QueryResult:
         result = QueryResult(self.id, word=word)
-        ec = data.get("ec")
-        ce = data.get("ce")
+        ec, ce = data.get("ec"), data.get("ce")
         if ec and ec.get("word"):
-            w = ec["word"][0] if isinstance(ec["word"], list) else ec["word"]
-            head = _text_of(((w.get("return-phrase") or {}).get("l") or {}).get("i", "")) or word
-            result.word = head
-            if w.get("ukphone"):
-                result.phonetics.append(Phonetic(tr("英"), f"/{w['ukphone']}/", voice_url(head, 1)))
-            if w.get("usphone"):
-                result.phonetics.append(Phonetic(tr("美"), f"/{w['usphone']}/", voice_url(head, 2)))
-            if not result.phonetics and w.get("phone"):
-                result.phonetics.append(Phonetic(tr("音标"), f"/{w['phone']}/", voice_url(head, 2)))
-            for group in w.get("trs") or []:
-                for item in (group.get("tr") or []):
-                    raw_i = (item.get("l") or {}).get("i")
-                    lines = [raw_i] if isinstance(raw_i, str) else (raw_i or [])
-                    for line in lines:
-                        text = _text_of(line).strip()
-                        if not text:
-                            continue
-                        m = _POS_RE.match(text)
-                        if m:
-                            result.definitions.append(Definition(m.group(1), m.group(2)))
-                        else:
-                            result.definitions.append(Definition("", text))
-            for wf in w.get("wfs") or []:
-                f = wf.get("wf") or {}
-                if f.get("name") and f.get("value"):
-                    result.forms.append((f["name"], f["value"]))
+            _parse_english(result, word, _first(ec["word"]))
             result.tags = list(ec.get("exam_type") or [])
         elif ce and ce.get("word"):
-            w = ce["word"][0] if isinstance(ce["word"], list) else ce["word"]
-            if w.get("phone"):
-                result.phonetics.append(Phonetic(tr("拼音"), w["phone"], lang="zh-Hans", speak_text=word))
-            for group in w.get("trs") or []:
-                for item in (group.get("tr") or []):
-                    entry = item.get("l") or {}
-                    en = _text_of(entry.get("i", "")).strip()
-                    tran = str(entry.get("#tran", "")).strip()
-                    if en:
-                        result.definitions.append(Definition(en, tran))
-        if result.definitions or result.phonetics:
-            return result
-        # fall back to web translations
-        for wt in ((data.get("web_trans") or {}).get("web-translation") or [])[:1]:
-            values = [t.get("value", "") for t in (wt.get("trans") or []) if isinstance(t, dict) and t.get("value")]
-            if values:
-                result.translation = "；".join(values[:5])
+            _parse_chinese(result, word, _first(ce["word"]))
+        if not result.definitions and not result.phonetics:
+            result.translation = _web_translation(data) or result.translation
         return result
+
+
+def _first(entry: Any) -> Any:
+    return entry[0] if isinstance(entry, list) else entry
+
+
+def _senses(entry: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for group in entry.get("trs") or []:
+        for item in group.get("tr") or []:
+            yield item.get("l") or {}
+
+
+def _parse_english(result: QueryResult, word: str, entry: dict[str, Any]) -> None:
+    head = _text_of(((entry.get("return-phrase") or {}).get("l") or {}).get("i", "")) or word
+    result.word = head
+    for key, label, accent in (("ukphone", tr("英"), 1), ("usphone", tr("美"), 2)):
+        if entry.get(key):
+            result.phonetics.append(Phonetic(label, f"/{entry[key]}/", voice_url(head, accent)))
+    if not result.phonetics and entry.get("phone"):
+        result.phonetics.append(Phonetic(tr("音标"), f"/{entry['phone']}/", voice_url(head, 2)))
+    for sense in _senses(entry):
+        raw = sense.get("i")
+        for line in [raw] if isinstance(raw, str) else (raw or []):
+            text = _text_of(line).strip()
+            if text:
+                m = _POS_RE.match(text)
+                result.definitions.append(Definition(m.group(1), m.group(2)) if m else Definition("", text))
+    for item in entry.get("wfs") or []:
+        form = item.get("wf") or {}
+        if form.get("name") and form.get("value"):
+            result.forms.append((form["name"], form["value"]))
+
+
+def _parse_chinese(result: QueryResult, word: str, entry: dict[str, Any]) -> None:
+    if entry.get("phone"):
+        result.phonetics.append(Phonetic(tr("拼音"), entry["phone"], lang="zh-Hans", speak_text=word))
+    for sense in _senses(entry):
+        english = _text_of(sense.get("i", "")).strip()
+        if english:
+            result.definitions.append(Definition(english, str(sense.get("#tran", "")).strip()))
+
+
+def _web_translation(data: dict[str, Any]) -> str:
+    """What the web says about a word without a dictionary entry."""
+    for entry in ((data.get("web_trans") or {}).get("web-translation") or [])[:1]:
+        values = [t.get("value", "") for t in (entry.get("trans") or []) if isinstance(t, dict) and t.get("value")]
+        return "；".join(values[:5])
+    return ""
 
 
 _API_MAP = {

@@ -67,23 +67,23 @@ class PopupButton(QWidget):
             self.hide()
             self.triggered.emit()
 
-    def enterEvent(self, e):  # noqa: N802
+    def enterEvent(self, e):
         self._hide_timer.stop()
         if self.hover_mode:
             self._hover_timer.start()
         super().enterEvent(e)
 
-    def leaveEvent(self, e):  # noqa: N802
+    def leaveEvent(self, e):
         self._hover_timer.stop()
         if self.isVisible():
             self._hide_timer.start(1500)
         super().leaveEvent(e)
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             self._fire()
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QColor(self.palette_.border))

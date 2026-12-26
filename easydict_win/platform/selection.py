@@ -143,6 +143,12 @@ def _take_bstr(bstr: ctypes.c_void_p) -> str:  # pragma: no cover - Windows only
         bstr.value = None
 
 
+def _note(trace: list[str] | None, text: str, hr: int | None = None, ok: object = None) -> None:
+    """Record a step for the diagnostics (``--selftest``, e2e) if they asked for it."""
+    if trace is not None:
+        trace.append(text if hr is None else f"{text}=0x{hr & 0xFFFFFFFF:08x}/{bool(ok)}")
+
+
 def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> tuple[str, bool]:  # pragma: no cover - Windows only
     """Return ``(selected_text, pattern_supported)`` for ``elem_ptr``."""
     pattern = ctypes.c_void_p()
@@ -153,22 +159,19 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> tup
                 _UIA_GET_PATTERN_AS, elem_ptr, _VT_ELEM_GET_PATTERN_AS,
                 pat_id, ctypes.byref(_IID_IUIAUTOMATION_TEXT_PATTERN), ctypes.byref(pattern),
             ))
-            if trace is not None:
-                trace.append(f"pat{pat_id}=0x{hr & 0xFFFFFFFF:08x}/{bool(pattern.value)}")
+            _note(trace, f"pat{pat_id}", hr, pattern.value)
             if hr >= 0 and pattern.value:
                 break
             _com_release(pattern)
         if not pattern.value:
             return "", False
         hr = int(_vtable_call(_UIA_GET_SELECTION, pattern.value, _VT_TEXT_GET_SELECTION, ctypes.byref(ranges)))
-        if trace is not None:
-            trace.append(f"sel=0x{hr & 0xFFFFFFFF:08x}/{bool(ranges.value)}")
+        _note(trace, "sel", hr, ranges.value)
         if hr < 0 or not ranges.value:
             return "", True
         length = ctypes.c_int(0)
         hr = int(_vtable_call(_UIA_ARRAY_GET_LENGTH, ranges.value, _VT_ARRAY_GET_LENGTH, ctypes.byref(length)))
-        if trace is not None:
-            trace.append(f"len=0x{hr & 0xFFFFFFFF:08x}/{length.value}")
+        _note(trace, f"len=0x{hr & 0xFFFFFFFF:08x}/{length.value}")
         if hr < 0 or length.value <= 0:
             return "", True
         parts: list[str] = []
@@ -184,8 +187,7 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> tup
                 hr = int(_vtable_call(
                     _UIA_RANGE_GET_TEXT, rng.value, _VT_RANGE_GET_TEXT, _UIA_MAX_TEXT, ctypes.byref(bstr),
                 ))
-                if trace is not None:
-                    trace.append(f"txt[{idx}]=0x{hr & 0xFFFFFFFF:08x}/{bool(bstr.value)}")
+                _note(trace, f"txt[{idx}]", hr, bstr.value)
                 if hr >= 0 and bstr.value:
                     text = _take_bstr(bstr)
                     if text:
@@ -199,6 +201,67 @@ def _uia_read_text_pattern(elem_ptr: int, trace: list[str] | None = None) -> tup
         _com_release(pattern)
 
 
+def _uia_create(uia: ctypes.c_void_p, trace: list[str] | None) -> bool:
+    for tag, clsid in (("create8", _CLSID_CUIAUTOMATION8), ("create", _CLSID_CUIAUTOMATION)):
+        hr = int(win32.ole32.CoCreateInstance(
+            ctypes.byref(clsid), None, _CLSCTX_INPROC_SERVER,
+            ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
+        ))
+        _note(trace, tag, hr, uia.value)
+        if hr >= 0 and uia.value:
+            return True
+        _com_release(uia)
+    return False
+
+
+def _uia_class_name(elem_ptr: int) -> str:
+    bstr = ctypes.c_void_p()
+    hr = int(_vtable_call(_UIA_GET_CLASS_NAME, elem_ptr, _VT_ELEM_CLASS_NAME, ctypes.byref(bstr)))
+    return _take_bstr(bstr) if hr >= 0 else ""
+
+
+def _uia_is_password(elem_ptr: int) -> bool:
+    is_pw = ctypes.c_int(0)
+    hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, elem_ptr, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
+    return hr >= 0 and bool(is_pw.value)
+
+
+def _uia_to_parent(uia_ptr: int, walker: ctypes.c_void_p, cur: ctypes.c_void_p) -> bool:
+    """Replace the element in ``cur`` by its parent; creates ``walker`` at the first call."""
+    if not walker.value:
+        hr = int(_vtable_call(_UIA_GET_WALKER, uia_ptr, _VT_UIA_GET_WALKER, ctypes.byref(walker)))
+        if hr < 0 or not walker.value:
+            return False
+    parent = ctypes.c_void_p()
+    hr = int(_vtable_call(
+        _UIA_WALKER_GET_PARENT, walker.value, _VT_WALKER_GET_PARENT, cur.value, ctypes.byref(parent),
+    ))
+    _com_release(cur)
+    cur.value = parent.value        # takes over the reference
+    return hr >= 0 and bool(cur.value)
+
+
+def _uia_search(uia_ptr: int, walker: ctypes.c_void_p, cur: ctypes.c_void_p, trace: list[str] | None) -> str:
+    """The selection of the element in ``cur`` or of its nearest ancestor that has one."""
+    saw_text_pattern = False
+    for level in range(_UIA_MAX_ANCESTORS + 1):
+        elem = cur.value or 0
+        if trace is not None:
+            trace.append(f"lvl{level}:cls={_uia_class_name(elem)!r}")
+        if _uia_is_password(elem):
+            _uia_state.password_blocked = True
+            _note(trace, "password=1")
+            return ""
+        text, supported = _uia_read_text_pattern(elem, trace)
+        saw_text_pattern = saw_text_pattern or supported
+        if text:
+            return text
+        if level == _UIA_MAX_ANCESTORS or not _uia_to_parent(uia_ptr, walker, cur):
+            break
+    _uia_state.text_pattern_empty = saw_text_pattern
+    return ""
+
+
 def _uia_extract(trace: list[str] | None = None) -> str:
     _uia_state.password_blocked = False
     _uia_state.text_pattern_empty = False
@@ -206,72 +269,21 @@ def _uia_extract(trace: list[str] | None = None) -> str:
         return ""
     hr = int(win32.ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
     need_uninit = hr in (0, 1)
-    if trace is not None:
-        trace.append(f"coinit=0x{hr & 0xFFFFFFFF:08x}")
+    _note(trace, f"coinit=0x{hr & 0xFFFFFFFF:08x}")
     if not need_uninit and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
         return ""
 
-    uia = ctypes.c_void_p()
-    walker = ctypes.c_void_p()
-    cur = ctypes.c_void_p()
-    saw_text_pattern = False
+    uia, walker, cur = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     try:
-        for tag, clsid in (("create8", _CLSID_CUIAUTOMATION8), ("create", _CLSID_CUIAUTOMATION)):
-            hr = int(win32.ole32.CoCreateInstance(
-                ctypes.byref(clsid), None, _CLSCTX_INPROC_SERVER,
-                ctypes.byref(_IID_IUIAUTOMATION), ctypes.byref(uia),
-            ))
-            if trace is not None:
-                trace.append(f"{tag}=0x{hr & 0xFFFFFFFF:08x}/{bool(uia.value)}")
-            if hr >= 0 and uia.value:
-                break
-            _com_release(uia)
-        if not uia.value:
+        if not _uia_create(uia, trace) or not uia.value:
             return ""
         hr = int(_vtable_call(_UIA_GET_FOCUSED, uia.value, _VT_UIA_GET_FOCUSED, ctypes.byref(cur)))
-        if trace is not None:
-            trace.append(f"focus=0x{hr & 0xFFFFFFFF:08x}/{bool(cur.value)}")
+        _note(trace, "focus", hr, cur.value)
         if hr < 0 or not cur.value:
             return ""
-
-        for level in range(_UIA_MAX_ANCESTORS + 1):
-            if trace is not None:
-                cls_bstr = ctypes.c_void_p()
-                cls_hr = int(_vtable_call(_UIA_GET_CLASS_NAME, cur.value, _VT_ELEM_CLASS_NAME, ctypes.byref(cls_bstr)))
-                cls_name = _take_bstr(cls_bstr) if cls_hr >= 0 else ""
-                trace.append(f"lvl{level}:cls={cls_name!r}")
-            is_pw = ctypes.c_int(0)
-            hr = int(_vtable_call(_UIA_GET_IS_PASSWORD, cur.value, _VT_ELEM_IS_PASSWORD, ctypes.byref(is_pw)))
-            if hr >= 0 and is_pw.value:
-                _uia_state.password_blocked = True
-                if trace is not None:
-                    trace.append("password=1")
-                return ""
-            text, supported = _uia_read_text_pattern(cur.value, trace)
-            if supported:
-                saw_text_pattern = True
-            if text:
-                return text
-            if level == _UIA_MAX_ANCESTORS:
-                break
-            if not walker.value:
-                w_hr = int(_vtable_call(_UIA_GET_WALKER, uia.value, _VT_UIA_GET_WALKER, ctypes.byref(walker)))
-                if w_hr < 0 or not walker.value:
-                    break
-            parent = ctypes.c_void_p()
-            p_hr = int(_vtable_call(
-                _UIA_WALKER_GET_PARENT, walker.value, _VT_WALKER_GET_PARENT, cur.value, ctypes.byref(parent),
-            ))
-            _com_release(cur)
-            if p_hr < 0 or not parent.value:
-                break
-            cur = parent
-        if saw_text_pattern:
-            _uia_state.text_pattern_empty = True
-        return ""
+        return _uia_search(uia.value, walker, cur, trace)
     except Exception as e:
-        if trace is not None:
-            trace.append(f"exc={e!r}")
+        _note(trace, f"exc={e!r}")
         log.debug("UI Automation selection capture failed", exc_info=True)
         return ""
     finally:

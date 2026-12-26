@@ -133,6 +133,17 @@ def _neutralize_markup(line: str) -> str:
     return "".join(out)
 
 
+def _with_line_break(line: str, nxt: str, in_list: bool) -> list[str]:
+    """``line`` and whatever makes Markdown start a new line before ``nxt``."""
+    if not line.strip() or not nxt.strip() or _fence_open(nxt) is not None or line.lstrip().startswith("|"):
+        return [line]
+    if in_list:     # continuation -> paragraph inside the same list item
+        return [line, ""] if nxt[:1] in (" ", "\t") and not _LIST_RE.match(nxt) else [line]
+    if _LIST_RE.match(nxt):
+        return [line]           # a list starts on the next line anyway
+    return [line.rstrip() + "  "]
+
+
 def markdown_with_line_breaks(text: str) -> str:
     """Prepare model output for Qt's Markdown renderer.
 
@@ -184,16 +195,7 @@ def markdown_with_line_breaks(text: str) -> str:
         allow_indented_code = not line.strip() or indented_code
         if not indented_code:
             line = _neutralize_markup(line)
-        if not line.strip() or not nxt.strip() or _fence_open(nxt) is not None or line.lstrip().startswith("|"):
-            out.append(line)
-        elif in_list:
-            out.append(line)
-            if nxt[:1] in (" ", "\t") and not _LIST_RE.match(nxt):
-                out.append("")  # continuation -> paragraph inside the same list item
-        elif _LIST_RE.match(nxt):
-            out.append(line)    # a list starts on the next line anyway
-        else:
-            out.append(line.rstrip() + "  ")
+        out.extend(_with_line_break(line, nxt, in_list))
     return "\n".join(out)
 
 

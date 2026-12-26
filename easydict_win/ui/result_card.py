@@ -83,13 +83,13 @@ class _Header(QFrame):
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleDescription(tr("按 Enter 折叠或展开"))
 
-    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit()
             return
         super().keyPressEvent(e)
 
-    def mouseReleaseEvent(self, e):  # noqa: N802
+    def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(e)
@@ -98,7 +98,7 @@ class _Header(QFrame):
 class _ResultView(QTextBrowser):
     """Auto-sizing, fixed-width QTextBrowser with cached heightForWidth and incremental streaming."""
 
-    linkActivated = Signal(str)  # noqa: N815  (mirrors QLabel.linkActivated)
+    linkActivated = Signal(str)
 
     def __init__(self, palette: Palette, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -138,10 +138,10 @@ class _ResultView(QTextBrowser):
         self.document().setDefaultStyleSheet(css)
         self._scratch.setDefaultStyleSheet(css)
 
-    def textFormat(self) -> Qt.TextFormat:  # noqa: N802
+    def textFormat(self) -> Qt.TextFormat:
         return self._format
 
-    def setTextFormat(self, fmt: Qt.TextFormat) -> None:  # noqa: N802
+    def setTextFormat(self, fmt: Qt.TextFormat) -> None:
         self._format = fmt
 
     def text(self) -> str:
@@ -157,7 +157,7 @@ class _ResultView(QTextBrowser):
         """Keep the rendered document intact and leave streaming mode so later theme changes re-render."""
         self._reset_stream()
 
-    def setText(self, text: str) -> None:  # noqa: N802
+    def setText(self, text: str) -> None:
         self._reset_stream()
         self._raw_text = text
         doc = self.document()
@@ -248,10 +248,10 @@ class _ResultView(QTextBrowser):
         w = self.viewport().width()
         return w if w > 1 else 360
 
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
+    def hasHeightForWidth(self) -> bool:
         return True
 
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
+    def heightForWidth(self, width: int) -> int:
         if not self._raw_text:
             return 0
         w = max(1, width)
@@ -268,11 +268,11 @@ class _ResultView(QTextBrowser):
         self._height_cache[key] = h
         return h
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         w = self._effective_width()
         return QSize(w, self.heightForWidth(w))
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         return QSize(0, self.heightForWidth(self._effective_width()))
 
     def _on_doc_changed(self) -> None:
@@ -285,7 +285,7 @@ class _ResultView(QTextBrowser):
             self._last_height = h
             self.updateGeometry()
 
-    def resizeEvent(self, e) -> None:  # noqa: N802
+    def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self.verticalScrollBar().setValue(0)
         h = self.heightForWidth(self._effective_width())
@@ -293,13 +293,13 @@ class _ResultView(QTextBrowser):
             self._last_height = h
             self.updateGeometry()
 
-    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+    def changeEvent(self, e: QEvent) -> None:
         super().changeEvent(e)
         if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self._scratch.setDefaultFont(self.document().defaultFont())
             self._on_doc_changed()
 
-    def paintEvent(self, e) -> None:  # noqa: N802
+    def paintEvent(self, e) -> None:
         vw = self.viewport().width()
         if vw > 1 and self.document().textWidth() != float(vw):
             self.document().setTextWidth(float(vw))
@@ -311,13 +311,13 @@ class _ResultView(QTextBrowser):
             return False
         return super().event(e)
 
-    def viewportEvent(self, e: QEvent) -> bool:  # noqa: N802
+    def viewportEvent(self, e: QEvent) -> bool:
         if e.type() == QEvent.Type.Wheel:
             e.ignore()
             return False
         return super().viewportEvent(e)
 
-    def wheelEvent(self, e) -> None:  # noqa: N802
+    def wheelEvent(self, e) -> None:
         e.ignore()
 
 

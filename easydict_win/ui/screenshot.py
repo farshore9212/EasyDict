@@ -33,7 +33,7 @@ class _Overlay(QWidget):
             return QRect()
         return QRect(self.origin, self.current).normalized()
 
-    def paintEvent(self, _):  # noqa: N802
+    def paintEvent(self, _):
         p = QPainter(self)
         p.drawPixmap(self.rect(), self.shot)
         sel = self.selection()
@@ -65,7 +65,7 @@ class _Overlay(QWidget):
     def _scale(self) -> tuple[float, float]:
         return self.shot.width() / max(1, self.width()), self.shot.height() / max(1, self.height())
 
-    def mousePressEvent(self, e):  # noqa: N802
+    def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.RightButton:
             self.cancelled.emit()
             return
@@ -73,12 +73,12 @@ class _Overlay(QWidget):
             self.origin = self.current = e.position().toPoint()
             self.update()
 
-    def mouseMoveEvent(self, e):  # noqa: N802
+    def mouseMoveEvent(self, e):
         if self.origin is not None:
             self.current = e.position().toPoint()
             self.update()
 
-    def mouseReleaseEvent(self, e):  # noqa: N802
+    def mouseReleaseEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton or self.origin is None:
             return
         self.current = e.position().toPoint()
@@ -99,11 +99,11 @@ class _Overlay(QWidget):
             return
         self.selected.emit(img.copy(src))
 
-    def keyPressEvent(self, e: QKeyEvent):  # noqa: N802
+    def keyPressEvent(self, e: QKeyEvent):
         if e.key() == Qt.Key.Key_Escape:
             self.cancelled.emit()
 
-    def closeEvent(self, e):  # noqa: N802
+    def closeEvent(self, e):
         self.closed.emit()  # Alt+F4 or the system closing it: the session must still end
         super().closeEvent(e)
 

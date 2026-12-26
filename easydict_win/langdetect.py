@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 from collections import Counter
 
 # A small set of characters that only exist in Traditional Chinese.
@@ -41,45 +42,25 @@ _EN_WORDS = {"the", "a", "an", "is", "are", "and", "of", "to", "in", "it", "you"
 _CONTEXT_ONLY_HINTS = {"nl"}
 
 
+#: (first, last code point, script), sorted and without overlaps
+_SCRIPT_RANGES = [
+    (0x0041, 0x005A, "latin"), (0x0061, 0x007A, "latin"), (0x00C0, 0x00D6, "latin"), (0x00D8, 0x00F6, "latin"),
+    (0x00F8, 0x024F, "latin"), (0x0370, 0x03FF, "greek"), (0x0400, 0x04FF, "cyrillic"), (0x0590, 0x05FF, "hebrew"),
+    (0x0600, 0x06FF, "arabic"), (0x0750, 0x077F, "arabic"), (0x0900, 0x097F, "devanagari"),
+    (0x0980, 0x09FF, "bengali"), (0x0B80, 0x0BFF, "tamil"), (0x0E00, 0x0E7F, "thai"), (0x0E80, 0x0EFF, "lao"),
+    (0x1000, 0x109F, "myanmar"), (0x1100, 0x11FF, "hangul"), (0x1780, 0x17FF, "khmer"), (0x1E00, 0x1EFF, "latin"),
+    (0x3040, 0x30FF, "kana"), (0x3130, 0x318F, "hangul"), (0x31F0, 0x31FF, "kana"), (0x3400, 0x4DBF, "han"),
+    (0x4E00, 0x9FFF, "han"), (0xAC00, 0xD7AF, "hangul"), (0xF900, 0xFAFF, "han"), (0x20000, 0x2FA1F, "han"),
+]
+_SCRIPT_STARTS = [first for first, _, _ in _SCRIPT_RANGES]
+
+
 def _script_of(ch: str) -> str | None:
     cp = ord(ch)
-    if cp < 0x80:
-        if 0x41 <= cp <= 0x5A or 0x61 <= cp <= 0x7A:
-            return "latin"
-        return None
-    if 0x00C0 <= cp <= 0x024F and cp not in (0x00D7, 0x00F7):
-        return "latin"
-    if 0x1E00 <= cp <= 0x1EFF:
-        return "latin"
-    if 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x2FA1F:
-        return "han"
-    if 0x3040 <= cp <= 0x30FF or 0x31F0 <= cp <= 0x31FF:
-        return "kana"
-    if 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F:
-        return "hangul"
-    if 0x0400 <= cp <= 0x04FF:
-        return "cyrillic"
-    if 0x0600 <= cp <= 0x06FF or 0x0750 <= cp <= 0x077F:
-        return "arabic"
-    if 0x0E00 <= cp <= 0x0E7F:
-        return "thai"
-    if 0x0590 <= cp <= 0x05FF:
-        return "hebrew"
-    if 0x0370 <= cp <= 0x03FF:
-        return "greek"
-    if 0x0900 <= cp <= 0x097F:
-        return "devanagari"
-    if 0x0980 <= cp <= 0x09FF:
-        return "bengali"
-    if 0x0B80 <= cp <= 0x0BFF:
-        return "tamil"
-    if 0x1780 <= cp <= 0x17FF:
-        return "khmer"
-    if 0x0E80 <= cp <= 0x0EFF:
-        return "lao"
-    if 0x1000 <= cp <= 0x109F:
-        return "myanmar"
-    if ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN"):
+    i = bisect_right(_SCRIPT_STARTS, cp) - 1
+    if i >= 0 and cp <= _SCRIPT_RANGES[i][1]:
+        return _SCRIPT_RANGES[i][2]
+    if cp >= 0x80 and ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN"):
         return "latin"
     return None
 
@@ -120,6 +101,38 @@ def _detect_latin(text: str) -> str:
 DETECT_SAMPLE = 4000
 
 
+def _script_counts(text: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for ch in text:
+        s = _script_of(ch)
+        if s:
+            counts[s] = counts.get(s, 0) + 1
+    return counts
+
+
+def _detect_cjk(text: str, script: str, counts: dict[str, int]) -> str | None:
+    """Chinese, Japanese or Korean, which are written with several scripts, if ``text`` is that."""
+    kana, han = counts.get("kana", 0), counts.get("han", 0)
+    hangul, latin = counts.get("hangul", 0), counts.get("latin", 0)
+    # Japanese mixes kana and han; any noticeable kana means Japanese, unless another
+    # script dominates (e.g. an English paragraph mentioning one kana character).
+    if kana and script in ("kana", "han", "latin") and kana * 10 >= (kana + han) and (kana + han) * 3 >= latin:
+        return "ja"
+    if hangul and script in ("hangul", "han", "latin") and hangul >= max(1, han // 2) and (hangul + han) * 3 >= latin:
+        return "ko"
+    # Chinese text often contains latin words; prefer han once it is significant,
+    # but only when han or latin dominates (a lone Han char in Russian/Arabic/Thai is not Chinese).
+    if han and script in ("han", "latin") and han * 3 >= latin:
+        return _chinese_variant(text)
+    return None
+
+
+_SCRIPT_LANGUAGES = {
+    "kana": "ja", "hangul": "ko", "thai": "th", "hebrew": "he", "greek": "el", "devanagari": "hi",
+    "bengali": "bn", "tamil": "ta", "khmer": "km", "lao": "lo", "myanmar": "my",
+}
+
+
 def detect(text: str) -> str:
     """Return an internal language code for ``text`` (defaults to ``en``)."""
     text = text.strip()
@@ -130,54 +143,20 @@ def detect(text: str) -> str:
         text = text[:half] + "\n" + text[-half:]
     if text.isascii():
         return _detect_latin(text) if any(c.isalpha() for c in text) else "en"
-    counts: dict[str, int] = {}
-    for ch in text:
-        s = _script_of(ch)
-        if s:
-            counts[s] = counts.get(s, 0) + 1
+    counts = _script_counts(text)
     if not counts:
         return "en"
-
     script = max(counts, key=lambda k: counts[k])
-    kana = counts.get("kana", 0)
-    han = counts.get("han", 0)
-    hangul = counts.get("hangul", 0)
-    latin = counts.get("latin", 0)
-
-    # Japanese mixes kana and han; any noticeable kana means Japanese, unless another
-    # script dominates (e.g. an English paragraph mentioning one kana character).
-    if kana and script in ("kana", "han", "latin") and kana * 10 >= (kana + han) and (kana + han) * 3 >= latin:
-        return "ja"
-    if hangul and script in ("hangul", "han", "latin") and hangul >= max(1, han // 2) and (hangul + han) * 3 >= latin:
-        return "ko"
-
-    # Chinese text often contains latin words; prefer han once it is significant,
-    # but only when han or latin dominates (a lone Han char in Russian/Arabic/Thai is not Chinese).
-    if han and script in ("han", "latin") and han * 3 >= latin:
-        return _chinese_variant(text)
-
-    mapping = {
-        "han": None,
-        "kana": "ja",
-        "hangul": "ko",
-        "thai": "th",
-        "hebrew": "he",
-        "greek": "el",
-        "devanagari": "hi",
-        "bengali": "bn",
-        "tamil": "ta",
-        "khmer": "km",
-        "lao": "lo",
-        "myanmar": "my",
-    }
+    cjk = _detect_cjk(text, script, counts)
+    if cjk is not None:
+        return cjk
     if script == "cyrillic":
         return "uk" if re.search(r"[іїєґ]", text.lower()) else "ru"
     if script == "arabic":
         return "fa" if re.search(r"[پچژگ]", text) else ("ur" if re.search(r"[ٹڈڑںے]", text) else "ar")
     if script == "latin":
         return _detect_latin(text)
-    code = mapping.get(script)
-    return code or _chinese_variant(text)
+    return _SCRIPT_LANGUAGES.get(script) or _chinese_variant(text)
 
 
 _WORD_RE = re.compile(r"^[A-Za-z][A-Za-z'\-]*$")

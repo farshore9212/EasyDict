@@ -400,33 +400,33 @@ class QueryController(QObject):
         updated = dataclasses.replace(req, detected=result.detected_source)
         self.current_request = updated
         new_classes = self._accepted_services(updated)
-        new_shown = list(new_classes)
-        old_shown = list(self._shown)
-        if new_shown != old_shown:
-            # e.g. an English-only dictionary applies now that the source is known to be English:
-            # keep existing results/streams alive and only start newly applicable services.
-            log.info("incremental redetect: detected %s (was %s), updating services", result.detected_source, req.detected)
-            old_set = set(old_shown)
-            new_set = set(new_shown)
-            for removed in old_shown:
-                if removed not in new_set:
-                    self.cancel_service(removed)
-                    self._ran.discard(removed)
-            added = [x for x in new_shown if x not in old_set]
-            collapsed = set(s.collapsed_services) if s.skip_collapsed_services else set()
-            deferred = [x for x in added if x in collapsed]
-            for x in added:
-                new_classes[x].preload()
-            self._shown = new_shown
-            self.services_updated.emit(qid, updated, new_shown, added, deferred)
+        if list(new_classes) != self._shown:
+            # e.g. an English-only dictionary applies now that the source is known to be English
+            log.info("incremental redetect: detected %s (was %s), updating services", updated.detected, req.detected)
+            self._change_services(qid, updated, new_classes)
+        else:
+            # Same target and service set: keep the results, correct the detected language (shown in
+            # the window, used for the TTS voice and for services started later: retry / expand).
             self.redetected.emit(qid, updated)
-            for x in added:
-                if x not in collapsed:
-                    self.run_service(x)
-            return
-        # Same target and service set: keep the results, correct the detected language (shown in
-        # the window, used for the TTS voice and for services started later: retry / expand).
-        self.redetected.emit(qid, self.current_request)
+
+    def _change_services(self, qid: int, req: QueryRequest, classes: dict[str, type[BaseService]]) -> None:
+        """Keep the results and streams of services that still apply, start only the new ones."""
+        old_shown = list(self._shown)
+        for sid in old_shown:
+            if sid not in classes:
+                self.cancel_service(sid)
+                self._ran.discard(sid)
+        s = self.store.settings
+        added = [sid for sid in classes if sid not in old_shown]
+        collapsed = set(s.collapsed_services) if s.skip_collapsed_services else set()
+        for sid in added:
+            classes[sid].preload()
+        self._shown = list(classes)
+        self.services_updated.emit(qid, req, list(classes), added, [sid for sid in added if sid in collapsed])
+        self.redetected.emit(qid, req)
+        for sid in added:
+            if sid not in collapsed:
+                self.run_service(sid)
 
     def shutdown(self) -> None:
         self._shutting_down = True

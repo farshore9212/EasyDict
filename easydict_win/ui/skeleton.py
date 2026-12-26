@@ -33,20 +33,20 @@ class Skeleton(QWidget):
     def is_animating(self) -> bool:
         return self._timer.isActive()
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         return QSize(120, self.fontMetrics().lineSpacing() * len(LINES))
 
-    def showEvent(self, e) -> None:  # noqa: N802
+    def showEvent(self, e) -> None:
         # 0 when "animation effects" are turned off in the system's accessibility settings
         if self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration, None, self) > 0:
             self._timer.start()
         super().showEvent(e)
 
-    def hideEvent(self, e) -> None:  # noqa: N802
+    def hideEvent(self, e) -> None:
         self._timer.stop()
         super().hideEvent(e)
 
-    def paintEvent(self, _) -> None:  # noqa: N802
+    def paintEvent(self, _) -> None:
         phase = math.sin(time.monotonic() * 2 * math.pi / PERIOD_S) if self._timer.isActive() else 0.0
         color = QColor(self._color)
         color.setAlphaF(0.65 + 0.35 * phase)

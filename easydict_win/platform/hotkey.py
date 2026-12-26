@@ -40,6 +40,25 @@ class HotkeyParseError(ValueError):
     pass
 
 
+def _virtual_key(token: str, numpad: bool, shift: bool) -> int | None:
+    """The virtual key code of an upper-case key name, ``None`` if there is no such key."""
+    digit = len(token) == 1 and "0" <= token <= "9"
+    if numpad and digit:
+        return 0x60 + int(token)
+    if numpad and token in _NUMPAD_KEYS:
+        return _NUMPAD_KEYS[token]
+    if shift and token in _SHIFTED_KEYS:
+        base = _SHIFTED_KEYS[token]
+        return ord(base) if "0" <= base <= "9" else _NAMED_KEYS[base]
+    if digit or (len(token) == 1 and "A" <= token <= "Z"):
+        return ord(token)
+    if token.startswith("F") and token[1:].isdigit() and 1 <= int(token[1:]) <= 24:
+        return 0x70 + int(token[1:]) - 1
+    if token.startswith("NUM") and token[3:].isdigit() and len(token) == 4:
+        return 0x60 + int(token[3:])
+    return 0xBB if token == "+" else _NAMED_KEYS.get(token)
+
+
 def parse_hotkey(text: str) -> tuple[int, int]:
     """Parse a Qt-style key sequence such as ``"Alt+Shift+S"`` into
     ``(modifiers, virtual_key)`` for ``RegisterHotKey``."""
@@ -55,31 +74,14 @@ def parse_hotkey(text: str) -> tuple[int, int]:
         token = part.strip().upper()
         if token in _MODIFIERS:
             mods |= _MODIFIERS[token]
-            continue
-        if token == "NUM":  # Qt's keypad prefix: "Ctrl+Num+1"
+        elif token == "NUM":  # Qt's keypad prefix: "Ctrl+Num+1"
             numpad = True
-            continue
-        if vk is not None:
+        elif vk is not None:
             raise HotkeyParseError(tr("包含多个主键：{text}").format(text=text))
-        if numpad and len(token) == 1 and "0" <= token <= "9":
-            vk = 0x60 + int(token)
-        elif numpad and token in _NUMPAD_KEYS:
-            vk = _NUMPAD_KEYS[token]
-        elif token in _SHIFTED_KEYS and mods & win32.MOD_SHIFT:
-            base = _SHIFTED_KEYS[token]
-            vk = ord(base) if "0" <= base <= "9" else _NAMED_KEYS[base]
-        elif len(token) == 1 and ("A" <= token <= "Z" or "0" <= token <= "9"):
-            vk = ord(token)
-        elif token.startswith("F") and token[1:].isdigit() and 1 <= int(token[1:]) <= 24:
-            vk = 0x70 + int(token[1:]) - 1
-        elif token.startswith("NUM") and token[3:].isdigit() and len(token) == 4:
-            vk = 0x60 + int(token[3:])
-        elif token == "+":
-            vk = 0xBB
-        elif token in _NAMED_KEYS:
-            vk = _NAMED_KEYS[token]
         else:
-            raise HotkeyParseError(tr("未知按键：{key}").format(key=part))
+            vk = _virtual_key(token, numpad, bool(mods & win32.MOD_SHIFT))
+            if vk is None:
+                raise HotkeyParseError(tr("未知按键：{key}").format(key=part))
     if vk is None:
         raise HotkeyParseError(tr("缺少主键：{text}").format(text=text))
     is_function_key = 0x70 <= vk <= 0x87

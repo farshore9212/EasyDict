@@ -201,19 +201,19 @@ class HistoryWindow(QWidget):
         self.empty.setVisible(not shown)
         self._update_buttons()
 
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+    def eventFilter(self, obj, event) -> bool:
         if obj is self.tree.viewport() and event.type() == QEvent.Type.Resize:
             self.empty.resize(event.size())
         return super().eventFilter(obj, event)
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         if self._loaded_fresh:
             self._loaded_fresh = False
         else:
             self.refresh()
 
-    def hideEvent(self, event) -> None:  # noqa: N802
+    def hideEvent(self, event) -> None:
         self._search_timer.stop()  # no refresh behind the scenes (the store may be closed by then)
         self._live_timer.stop()
         self._pending_live_refresh = False

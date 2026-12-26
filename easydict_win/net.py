@@ -85,28 +85,28 @@ def preload_async_http() -> None:
     if _async_preloaded:
         return
     if sys.platform == "win32":
-        import asyncio.proactor_events  # noqa: F401
-        import asyncio.windows_events  # noqa: F401
-        import asyncio.windows_utils  # noqa: F401
-    import asyncio.selector_events  # noqa: F401
+        import asyncio.proactor_events
+        import asyncio.windows_events
+        import asyncio.windows_utils
+    import asyncio.selector_events
     import asyncio.sslproto  # noqa: F401
     import encodings.idna  # noqa: F401
     import importlib.util
 
-    import anyio  # noqa: F401
-    import anyio._backends._asyncio  # noqa: F401
+    import anyio
+    import anyio._backends._asyncio
     import anyio._core._eventloop as _anyio_loop
-    import anyio.streams.memory  # noqa: F401
-    import anyio.streams.stapled  # noqa: F401
-    import anyio.streams.tls  # noqa: F401
+    import anyio.streams.memory
+    import anyio.streams.stapled
+    import anyio.streams.tls
     import anyio.to_thread  # noqa: F401
     import certifi  # noqa: F401
-    import httpcore  # noqa: F401
-    import httpcore._async.connection  # noqa: F401
-    import httpcore._async.connection_pool  # noqa: F401
-    import httpcore._async.http11  # noqa: F401
-    import httpcore._async.http_proxy  # noqa: F401
-    import httpcore._async.socks_proxy  # noqa: F401
+    import httpcore
+    import httpcore._async.connection
+    import httpcore._async.connection_pool
+    import httpcore._async.http11
+    import httpcore._async.http_proxy
+    import httpcore._async.socks_proxy
     import httpcore._backends.anyio  # noqa: F401
     import httpcore._backends.auto as _hc_auto
     import httpcore._synchronization as _hc_sync

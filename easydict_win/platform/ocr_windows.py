@@ -23,11 +23,11 @@ def preload_windows_ocr() -> None:
     try:
         if sys.platform == "win32":
             import asyncio.windows_events  # noqa: F401
-        import winrt.windows.foundation  # noqa: F401
-        import winrt.windows.foundation.collections  # noqa: F401
-        import winrt.windows.globalization  # noqa: F401
-        import winrt.windows.graphics.imaging  # noqa: F401
-        import winrt.windows.media.ocr  # noqa: F401
+        import winrt.windows.foundation
+        import winrt.windows.foundation.collections
+        import winrt.windows.globalization
+        import winrt.windows.graphics.imaging
+        import winrt.windows.media.ocr
         import winrt.windows.storage.streams  # noqa: F401
     except Exception:  # pragma: no cover
         log.debug("winrt preload failed", exc_info=True)

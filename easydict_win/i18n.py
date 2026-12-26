@@ -43,5 +43,5 @@ def tr(text: str) -> str:
     return EN.get(text, text)
 
 
-def N_(text: str) -> str:  # noqa: N802 - gettext convention
+def N_(text: str) -> str:
     return text
