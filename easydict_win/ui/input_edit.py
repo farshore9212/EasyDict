@@ -29,6 +29,8 @@ class InputEdit(QPlainTextEdit):
         self._fit()
 
     def setPlainText(self, text: str) -> None:
+        if len(text) > self.LONG_TEXT:
+            self.clear()        # replacing other text directly, Qt lays out the new one twice
         self._reserve_scroll_bar(len(text))
         super().setPlainText(text)
 

@@ -97,7 +97,8 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
     `ResultView` only marks itself outdated there; its height cache is keyed by content, width and font.
   - `EasydictApp.apply_theme()` renders results again only when the colors change, not for another font size.
   - A scroll bar that appears after a long text was set narrows the view and lays the whole text out twice:
-    `InputEdit` shows it before the text arrives.
+    `InputEdit` shows it before the text arrives. `QPlainTextEdit.setPlainText()` also lays a text out twice if
+    the box was not empty, so `InputEdit` clears itself first.
 - **Icon buttons need a name**: create them with `widgets.tool_button()` / `set_tip()`, which set the tooltip and
   the accessible name together. `tests/test_usability.py` walks all three windows and fails on an unnamed control.
 - **Empty states**: `QueryWindow._update_empty_state()` is the only place that decides between the hotkey guide,

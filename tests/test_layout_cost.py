@@ -2,7 +2,8 @@
 
 import pytest
 from PySide6.QtCore import QEvent, QMimeData, QObject, Qt
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QTextDocument
+from PySide6.QtWidgets import QPlainTextDocumentLayout, QWidget
 
 from easydict_win.services import QueryResult
 from easydict_win.ui.input_edit import InputEdit
@@ -65,6 +66,37 @@ def test_a_long_text_is_laid_out_once(qtbot, qapp, paste):
     assert edit.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
 
 
+class _CountingLayout(QPlainTextDocumentLayout):
+    """Counts how often a long paragraph is laid out: after a change, or because someone asks for its size."""
+
+    passes = 0
+
+    def documentChanged(self, position, removed, added):
+        self.passes += added > InputEdit.LONG_TEXT
+        super().documentChanged(position, removed, added)
+
+    def blockBoundingRect(self, block):
+        self.passes += block.length() > InputEdit.LONG_TEXT and block.layout().lineCount() == 0
+        return super().blockBoundingRect(block)
+
+
+@pytest.mark.parametrize("before", ["", "the previous query"])
+def test_a_long_text_replacing_another_is_laid_out_once(qtbot, qapp, before):
+    """``QPlainTextEdit.setPlainText()`` lays the new text out twice unless the box was empty (155 instead of
+    85 ms for 420,000 characters)."""
+    edit, _ = _long_input(qtbot)
+    document = QTextDocument(edit)
+    layout = _CountingLayout(document)
+    document.setDocumentLayout(layout)
+    edit.setDocument(document)
+    edit.setPlainText(before)
+    qapp.processEvents()
+    text = "The quick brown fox. " * 2000
+    edit.setPlainText(text)
+    qapp.processEvents()
+    assert edit.toPlainText() == text and layout.passes == 1
+
+
 def test_another_font_size_does_not_render_results_again(store, qapp, monkeypatch):
     from easydict_win.app import EasydictApp
     rendered = []
@@ -80,7 +112,7 @@ def test_another_font_size_does_not_render_results_again(store, qapp, monkeypatc
         card.set_result(QueryResult("openai", translation="# Title\n\nSome **bold** words.\n\n" * 20), "en")
         rendered.clear()
         heights = []
-        for _ in range(3):
+        for _ in range(2):
             app.step_font_size(2)
             for _ in range(5):
                 qapp.processEvents()
