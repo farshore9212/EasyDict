@@ -8,7 +8,14 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 - **Latest release**: **`v0.4.0`** (`5ca3ac1`, tagged & published 2026-12-22, `main` synced to `5ca3ac1`).
   - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.4.0
   - Assets: `Easydict-0.4.0-setup.exe` (55.6 MB), `Easydict-0.4.0-win-x64-portable.zip` (71.3 MB).
-- **Active branch**: `claude/keen-mccarthy-czy855` (`main` + this `[skip ci]` handoff note).
+- **Active branch**: `claude/sweet-hypatia-t1tr9d` (based on `claude/keen-mccarthy-czy855`; not merged, no PR). Unreleased:
+  a scored review (performance, usability, visuals, stability, code quality), one round per lowest score:
+  - `bdf9481` visuals: contrast >= 4.5:1, focus and disabled looks, palette for native widgets, Markdown spacing,
+    loading skeleton. `82dda6b` usability: first-run guide, "configure this service", undo of history deletes,
+    keyboard operation, accessible names, grouped settings.
+  - `a7006ad`..`1c29dbf` code quality, no behavior change: `app.py` split into `startup.py`, `logs.py`, `capture.py`,
+    `selection_popup.py`; query window and settings dialog split by part; mypy strict; complexity limit 15.
+  - `0447f93`, `2f57980` performance: settings, font size changes and long texts no longer lay out content twice.
 - **Shipped in `v0.4.0`** (the 13 items of the owner-approved project review):
   - `de3e268`: settings never overwritten while unreadable + last-good copy, cut-off AI answers marked, system
     proxy followed at runtime, loopback always direct, SSE connections reused.
@@ -29,16 +36,21 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Verification Status
 
-- **`v0.4.0` (`5ca3ac1`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are
-  **100% green** (Linux checks with `mypy` for both platforms; Windows unit tests, source and packaged
-  `--selftest`, e2e, PyInstaller build, `check_bundle.py`, installer round trip, release publish).
+- **Unreleased work**: `ruff`, `mypy` (strict, both platforms) and all tests pass locally, coverage 85%. CI is
+  still running for `2f57980` when this was written (run `51980061398`); `25806bb` (run `51978106638`) was green.
+- Refactoring checked against the previous version: parsers, language detection, text layout and UIA walk give the
+  same output on about 270,000 generated inputs; position, text and tab order of every control are the same.
+- **`v0.4.0` (`5ca3ac1`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are 100% green.
 - Local `--selftest` on the owner's Mac fails only `rapidocr`: the OCR assets are not downloaded there
   (`scripts/fetch_ocr_assets.py`); `v0.3.0` behaves the same.
 
 ## Next Steps & Open Risks
 
-- Ready for the next work on `claude/keen-mccarthy-czy855` (add a new `## 未发布` section at the top of
-  `CHANGELOG.md` on the next user-visible change).
+- Owner decision: merge this branch and release. The visual changes were reviewed on offscreen Linux screenshots
+  only; look at the windows once on a real Windows desktop first (light and dark).
+- Known gaps, not fixed: about 2% of deliberately malformed service answers (JSON of the wrong shape) show the generic
+  "internal error" instead of a readable reason; result texts are not reachable with `Tab` (their buttons are);
+  clearing the whole history asks for confirmation but cannot be undone.
 - Not verified with live services: Claude Haiku 5.5 requests (checked against the docs only), the real end
   reasons of each LLM API, and switching a real Windows system proxy while the app runs.
 - Hardware-only blind spots outside CI: Chinese with *Windows* OCR, physical multi-monitor / mixed-DPI setups,
