@@ -45,7 +45,7 @@ def test_swap_and_collapse(store, qtbot):
     w, ctrl = make_window(store, qtbot)
     w.query("hello")
     w.swap_languages()
-    assert w.source == "zh-Hans" and w.target == "en"
+    assert w.languages.source == "zh-Hans" and w.languages.target == "en"
     card = ResultCard("google", "Google", LIGHT)
     qtbot.addWidget(card)
     seen = []
@@ -133,7 +133,7 @@ def test_in_app_shortcuts(store, qtbot, qapp, monkeypatch):
 
     w.query("hello")
     qtbot.keyClick(w.input, Qt.Key.Key_T, ctrl_mod)           # swap
-    assert (w.source, w.target) == ("zh-Hans", "en")
+    assert (w.languages.source, w.languages.target) == ("zh-Hans", "en")
     qtbot.keyClick(w.input, Qt.Key.Key_C, shift_ctrl)         # copy query
     assert qapp.clipboard().text() == "hello"
     qtbot.keyClick(w.input, Qt.Key.Key_P, ctrl_mod)           # pin
@@ -956,7 +956,7 @@ def test_query_window_screen_none_swap_guard_empty_hint_and_collapse_flag(store,
         from easydict_win.services import QueryRequest
         w._last_request = QueryRequest("x", "auto", "zh-Hans", "xx-unknown")
         w.swap_languages()
-        assert w.source_combo.currentIndex() >= 0 and w.target_combo.currentIndex() >= 0
+        assert w.languages.source_combo.currentIndex() >= 0 and w.languages.target_combo.currentIndex() >= 0
 
         # Empty-service hint survives redetected emitted after services_updated
         req = QueryRequest("hi", "auto", "zh-Hans", "en")

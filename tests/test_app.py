@@ -2,7 +2,8 @@
 
 import pytest
 
-from easydict_win.app import EasydictApp, image_to_png
+from easydict_win.app import EasydictApp
+from easydict_win.platform.ocr import qimage_to_png
 from easydict_win.services import QueryResult
 
 
@@ -38,7 +39,7 @@ def test_input_and_clipboard_translate(app, qtbot, qapp):
     app.input_translate()
     assert app.window.isVisible()
     qapp.clipboard().setText("clipboard text")
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     assert app.window.input.toPlainText() == "clipboard text"
     app.toggle_window()  # just activated -> hides
     app.handle_message("query:from another instance")
@@ -46,18 +47,18 @@ def test_input_and_clipboard_translate(app, qtbot, qapp):
 
 
 def test_ocr_result_routing(app, qapp):
-    app._ocr_done("recognised text", silent=True)
+    app.capture._ocr_done("recognised text", silent=True)
     assert qapp.clipboard().text() == "recognised text"
-    app._ocr_done("shown text", silent=False)
+    app.capture._ocr_done("shown text", silent=False)
     assert app.window.isVisible() and app.window.input.toPlainText() == "shown text"
-    app._ocr_done(RuntimeError("boom"), silent=False)  # error path only notifies
+    app.capture._ocr_done(RuntimeError("boom"), silent=False)  # error path only notifies
 
 
 def test_image_to_png_upscales_small_captures():
     from PySide6.QtGui import QImage
     small = QImage(50, 20, QImage.Format.Format_RGB32)
     small.fill(0xFFFFFF)
-    png = image_to_png(small)
+    png = qimage_to_png(small)
     big = QImage.fromData(png)
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and big.width() == 100
 
@@ -71,16 +72,17 @@ def test_query_settings_change_detection():
 def test_ocr_prefers_first_language(app, qtbot, monkeypatch):
     from PySide6.QtGui import QImage
 
-    from easydict_win import app as app_module
+    from easydict_win import capture
+    from easydict_win.platform import ocr
     seen = []
-    monkeypatch.setattr(app_module.ocr, "recognize",
+    monkeypatch.setattr(ocr, "recognize",
                         lambda png, engine="auto", lang=None, langs=None, **kw: seen.append((engine, langs)) or "文字")
-    monkeypatch.setattr(app_module.ScreenshotSession, "start", lambda self: None)  # no real overlay
+    monkeypatch.setattr(capture.ScreenshotSession, "start", lambda self: None)  # no real overlay
     app.store.settings.first_language = "ja"
-    app.snip_translate(silent=True)
+    app.capture.snip_translate(silent=True)
     img = QImage(200, 60, QImage.Format.Format_RGB32)
     img.fill(0xFFFFFF)
-    app._snip.finished.emit(img)
+    app.capture.session.finished.emit(img)
     qtbot.waitUntil(lambda: bool(seen), timeout=3000)
     assert seen == [("auto", ["ja", "en"])]
 
@@ -93,12 +95,12 @@ def _white_image(width=200, height=60):
 
 
 def test_ocr_settings_reach_the_engine(app, qtbot, monkeypatch):
-    from easydict_win import app as app_module
+    from easydict_win.platform import ocr
     seen = []
-    monkeypatch.setattr(app_module.ocr, "recognize", lambda png, engine="auto", **kw: seen.append(kw) or "x")
+    monkeypatch.setattr(ocr, "recognize", lambda png, engine="auto", **kw: seen.append(kw) or "x")
     s = app.store.settings
     s.ocr_language, s.ocr_merge_lines = "ja", False
-    app._ocr_image(_white_image(), silent=True)
+    app.capture._ocr_image(_white_image(), silent=True)
     qtbot.waitUntil(lambda: bool(seen), timeout=3000)
     assert seen[0] == {"langs": ["zh-Hans", "en"], "merge": False, "language": "ja"}
 
@@ -107,15 +109,16 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
     from PySide6.QtCore import QMimeData, QUrl
     from PySide6.QtGui import QGuiApplication
 
-    from easydict_win import app as app_module
+    from easydict_win.platform import ocr
+
     pngs = []
-    monkeypatch.setattr(app_module.ocr, "recognize", lambda png, engine="auto", **kw: pngs.append(png) or "图片里的字")
+    monkeypatch.setattr(ocr, "recognize", lambda png, engine="auto", **kw: pngs.append(png) or "图片里的字")
     queried = []
     monkeypatch.setattr(app.window, "query", lambda text: queried.append(text))
     clipboard = QGuiApplication.clipboard()
 
     clipboard.setImage(_white_image())                       # a bitmap (screenshot tool, browser "copy image")
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     qtbot.waitUntil(lambda: queried == ["图片里的字"], timeout=3000)
 
     path = tmp_path / "shot.PNG"                             # an image file copied in Explorer
@@ -123,7 +126,7 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(path))])
     clipboard.setMimeData(mime)
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     qtbot.waitUntil(lambda: len(queried) == 2, timeout=3000)
     from PySide6.QtGui import QImage
     assert isinstance(pngs[1], QImage) and pngs[1].width() == 300
@@ -132,13 +135,13 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
     mime.setText("plain words")
     mime.setImageData(_white_image())
     clipboard.setMimeData(mime)
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     assert queried[-1] == "plain words" and len(pngs) == 2
 
     mime = QMimeData()                                       # other files are not read
     mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "notes.docx"))])
     clipboard.setMimeData(mime)
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     assert len(pngs) == 2
     clipboard.clear()
     app.window.hide()
@@ -147,9 +150,10 @@ def test_clipboard_translate_recognises_images(app, qtbot, monkeypatch, tmp_path
 def test_huge_images_are_scaled_down_for_ocr():
     from PySide6.QtGui import QImage
 
-    from easydict_win import app as app_module
-    png = app_module.image_to_png(_white_image(app_module.OCR_MAX_DIMENSION + 2000, 100))
-    assert QImage.fromData(png).width() == app_module.OCR_MAX_DIMENSION
+    from easydict_win.platform import ocr
+
+    png = ocr.qimage_to_png(_white_image(ocr.MAX_DIMENSION + 2000, 100))
+    assert QImage.fromData(png).width() == ocr.MAX_DIMENSION
 
 
 def test_enabled_services_preloaded_after_startup(store, qtbot, qapp, monkeypatch):
@@ -177,16 +181,16 @@ def test_background_message_does_not_show_window(app):
 
 
 def test_snip_session_closed_externally_resets_app(app, qapp, monkeypatch):
-    app.snip_translate(False)
+    app.capture.snip_translate(False)
     from PySide6.QtCore import QTimer  # noqa: F401
     qapp.processEvents()
     import time
     end = time.monotonic() + 2
-    while app._snip is not None and not app._snip.overlays and time.monotonic() < end:
+    while app.capture.session is not None and not app.capture.session.overlays and time.monotonic() < end:
         qapp.processEvents()
-    app._snip.overlays[0].close()                   # Alt+F4 instead of Esc
+    app.capture.session.overlays[0].close()                   # Alt+F4 instead of Esc
     qapp.processEvents()
-    assert app._snip is None and not app.window.suppress_auto_hide
+    assert app.capture.session is None and not app.window.suppress_auto_hide
 
 
 def test_tray_double_click_leaves_window_open(app, qapp):
@@ -211,7 +215,7 @@ def test_log_file_does_not_contain_queries_or_keys(store, qtbot, qapp, tmp_path,
     import httpx
     import respx
 
-    from easydict_win.app import quiet_network_loggers
+    from easydict_win.logs import quiet_network_loggers
     from easydict_win.query import QueryController
     log_file = tmp_path / "test.log"
     handler = logging.FileHandler(log_file, encoding="utf-8")
@@ -270,11 +274,11 @@ def test_screenshot_sessions_are_freed(app, qapp):
 
     from easydict_win.ui.screenshot import ScreenshotSession
     for _ in range(3):
-        app.snip_translate(False)
+        app.capture.snip_translate(False)
         end = time.monotonic() + 2
-        while not (app._snip and app._snip.overlays) and time.monotonic() < end:
+        while not (app.capture.session and app.capture.session.overlays) and time.monotonic() < end:
             qapp.processEvents()
-        app._snip._cancel()
+        app.capture.session._cancel()
     qapp.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert app.findChildren(ScreenshotSession) == []
@@ -343,21 +347,20 @@ def test_history_is_recorded_and_reopened_from_the_app(app, qtbot):
 
 
 def test_wide_strips_stay_within_the_ocr_size_limit():
+    from easydict_win.platform import ocr
     """Regression: the 2x upscale for small captures skipped the size cap (a 5120x60 strip
     became 10240 px wide, over what Windows OCR accepts)."""
     from PySide6.QtGui import QImage
 
-    from easydict_win import app as app_module
-    png = image_to_png(_white_image(5120, 60))
+    png = qimage_to_png(_white_image(5120, 60))
     img = QImage.fromData(png)
-    assert img.width() == app_module.OCR_MAX_DIMENSION and img.height() >= 60
+    assert img.width() == ocr.MAX_DIMENSION and img.height() >= 60
 
 
 def test_system_ui_language_prefers_the_display_language(monkeypatch):
     from PySide6.QtCore import QLocale
 
-    from easydict_win import app as app_module
-    from easydict_win import i18n
+    from easydict_win import i18n, startup
 
     class Chinese:  # Chinese Windows with English (United States) regional formats
         def uiLanguages(self):
@@ -367,15 +370,15 @@ def test_system_ui_language_prefers_the_display_language(monkeypatch):
             return "en_US"
 
     monkeypatch.setattr(QLocale, "system", staticmethod(lambda: Chinese()))
-    assert app_module.system_ui_language() == "zh-Hans-CN"
-    assert i18n.resolve("system", app_module.system_ui_language()) == "zh"
+    assert startup.system_ui_language() == "zh-Hans-CN"
+    assert i18n.resolve("system", startup.system_ui_language()) == "zh"
 
     class NoList(Chinese):
         def uiLanguages(self):
             return []
 
     monkeypatch.setattr(QLocale, "system", staticmethod(lambda: NoList()))
-    assert i18n.resolve("system", app_module.system_ui_language()) == "en"
+    assert i18n.resolve("system", startup.system_ui_language()) == "en"
 
 
 def test_image_to_png_flattens_alpha_onto_white_and_respects_max_dim():
@@ -386,7 +389,7 @@ def test_image_to_png_flattens_alpha_onto_white_and_respects_max_dim():
     p = QPainter(img)
     p.fillRect(0, 0, 20, 20, QColor(0, 0, 0, 255))
     p.end()
-    png = image_to_png(img, max_dim=150)
+    png = qimage_to_png(img, max_dim=150)
     out = QImage.fromData(png)
     assert out.width() == 150
     # Transparent background became white (not black), while opaque black stayed dark
@@ -397,14 +400,14 @@ def test_image_to_png_flattens_alpha_onto_white_and_respects_max_dim():
 def test_popup_timer_cancelled_by_actions_and_mouse_press(app):
     app.store.settings.mouse_select_translate = True
     app.store.settings.popup_require_text_cursor = False
-    app.on_gesture(10, 10, True)
-    assert app._popup_timer.isActive()
+    app.selection_popup.on_gesture(10, 10, True)
+    assert app.selection_popup.timer.isActive()
     app.on_mouse_pressed(10, 10)
-    assert not app._popup_timer.isActive()
-    app.on_gesture(10, 10, True)
-    assert app._popup_timer.isActive()
+    assert not app.selection_popup.timer.isActive()
+    app.selection_popup.on_gesture(10, 10, True)
+    assert app.selection_popup.timer.isActive()
     app.input_translate()
-    assert not app._popup_timer.isActive()
+    assert not app.selection_popup.timer.isActive()
 
 
 def test_history_window_star_syncs_query_window(app):
@@ -456,7 +459,7 @@ def test_read_message_handles_already_disconnected_socket():
     from PySide6.QtCore import QByteArray
     from PySide6.QtNetwork import QLocalSocket
 
-    from easydict_win.app import _read_message
+    from easydict_win.single_instance import read_message
 
     class FakeSignal:
         def __init__(self):
@@ -487,7 +490,7 @@ def test_read_message_handles_already_disconnected_socket():
 
     sock = AlreadyClosedSocket()
     received = []
-    _read_message(sock, received.append)
+    read_message(sock, received.append)
     # Even if disconnected fires later too, the message is delivered exactly once
     for fn in sock.disconnected.slots:
         fn()
@@ -507,22 +510,22 @@ def test_apply_settings_skips_stylesheet_when_theme_and_font_unchanged(app, monk
 
 def test_ocr_seq_drops_stale_result(app, monkeypatch):
     shown = []
-    monkeypatch.setattr(app, "_show_for_text", lambda text, query=True: shown.append(text))
-    app._ocr_seq = 2
-    app._ocr_done("stale", silent=False, seq=1)
+    monkeypatch.setattr(app, "show_for_text", lambda text, query=True: shown.append(text))
+    app.capture._ocr_seq = 2
+    app.capture._ocr_done("stale", silent=False, seq=1)
     assert shown == []
-    app._ocr_done("fresh", silent=False, seq=2)
+    app.capture._ocr_done("fresh", silent=False, seq=2)
     assert shown == ["fresh"]
 
 
 def test_server_name_isolated_by_config_dir_and_quit_ipc(app, monkeypatch, tmp_path):
-    from easydict_win import app as app_module
+    from easydict_win import single_instance, startup
     monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path / "a"))
-    name_a = app_module._server_name()
+    name_a = single_instance.server_name()
     monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path / "b"))
-    name_b = app_module._server_name()
+    name_b = single_instance.server_name()
     assert name_a != name_b
-    assert app_module.parse_args(["--quit"]).quit is True
+    assert startup.parse_args(["--quit"]).quit is True
 
     quit_called = []
     monkeypatch.setattr(app.qapp, "quit", lambda: quit_called.append(1))
@@ -532,7 +535,7 @@ def test_server_name_isolated_by_config_dir_and_quit_ipc(app, monkeypatch, tmp_p
 
 def test_history_requery_preserves_target_and_nested_suppress_auto_hide(app):
     queried = []
-    app.window.query = lambda text: queried.append((text, app.window.source, app.window.target))
+    app.window.query = lambda text: queried.append((text, app.window.languages.source, app.window.languages.target))
     app._show_for_history("bonjour", "ja")
     assert queried == [("bonjour", "auto", "ja")]
 
@@ -572,7 +575,7 @@ def test_snip_translate_after_quit_does_not_open_overlays(app, qtbot, monkeypatc
     started = []
     from easydict_win.ui.screenshot import ScreenshotSession
     monkeypatch.setattr(ScreenshotSession, "start", lambda self: started.append(1))
-    app.snip_translate(False)
+    app.capture.snip_translate(False)
     app._cleanup()
     qtbot.wait(60)
     assert started == []
@@ -615,20 +618,20 @@ def test_on_gesture_suppresses_fullscreen_and_ignored_apps(app, monkeypatch):
     # Fullscreen window suppresses popup
     monkeypatch.setattr(win32, "root_window_at", lambda x, y: (100, (0, 0, 1920, 1080), 42))
     monkeypatch.setattr(win32, "is_fullscreen_window", lambda hwnd: True)
-    app.on_gesture(50, 50, True)
-    assert not app._popup_timer.isActive()
+    app.selection_popup.on_gesture(50, 50, True)
+    assert not app.selection_popup.timer.isActive()
 
     # Ignored process name suppresses popup
     monkeypatch.setattr(win32, "is_fullscreen_window", lambda hwnd: False)
     monkeypatch.setattr(win32, "process_name", lambda pid: "windowsterminal.exe")
-    app.on_gesture(50, 50, True)
-    assert not app._popup_timer.isActive()
+    app.selection_popup.on_gesture(50, 50, True)
+    assert not app.selection_popup.timer.isActive()
 
     # Normal app allows popup
     monkeypatch.setattr(win32, "process_name", lambda pid: "notepad.exe")
-    app.on_gesture(50, 50, True)
-    assert app._popup_timer.isActive()
-    app._popup_timer.stop()
+    app.selection_popup.on_gesture(50, 50, True)
+    assert app.selection_popup.timer.isActive()
+    app.selection_popup.timer.stop()
 
 
 def test_run_bg_swallows_bridge_runtime_error_and_deferred_file_logging(app, monkeypatch, tmp_path):
@@ -636,7 +639,7 @@ def test_run_bg_swallows_bridge_runtime_error_and_deferred_file_logging(app, mon
     import threading
     from logging.handlers import RotatingFileHandler
 
-    from easydict_win import app as app_module
+    from easydict_win import logs
 
     # Bridge signal raising RuntimeError during teardown must not bubble out of daemon thread
     errors: list[BaseException] = []
@@ -671,10 +674,10 @@ def test_run_bg_swallows_bridge_runtime_error_and_deferred_file_logging(app, mon
     saved_handlers = list(root.handlers)
     try:
         root.handlers.clear()
-        app_module.setup_logging(verbose=False, file_logging=False)
+        logs.setup_logging(verbose=False, file_logging=False)
         assert not (tmp_path / "logtest" / "logs" / "easydict.log").exists()
         assert not any(isinstance(h, RotatingFileHandler) for h in root.handlers)
-        app_module.enable_file_logging(verbose=False)
+        logs.enable_file_logging(verbose=False)
         assert (tmp_path / "logtest" / "logs" / "easydict.log").exists()
         assert any(isinstance(h, RotatingFileHandler) for h in root.handlers)
     finally:
@@ -709,7 +712,7 @@ def test_clipboard_translate_missing_image_file_stats_off_gui_thread(app, qtbot,
     mime.setText("fallback words")
     clipboard = QGuiApplication.clipboard()
     clipboard.setMimeData(mime)
-    app.clipboard_translate()
+    app.capture.clipboard_translate()
     qtbot.waitUntil(lambda: queried == ["fallback words"], timeout=3000)
     assert stat_threads and all(tid != gui_tid for tid in stat_threads)
     clipboard.clear()
@@ -801,29 +804,30 @@ def test_changes_made_while_the_settings_are_open_survive_saving(app, monkeypatc
 def test_history_target_applies_to_that_text_only(app):
     w = app.window
     app._show_for_history("你好", "ja")
-    assert app.controller.current_request.target == "ja" == w.target
+    assert app.controller.current_request.target == "ja" == w.languages.target
     w.submit()                                              # Enter on the same text keeps it
     assert app.controller.current_request.target == "ja"
-    app._show_for_text("今天天气很好")
-    assert w.target == "auto" and app.controller.current_request.target == "en"
+    app.show_for_text("今天天气很好")
+    assert w.languages.target == "auto" and app.controller.current_request.target == "en"
 
     app._show_for_history("你好", "ja")
     w.input.setPlainText("typed something else")
     w.submit()
-    assert w.target == "auto"
+    assert w.languages.target == "auto"
 
     app._show_for_history("你好", "ja")                      # chosen by hand: stays
-    w.target_combo.setCurrentIndex(w.target_combo.findData("fr"))
-    w.target_combo.activated.emit(w.target_combo.currentIndex())
-    app._show_for_text("今天天气很好")
-    assert w.target == "fr"
+    w.languages.target_combo.setCurrentIndex(w.languages.target_combo.findData("fr"))
+    w.languages.target_combo.activated.emit(w.languages.target_combo.currentIndex())
+    app.show_for_text("今天天气很好")
+    assert w.languages.target == "fr"
 
 
 def test_window_hidden_for_a_screenshot_comes_back(app, qtbot, monkeypatch):
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtGui import QImage
 
-    from easydict_win import app as app_module
+    from easydict_win import capture
+    from easydict_win.platform import ocr
     img = QImage(200, 100, QImage.Format.Format_RGB32)
     img.fill(0xFFFFFF)
     outcome = {}
@@ -847,9 +851,9 @@ def test_window_hidden_for_a_screenshot_comes_back(app, qtbot, monkeypatch):
             raise outcome["text"]
         return outcome["text"]
 
-    monkeypatch.setattr(app_module, "ScreenshotSession", Session)
-    monkeypatch.setattr(app_module.ocr, "preload", lambda *_: None)
-    monkeypatch.setattr(app_module.ocr, "recognize", recognize)
+    monkeypatch.setattr(capture, "ScreenshotSession", Session)
+    monkeypatch.setattr(ocr, "preload", lambda *_: None)
+    monkeypatch.setattr(ocr, "recognize", recognize)
     notes = []
     monkeypatch.setattr(app, "notify", notes.append)
     for silent, grabbed, text in ((False, True, ""), (False, True, RuntimeError("x")), (True, True, "text"),
@@ -858,8 +862,8 @@ def test_window_hidden_for_a_screenshot_comes_back(app, qtbot, monkeypatch):
         for visible in (True, False):
             app.window.show_at(None) if visible else app.window.hide()
             notes.clear()
-            app.snip_translate(silent)
-            qtbot.waitUntil(lambda: app._snip is None, timeout=2000)
+            app.capture.snip_translate(silent)
+            qtbot.waitUntil(lambda: app.capture.session is None, timeout=2000)
             if grabbed:
                 qtbot.waitUntil(lambda: bool(notes), timeout=2000)
             assert app.window.isVisible() is visible, (silent, grabbed, text)
@@ -871,12 +875,12 @@ def test_crashes_and_thread_exceptions_reach_the_log(monkeypatch, tmp_path, capl
     import sys
     import threading
 
-    from easydict_win import app as app_module
+    from easydict_win import logs
     monkeypatch.setenv("EASYDICT_CONFIG_DIR", str(tmp_path))
     for name in ("excepthook", "unraisablehook"):
         monkeypatch.setattr(sys, name, getattr(sys, name))
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
-    app_module.setup_logging(file_logging=False)
+    logs.setup_logging(file_logging=False)
 
     def fail():
         raise ValueError("from a thread")
@@ -900,18 +904,18 @@ def test_crashes_and_thread_exceptions_reach_the_log(monkeypatch, tmp_path, capl
     was_enabled = faulthandler.is_enabled()
     crash_log = tmp_path / "logs" / "crash.log"
     try:
-        file = app_module.enable_crash_log()
+        file = logs.enable_crash_log()
         assert file is not None and faulthandler.is_enabled()
         faulthandler.dump_traceback(file, all_threads=False)
         file.close()
         assert "test_crashes_and_thread_exceptions" in crash_log.read_text("utf-8")
         caplog.clear()
-        file = app_module.enable_crash_log()        # the next start moves it into the log
+        file = logs.enable_crash_log()        # the next start moves it into the log
         assert "previous run" in caplog.text and "test_crashes_and_thread_exceptions" in caplog.text
         assert crash_log.read_text("utf-8") == ""
         caplog.clear()
         file.close()
-        app_module.enable_crash_log().close()
+        logs.enable_crash_log().close()
         assert caplog.text == ""
     finally:
         faulthandler.disable()

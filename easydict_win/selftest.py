@@ -51,7 +51,7 @@ def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
 
 
 def _render_text_png(text: str) -> bytes:
-    from .app import image_to_png
+    from .platform.ocr import qimage_to_png
     img = QImage(900, 160, QImage.Format.Format_RGB32)
     img.fill(QColor("white"))
     p = QPainter(img)
@@ -62,7 +62,7 @@ def _render_text_png(text: str) -> bytes:
     p.setPen(QColor("black"))
     p.drawText(QRect(0, 0, 900, 160), Qt.AlignmentFlag.AlignCenter, text)
     p.end()
-    return image_to_png(img)
+    return qimage_to_png(img)
 
 
 # ----------------------------------------------------------------- checks ----
@@ -121,7 +121,7 @@ def _check_full_app(ctx: _SelftestContext) -> object:
         ctx.qapp.processEvents()
         visible = a.window.isVisible()
         a.window.hide()
-        return {"window": visible, "hotkey_errors": a.hotkey_errors, "mouse_hook": a.watcher.running}
+        return {"window": visible, "hotkey_errors": a.hotkey_errors, "mouse_hook": a.selection_popup.watcher.running}
     finally:
         a._cleanup()
 

@@ -305,11 +305,11 @@ def test_english_tray_menu_and_restart_notice(store, qtbot, qapp, monkeypatch):
         assert labels[0] == "Input translate" and "History…" in labels and labels[-1] == "Quit"
         notices = []
         monkeypatch.setattr(app, "notify", lambda message, *a: notices.append(message))
-        app._ocr_done("", silent=False)
+        app.capture._ocr_done("", silent=False)
         assert notices == ["No text was recognized"]
     finally:
         app.hotkeys.stop()
-        app.watcher.stop()
+        app.selection_popup.watcher.stop()
         app.controller.shutdown()
         app.history.close()
         app.tray.hide()

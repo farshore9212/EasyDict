@@ -406,7 +406,7 @@ def _render_png(text, families, px=40, width=None):
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 
-    from easydict_win.app import image_to_png
+    from easydict_win.platform.ocr import qimage_to_png
     font = QFont()
     font.setFamilies(families)
     font.setPixelSize(px)
@@ -420,7 +420,7 @@ def _render_png(text, families, px=40, width=None):
     painter.setPen(QColor("black"))
     painter.drawText(QRect(30, 30, rect.width() + 4, rect.height()), flags, text)
     painter.end()
-    return image_to_png(img)
+    return qimage_to_png(img)
 
 
 CJK_FONTS = ["Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Micro Hei", "PingFang SC"]
@@ -555,8 +555,8 @@ def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
-    from easydict_win.app import image_to_png
     from easydict_win.platform import ocr
+    from easydict_win.platform.ocr import qimage_to_png
     if not ocr.rapidocr_available():
         pytest.skip("RapidOCRLite assets not fetched")
     # 217 * 3 = 651 bytes/row -> Qt pads bytesPerLine() to 652; decoder must strip padding cleanly
@@ -569,7 +569,7 @@ def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
     painter.setPen(QColor("black"))
     painter.drawText(QRect(0, 0, 217, 91), Qt.AlignmentFlag.AlignCenter, "ABC 123")
     painter.end()
-    odd_png = image_to_png(odd)
+    odd_png = qimage_to_png(odd)
     w, h, raw = ocr._decode_png_rgb(odd_png)
     assert (w, h, len(raw)) == (217, 91, 217 * 91 * 3)
     odd_text = ocr.rapid_ocr(odd_png)
@@ -579,7 +579,7 @@ def test_rapidocr_handles_odd_width_blank_and_invalid_png(qapp):
 
     blank = QImage(160, 48, QImage.Format.Format_RGB32)
     blank.fill(QColor("white"))
-    assert ocr.rapid_ocr(image_to_png(blank)) == ""
+    assert ocr.rapid_ocr(qimage_to_png(blank)) == ""
 
     with pytest.raises(ocr.OCRError):
         ocr.rapid_ocr(b"not a valid png")

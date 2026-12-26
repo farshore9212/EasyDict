@@ -43,7 +43,11 @@ def windows_ocr_available() -> bool:
         return False
 
 
-def max_image_dimension(default: int = 8000) -> int:
+#: images are scaled down to this: Windows OCR rejects more than 10000 px on a side
+MAX_DIMENSION = 8000
+
+
+def max_image_dimension(default: int = MAX_DIMENSION) -> int:
     """Maximum pixel side length accepted by Windows OCR (e.g. 4096 on older Windows 10
     builds, 10000 on newer builds), falling back to ``default`` when unavailable."""
     if sys.platform != "win32":

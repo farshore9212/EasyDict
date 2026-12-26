@@ -562,7 +562,7 @@ def _():
     pump(0.5)
     a = app()
     assert not a.hotkey_errors, a.hotkey_errors
-    assert a.watcher.running
+    assert a.selection_popup.watcher.running
     return {"tray_visible": a.tray.isVisible()}
 
 
@@ -600,10 +600,10 @@ def _():
     keys("ctrl", "home")
     x, y = notepad_text_point()
     drag(x - 50, y, x + 200, y)  # select some text on the first line
-    shown = wait_until(lambda: a.popup.isVisible(), 2)
+    shown = wait_until(lambda: a.selection_popup.button.isVisible(), 2)
     still_fg = foreground() == NOTEPAD["hwnd"]  # the popup must not steal focus
     assert shown, "popup not shown"
-    c = a.popup.geometry().center()
+    c = a.selection_popup.button.geometry().center()
     mouse_move(c.x(), c.y())
     pump(0.05)
     mouse_move(c.x() + 1, c.y())
@@ -665,8 +665,8 @@ def show_target_label() -> QLabel:
 
 def snip_over(lbl: QLabel) -> None:
     g = lbl.frameGeometry()
-    wait_until(lambda: app()._snip is not None and app()._snip.overlays and
-               all(o.isVisible() for o in app()._snip.overlays), 3)
+    wait_until(lambda: app().capture.session is not None and app().capture.session.overlays and
+               all(o.isVisible() for o in app().capture.session.overlays), 3)
     pump(0.3)
     drag(g.left() + 4, g.top() + 4, g.right() - 4, g.bottom() - 4, steps=8)
 
@@ -675,7 +675,7 @@ def snip_over(lbl: QLabel) -> None:
 def _():
     a = app()
     lbl = show_target_label()
-    a.snip_translate(False)
+    a.capture.snip_translate(False)
     snip_over(lbl)
     ok = wait_until(lambda: a.window.isVisible() and "Hello" in a.window.input.toPlainText(), 8)
     info = {"window": a.window.isVisible(), "input": a.window.input.toPlainText()}
@@ -687,11 +687,11 @@ def _():
 @scenario("app_snip_cancel_with_escape")
 def _():
     a = app()
-    a.snip_translate(False)
-    wait_until(lambda: a._snip is not None and a._snip.overlays, 3)
+    a.capture.snip_translate(False)
+    wait_until(lambda: a.capture.session is not None and a.capture.session.overlays, 3)
     pump(0.4)
     keys("esc")
-    ok = wait_until(lambda: a._snip is None, 3)
+    ok = wait_until(lambda: a.capture.session is None, 3)
     assert ok
     return "cancelled"
 
@@ -701,7 +701,7 @@ def _():
     a = app()
     lbl = TARGET.get("label") or show_target_label()
     QGuiApplication.clipboard().setText("")
-    a.snip_translate(True)
+    a.capture.snip_translate(True)
     snip_over(lbl)
     ok = wait_until(lambda: "Hello" in QGuiApplication.clipboard().text(), 8)
     info = {"clipboard": QGuiApplication.clipboard().text(), "window_shown": a.window.isVisible()}
@@ -718,7 +718,7 @@ def _():
     QGuiApplication.clipboard().setText("")
     a.window.show_at(None)
     pump(0.3)
-    a.snip_translate(True)
+    a.capture.snip_translate(True)
     snip_over(lbl)
     ok = wait_until(lambda: "Hello" in QGuiApplication.clipboard().text(), 8)
     pump(0.3)
@@ -752,9 +752,9 @@ def _():
     QTimer.singleShot(800, click_save)
     a.open_settings()
     info = {"dialog_found": state.get("found"), "hotkey": store.settings.hotkeys.clipboard_translate,
-            "mouse_hook_running": a.watcher.running, "errors": a.hotkey_errors}
+            "mouse_hook_running": a.selection_popup.watcher.running, "errors": a.hotkey_errors}
     assert state.get("found") and store.settings.hotkeys.clipboard_translate == "Ctrl+Alt+Shift+F7"
-    assert not a.watcher.running and not a.hotkey_errors, info
+    assert not a.selection_popup.watcher.running and not a.hotkey_errors, info
     return info
 
 
@@ -799,14 +799,14 @@ def _():
     a.window.query("hello")
     pump(0.2)
     keys("ctrl", "t")                                   # swap languages
-    swapped = wait_until(lambda: (a.window.source, a.window.target) == ("zh-Hans", "en"), 2)
+    swapped = wait_until(lambda: (a.window.languages.source, a.window.languages.target) == ("zh-Hans", "en"), 2)
     keys("ctrl", "k")                                   # clear input
     cleared = wait_until(lambda: a.window.input.toPlainText() == "", 2)
     keys("ctrl", "p")                                   # pin
     pinned = wait_until(lambda: a.window.pinned, 2)
     keys("ctrl", "p")
-    a.window.source_combo.setCurrentIndex(0)
-    a.window.target_combo.setCurrentIndex(0)
+    a.window.languages.source_combo.setCurrentIndex(0)
+    a.window.languages.target_combo.setCurrentIndex(0)
     keys("ctrl", "w")                                   # hide
     hidden = wait_until(lambda: not a.window.isVisible(), 2)
     info = {"swap": swapped, "clear": cleared, "pin": pinned, "hide": hidden}
@@ -942,8 +942,8 @@ def _():
 
 @scenario("ocr_chinese")
 def _():
-    from easydict_win.app import image_to_png
     from easydict_win.platform import ocr
+    from easydict_win.platform.ocr import qimage_to_png
     langs = ocr.windows_ocr_languages()
     if not any(t.lower().startswith("zh") for t in langs):
         return {"skipped": "no Chinese OCR language pack on this machine", "languages": langs}
@@ -953,7 +953,7 @@ def _():
     lbl.setFont(f)
     lbl.setStyleSheet("background: white; color: black; padding: 20px;")
     lbl.adjustSize()
-    png = image_to_png(lbl.grab().toImage())
+    png = qimage_to_png(lbl.grab().toImage())
     text = ocr.recognize(png, "windows", lang="zh-Hans")
     info = {"languages": langs, "result": text}
     assert "你好世界" in text.replace(" ", ""), info
@@ -965,8 +965,8 @@ def _():
 def _():
     # Real recognizer geometry: a wrapped paragraph comes back as one paragraph, the title
     # above it and the short list below keep their own lines.
-    from easydict_win.app import image_to_png
     from easydict_win.platform import ocr
+    from easydict_win.platform.ocr import qimage_to_png
     title = "Release notes"
     body = ("Easydict can translate words, selected text and screenshots with many services at the same time, "
             "and it shows every result as soon as that service has answered the request.")
@@ -978,7 +978,7 @@ def _():
     lbl.setFixedWidth(600)
     lbl.setStyleSheet("background: white; color: black; padding: 20px;")
     lbl.adjustSize()
-    png = image_to_png(lbl.grab().toImage())
+    png = qimage_to_png(lbl.grab().toImage())
     merged = ocr.recognize(png, "windows", lang="en")
     plain = ocr.recognize(png, "windows", lang="en", merge=False)
     info = {"merged": merged, "plain_lines": plain.count("\n") + 1}
@@ -1007,7 +1007,7 @@ def _():
     lbl.move(80, 80)
     lbl.show()
     pump(0.3)
-    a.snip_translate(False)
+    a.capture.snip_translate(False)
     snip_over(lbl)
     ok = wait_until(lambda: a.window.isVisible() and "截图翻译" in a.window.input.toPlainText(), 15)
     info = {"input": a.window.input.toPlainText()}
@@ -1019,8 +1019,8 @@ def _():
 
 @scenario("rapidocr_merges_wrapped_lines")
 def _():
-    from easydict_win.app import image_to_png
     from easydict_win.platform import ocr
+    from easydict_win.platform.ocr import qimage_to_png
     body = ("Easydict can translate words, selected text and screenshots with many services at the same time, "
             "and it shows every result as soon as that service has answered the request.")
     lbl = QLabel(f"Release notes\n{body}\nFirst item\nSecond item")
@@ -1031,7 +1031,7 @@ def _():
     lbl.setFixedWidth(600)
     lbl.setStyleSheet("background: white; color: black; padding: 20px;")
     lbl.adjustSize()
-    png = image_to_png(lbl.grab().toImage())
+    png = qimage_to_png(lbl.grab().toImage())
     ocr.preload("rapidocr")
     ocr.warm_up_rapidocr()
     merged = ocr.recognize(png, "rapidocr")
@@ -1101,8 +1101,8 @@ def _():
         keys("ctrl", "home")
         x, y = notepad_text_point()
         drag(x - 50, y, x + 200, y)
-        shown = wait_until(lambda: a.popup.isVisible(), 2)
-        c = a.popup.geometry().center()
+        shown = wait_until(lambda: a.selection_popup.button.isVisible(), 2)
+        c = a.selection_popup.button.geometry().center()
         mouse_move(c.x(), c.y())
         mouse_move(c.x() + 1, c.y())
         pump(0.6)                                       # hover alone must not query
@@ -1153,7 +1153,7 @@ def _():
 def _():
     a = app()
     selection.restore_clipboard([])                       # empty clipboard
-    a.clipboard_translate()
+    a.capture.clipboard_translate()
     ok = wait_until(lambda: a.window.isVisible() and a.window.input.hasFocus(), 3)
     info = {"falls_back_to_input_translate": ok, "input": a.window.input.toPlainText()}
     a.window.hide()
@@ -1281,7 +1281,7 @@ def _():
 def _():
     a = app()
     a.hotkeys.stop()
-    a.watcher.stop()
+    a.selection_popup.watcher.stop()
     a.controller.shutdown()
     a.tray.hide()
     return "stopped"

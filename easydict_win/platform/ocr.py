@@ -43,6 +43,7 @@ from .ocr_rapid import (
     warm_up_rapidocr,
 )
 from .ocr_windows import (
+    MAX_DIMENSION,
     OCRError,
     choose_ocr_language,
     internal_code,
@@ -66,6 +67,7 @@ from .text_layout import (
 )
 
 __all__ = [
+    "MAX_DIMENSION",
     "MIN_WRAPPED_UNITS",
     "OCRError",
     "OcrLine",
@@ -131,7 +133,7 @@ def preload(engine: str = "auto") -> None:
         rapidocr_available()  # loads the tiny C shared library only (no model weights yet)
 
 
-def prepare_image(img: Any, max_dim: int = 8000) -> Any:
+def prepare_image(img: Any, max_dim: int = MAX_DIMENSION) -> Any:
     """Flatten alpha onto white, upscale tiny captures, and cap maximum dimension.
 
     Safe to call on a worker thread (QImage + raster QPainter only; call ``preload()`` on
@@ -172,7 +174,7 @@ def _encode_png(img: Any, max_dim: int | None = None) -> bytes:
     return bytes(data.data())
 
 
-def qimage_to_png(img: Any, max_dim: int = 8000) -> bytes:
+def qimage_to_png(img: Any, max_dim: int = MAX_DIMENSION) -> bytes:
     """Prepare ``img`` for OCR and encode as PNG bytes."""
     return _encode_png(prepare_image(img, max_dim=max_dim))
 
@@ -190,7 +192,7 @@ def ocr_order(engine: str, langs: list[str], language: str | None = None) -> lis
 
 def recognize(image: bytes | Any, engine: str = "auto", lang: str | None = None,
               langs: list[str] | None = None, *, merge: bool = True, language: str | None = None,
-              max_dim: int = 8000) -> str:
+              max_dim: int = MAX_DIMENSION) -> str:
     """Recognise text in a PNG ``bytes`` buffer or a ``QImage``. Blocking; run in a worker
     thread (after ``preload`` on the GUI thread).
 

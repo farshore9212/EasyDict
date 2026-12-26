@@ -223,10 +223,10 @@ def test_tooltips_show_the_shortcuts(window):
     keys = {method: sequences[0] for sequences, _, method in IN_APP_SHORTCUTS}
     for button, method in ((window.pin_btn, "toggle_pin"), (window.history_btn, "show_history"),
                            (window.settings_btn, "show_settings"), (window.copy_input_btn, "copy_query"),
-                           (window.favorite_btn, "toggle_favorite"), (window.swap_btn, "swap_languages")):
+                           (window.favorite_btn, "toggle_favorite"), (window.languages.swap_btn, "swap_languages")):
         assert button.toolTip().endswith(f"({keys[method]})"), method
         assert keys[method] not in button.accessibleName()
-    assert window.target_combo.itemText(0) == "自动选择" and window.source_combo.itemText(0) == "自动检测"
+    assert window.languages.target_combo.itemText(0) == "自动选择" and window.languages.source_combo.itemText(0) == "自动检测"
 
 
 def test_section_headings_are_styled():
