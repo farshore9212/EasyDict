@@ -55,7 +55,7 @@ from .ui.popup_button import PopupButton
 from .ui.query_window import QueryWindow
 from .ui.screenshot import ScreenshotSession
 from .ui.settings_dialog import HOTKEY_LABELS, SettingsDialog
-from .ui.theme import app_icon, current_palette, stylesheet
+from .ui.theme import app_icon, current_palette, qt_palette, stylesheet, sync_color_scheme
 from .ui.tts import Speaker
 
 log = logging.getLogger("easydict")
@@ -102,6 +102,7 @@ class EasydictApp(QObject):
     def __init__(self, qapp: QApplication, store: ConfigStore, background: bool = False) -> None:
         super().__init__()
         self.qapp, self.store = qapp, store
+        sync_color_scheme(store.settings.theme)
         self.palette = current_palette(store.settings.theme)
         self._bridge = _Bridge()
         self._bridge.call.connect(self._deliver_bg)
@@ -298,6 +299,7 @@ class EasydictApp(QObject):
     # ------------------------------------------------------------- settings
     def apply_theme(self, force: bool = False) -> None:
         s = self.store.settings
+        sync_color_scheme(s.theme)      # first: "system" reads the scheme back from Qt
         palette = current_palette(s.theme)
         key = (palette.name, s.font_size)
         if not force and key == self._applied_theme:
@@ -305,6 +307,7 @@ class EasydictApp(QObject):
             return
         self._applied_theme = key
         self.palette = palette
+        self.qapp.setPalette(qt_palette(palette))
         self.qapp.setStyleSheet(stylesheet(self.palette, s.font_size))
         self.window.apply_palette(self.palette)
         self.window.refresh_height()

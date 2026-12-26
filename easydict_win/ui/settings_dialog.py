@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from typing import Any
 
 import httpx
-from PySide6.QtCore import QLocale, QObject, Qt, Signal
+from PySide6.QtCore import QLocale, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -86,6 +86,11 @@ def _choice_combo(items: list[tuple[str, str]], current: str) -> QComboBox:
     return c
 
 
+def _init_spin(box: QSpinBox | QDoubleSpinBox, value: float) -> None:
+    box.lineEdit().setTextMargins(5, 0, 0, 0)   # the stylesheet's padding does not reach the text
+    box.setValue(value)  # type: ignore[arg-type]
+
+
 def ocr_language_choices(current: str) -> list[tuple[str, str]]:
     """(value, label) for the OCR language box: automatic + the installed Windows recognizers."""
     from ..platform.ocr import windows_ocr_languages
@@ -97,6 +102,24 @@ def ocr_language_choices(current: str) -> list[tuple[str, str]]:
     if current != "auto" and current not in installed:   # e.g. the language pack was removed
         items.append((current, tr("{current}（未安装）").format(current=current)))
     return items
+
+
+class _Hint(QLabel):
+    """Small gray explanation under a field, wrapped to the width of the form.
+
+    ``QFormLayout`` reserves the size hint's height, which Qt computes for a much narrower
+    label: without the overrides every hint is followed by one or two empty lines."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setObjectName("Secondary")
+        self.setWordWrap(True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(super().sizeHint().width(), self.fontMetrics().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self.fontMetrics().height())
 
 
 class _TestBridge(QObject):
@@ -126,9 +149,7 @@ class ServiceEditor(QWidget):
         header.addWidget(self.enable_check)
         lay.addLayout(header)
         if cls.description:
-            desc = QLabel(tr(cls.description))
-            desc.setObjectName("Secondary")
-            desc.setWordWrap(True)
+            desc = _Hint(tr(cls.description))
             lay.addWidget(desc)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -143,14 +164,11 @@ class ServiceEditor(QWidget):
             else:
                 form.addRow(tr(f.label) + ("*" if f.required else ""), w)
             if f.help:
-                hl = QLabel(tr(f.help))
-                hl.setObjectName("Secondary")
-                hl.setWordWrap(True)
+                hl = _Hint(tr(f.help))
                 form.addRow("", hl)
         lay.addLayout(form)
         if not cls.config_fields:
-            note = QLabel(tr("该服务无需配置。"))
-            note.setObjectName("Secondary")
+            note = _Hint(tr("该服务无需配置。"))
             lay.addWidget(note)
         row = QHBoxLayout()
         self.test_btn = QPushButton(tr("测试"))
@@ -383,9 +401,7 @@ class SettingsDialog(QDialog):
         self.second_lang = _lang_combo(s.second_language)
         form.addRow(tr("第一语言"), self.first_lang)
         form.addRow(tr("第二语言"), self.second_lang)
-        hint = QLabel(tr("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。"))
-        hint.setWordWrap(True)
-        hint.setObjectName("Secondary")
+        hint = _Hint(tr("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。"))
         form.addRow("", hint)
 
         self.checks: dict[str, QCheckBox] = {}
@@ -418,15 +434,13 @@ class SettingsDialog(QDialog):
             [("system", tr("跟随系统")), ("zh", LANGUAGES["zh-Hans"].name_zh), ("en", LANGUAGES["en"].name_en)],
             s.ui_language)
         form.addRow(tr("界面语言"), self.ui_language)
-        language_hint = QLabel(tr("更改界面语言后需要重新启动 Easydict。"))
-        language_hint.setWordWrap(True)
-        language_hint.setObjectName("Secondary")
+        language_hint = _Hint(tr("更改界面语言后需要重新启动 Easydict。"))
         form.addRow("", language_hint)
         self.theme = _choice_combo([("system", tr("跟随系统")), ("light", tr("浅色")), ("dark", tr("深色"))], s.theme)
         form.addRow(tr("外观"), self.theme)
         self.font_size = QSpinBox()
         self.font_size.setRange(11, 22)
-        self.font_size.setValue(s.font_size)
+        _init_spin(self.font_size, s.font_size)
         form.addRow(tr("字号"), self.font_size)
         self.tts = _choice_combo([("youdao", tr("有道在线发音（英文）+ 系统语音")), ("system", tr("仅系统语音"))], s.tts_engine)
         form.addRow(tr("发音"), self.tts)
@@ -442,17 +456,15 @@ class SettingsDialog(QDialog):
         form.addRow(tr("OCR 引擎"), self.ocr)
         self.ocr_language = _choice_combo(ocr_language_choices(s.ocr_language), s.ocr_language)
         form.addRow(tr("OCR 语言"), self.ocr_language)
-        ocr_hint = QLabel(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
-                             "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
-                             "列出的是系统已安装识别组件的语言。"))
-        ocr_hint.setWordWrap(True)
-        ocr_hint.setObjectName("Secondary")
+        ocr_hint = _Hint(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
+                            "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
+                            "列出的是系统已安装识别组件的语言。"))
         form.addRow("", ocr_hint)
         self.history_limit = QSpinBox()
         self.history_limit.setRange(100, 100000)
         self.history_limit.setSingleStep(500)
         self.history_limit.setSuffix(tr(" 条"))
-        self.history_limit.setValue(s.history_limit)
+        _init_spin(self.history_limit, s.history_limit)
         form.addRow(tr("历史记录上限"), self.history_limit)
         self.popup_ignored_apps = QLineEdit(", ".join(s.popup_ignored_apps))
         self.popup_ignored_apps.setPlaceholderText(tr("进程名用逗号分隔，例如 WindowsTerminal.exe, mstsc.exe"))
@@ -462,8 +474,9 @@ class SettingsDialog(QDialog):
         form.addRow(tr("网络代理"), self.proxy)
         self.timeout = QDoubleSpinBox()
         self.timeout.setRange(3, 120)
+        self.timeout.setDecimals(1)
         self.timeout.setSuffix(tr(" 秒"))
-        self.timeout.setValue(s.timeout)
+        _init_spin(self.timeout, s.timeout)
         form.addRow(tr("超时时间"), self.timeout)
 
         scroll = QScrollArea()
@@ -499,10 +512,8 @@ class SettingsDialog(QDialog):
                 err.setObjectName("Error")
                 form.addRow("", err)
             self.hotkey_edits[key] = edit
-        note = QLabel(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
-                      "划词翻译优先直接读取选中的文字，程序不支持时才模拟 Ctrl+C。"))
-        note.setWordWrap(True)
-        note.setObjectName("Secondary")
+        note = _Hint(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
+                        "划词翻译优先直接读取选中的文字，程序不支持时才模拟 Ctrl+C。"))
         form.addRow("", note)
         self.hotkey_status = QLabel("")
         self.hotkey_status.setObjectName("Error")

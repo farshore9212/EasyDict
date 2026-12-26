@@ -43,6 +43,8 @@ from .markdown_fmt import (
 from .markdown_fmt import (
     render_result_html as render_result_html,
 )
+from .markdown_style import INDENT_WIDTH, style_markdown
+from .skeleton import Skeleton
 from .theme import Palette, icon
 
 
@@ -96,8 +98,10 @@ class _ResultView(QTextBrowser):
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.viewport().setAutoFillBackground(False)
         self.document().setDocumentMargin(0)
+        self.document().setIndentWidth(INDENT_WIDTH)
+        self.document().setUndoRedoEnabled(False)       # nothing to undo in a read-only view
         self._scratch = QTextDocument(self)
-        self.set_link_color(palette.accent)
+        self.set_palette(palette)
         sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
@@ -113,8 +117,11 @@ class _ResultView(QTextBrowser):
         self._commit_len = 0
         self._commit_doc_pos = 0
 
-    def set_link_color(self, color: str) -> None:
-        css = f"a {{ color: {color}; }}"
+    def set_palette(self, palette: Palette) -> None:
+        """Colors for what is rendered from now on; the owner renders the current state again."""
+        self._palette = palette
+        self._reset_stream()
+        css = f"a {{ color: {palette.accent}; }}"
         self.document().setDefaultStyleSheet(css)
         self._scratch.setDefaultStyleSheet(css)
 
@@ -145,6 +152,7 @@ class _ResultView(QTextBrowser):
             doc.clear()
         elif self._format == Qt.TextFormat.MarkdownText:
             doc.setMarkdown(text)
+            style_markdown(doc, 0, self._palette)
         else:
             doc.setHtml(text)
         self._on_doc_changed()
@@ -160,6 +168,7 @@ class _ResultView(QTextBrowser):
         prepared = markdown_with_line_breaks(md_text)
         if pos == 0:
             doc.setMarkdown(prepared)
+            style_markdown(doc, 0, self._palette)
             return
         # Prepend a sentinel block so every block in ``prepared`` (headings, lists, tables)
         # starts on its own fresh block inside the fragment rather than inheriting the tail block.
@@ -170,6 +179,7 @@ class _ResultView(QTextBrowser):
         sc.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
         cur.setPosition(pos)
         cur.insertFragment(QTextDocumentFragment(sc))
+        style_markdown(doc, pos + 1, self._palette)
 
     def set_streaming_markdown(self, raw_text: str) -> None:
         """Incrementally render streamed Markdown, committing finished top-level blocks once."""
@@ -350,6 +360,8 @@ class ResultCard(QFrame):
         self.word_layout.setSpacing(6)
         bl.addWidget(self.word_row)
 
+        self.skeleton = Skeleton(palette.border)
+        bl.addWidget(self.skeleton)
         self.content = _ResultView(palette)
         self.content.linkActivated.connect(_open_web_link)
         bl.addWidget(self.content)
@@ -410,8 +422,8 @@ class ResultCard(QFrame):
     def set_palette(self, palette: Palette) -> None:
         """Re-render the current state with new theme colors (no re-query)."""
         self.palette_ = palette
-        self.content.set_link_color(palette.accent)
-        self.content._reset_stream()
+        self.content.set_palette(palette)
+        self.skeleton.set_color(palette.border)
         for b in self.findChildren(QToolButton):
             if b.property("edIconName"):
                 b.setIcon(icon(b.property("edIconName"), palette.secondary, b.property("edIconSize") or 16))
@@ -440,7 +452,8 @@ class ResultCard(QFrame):
         self.result = None
         self.status.setText(tr("查询中…"))
         self._clear_word_row()
-        self._set_rich(f"<span style='color:{self.palette_.secondary}'>…</span>")
+        self._set_rich("")
+        self.skeleton.show()
         for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
             b.hide()
 
@@ -467,6 +480,7 @@ class ResultCard(QFrame):
         if text is None or self._state[0] != "partial":
             return
         start = time.monotonic()
+        self.skeleton.hide()
         self.status.setText(tr("生成中…"))
         if self.markdown:
             self.content.set_streaming_markdown(text)
@@ -478,6 +492,8 @@ class ResultCard(QFrame):
         self._partial_due = start + min(PARTIAL_MAX_INTERVAL, max(PARTIAL_MIN_INTERVAL, cost * PARTIAL_PACING))
 
     def _drop_partial(self) -> None:
+        """Leave the previous state: called first by every ``set_*`` except ``set_partial``."""
+        self.skeleton.hide()
         self._pending_partial = None
         self._partial_timer.stop()
         self._set_notice("")

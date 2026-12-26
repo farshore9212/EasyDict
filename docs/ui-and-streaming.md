@@ -16,6 +16,16 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
 - `theme.py` applies `* { color: {p.text}; }` globally: any top-level window (`#HistoryWindow`, etc.) or item
   view (`QTreeWidget`, `QHeaderView`) omitted from QSS becomes unreadable when the app theme differs from the
   OS theme.
+- **Colors live in `theme.Palette` only**: `accent` is for text, `accent_fill` for backgrounds under
+  `accent_text`, `control` for outlines that must be seen. `tests/test_theme.py` checks WCAG contrast (4.5:1 text,
+  3:1 outlines). QSS icons are files named after their color: run `python scripts/make_icon.py` after changing
+  `secondary` or `accent_text`.
+- **QSS is not enough for a theme**: Qt takes link, placeholder and highlight colors from `QPalette` and title bars
+  from the color scheme. `apply_theme()` sets all three; `sync_color_scheme()` must run before
+  `current_palette("system")`, which reads the scheme back.
+- A QSS rule on `QKeySequenceEdit` or on the text of a spin box has no effect: style the `QLineEdit` inside the former,
+  use `lineEdit().setTextMargins()` for the latter. Hints under form fields are `settings_dialog._Hint`, because
+  `QFormLayout` reserves a word-wrapped `QLabel`'s size hint (1-2 empty lines).
 - **Never clear `QApplication.setStyleSheet("")`** in Qt 6.12 (e.g. in test teardowns): unwrapping the global
   `QStyleSheetStyle` leaves stale style state that segfaults when a later `qapp.setStyleSheet(...)` runs;
   apply per-test QSS directly to the target widget (`dlg.setStyleSheet(...)`) instead.
@@ -35,7 +45,11 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
   - Qt's Markdown importer interprets raw HTML (`<input>`, `List<String>` vanished and swallowed trailing
     text). Always normalize `\r\n`/`\r` before fence scanning and run `markdown_fmt._neutralize_markup`
     (escaping `<` and `![` outside code spans/fences) in front of any Markdown rendering path.
-  - Keep `_scratch`'s link stylesheet synced with `document()` (`set_link_color`).
+  - `markdown_style.style_markdown(doc, start, palette)` runs after **every** import: Qt computes paragraph spacing
+    from the font's point size (-1 with pixel sizes, so 0), paints links with the application palette, and starts a
+    table that follows a code block with an empty line in its first cell. It visits only what follows `start`, and
+    formats runs of equal blocks with one edit (a code block may have 1000s of lines).
+  - The document stylesheet (`_ResultView.set_palette`) applies to HTML results only, not to imported Markdown.
 - **Incremental streaming architecture**: completed top-level blocks before a safe blank-line boundary are
   committed once into `QTextDocument` via a sentinel-block `QTextDocumentFragment` (preserving heading, list,
   and table block formats); subsequent partials replace only the trailing block (~1.35 ms/update on an 18K-char

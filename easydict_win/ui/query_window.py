@@ -284,6 +284,8 @@ class QueryWindow(QWidget):
                 sc.activated.connect(getattr(self, method))
                 self.shortcuts.setdefault(method, []).append(sc)
 
+        self.input.setFocus()       # not the first button, however the window is shown
+
         controller.started.connect(self._on_started)
         controller.services_updated.connect(self._on_services_updated)
         controller.partial.connect(self._on_partial)
