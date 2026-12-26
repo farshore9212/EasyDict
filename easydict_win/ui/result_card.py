@@ -8,7 +8,14 @@ import time
 from typing import Any
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QTextCursor, QTextDocument, QTextDocumentFragment
+from PySide6.QtGui import (
+    QDesktopServices,
+    QGuiApplication,
+    QKeyEvent,
+    QTextCursor,
+    QTextDocument,
+    QTextDocumentFragment,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -46,16 +53,7 @@ from .markdown_fmt import (
 from .markdown_style import INDENT_WIDTH, style_markdown
 from .skeleton import Skeleton
 from .theme import Palette, icon
-
-
-def _tool(name: str, tip: str, p: Palette, size: int = 16) -> QToolButton:
-    b = QToolButton()
-    b.setProperty("edIconName", name)
-    b.setProperty("edIconSize", size)
-    b.setIcon(icon(name, p.secondary, size))
-    b.setToolTip(tip)
-    b.setCursor(Qt.CursorShape.PointingHandCursor)
-    return b
+from .widgets import flash_done, set_icon, tool_button
 
 
 def _open_web_link(url: str) -> None:
@@ -74,7 +72,22 @@ PARTIAL_MAX_INTERVAL = 1.0
 
 
 class _Header(QFrame):
+    """Collapses / expands the card: by mouse, or with the keyboard once focused."""
+
     clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("ResultHeader")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleDescription(tr("按 Enter 折叠或展开"))
+
+    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+            return
+        super().keyPressEvent(e)
 
     def mouseReleaseEvent(self, e):  # noqa: N802
         if e.button() == Qt.MouseButton.LeftButton:
@@ -309,11 +322,13 @@ class _ResultView(QTextBrowser):
 
 
 class ResultCard(QFrame):
-    """Signals: ``speak(text, lang, audio_url)``, ``toggled(service_id, collapsed)``, ``retry(service_id)``."""
+    """Signals: ``speak(text, lang, audio_url)``, ``toggled(service_id, collapsed)``, ``retry(service_id)``,
+    ``configure(service_id)``."""
 
     speak = Signal(str, str, str)
     toggled = Signal(str, bool)
     retry = Signal(str)
+    configure = Signal(str)
     copied = Signal(str)
 
     def __init__(self, service_id: str, service_name: str, palette: Palette, collapsed: bool = False,
@@ -332,11 +347,9 @@ class ResultCard(QFrame):
         root.setSpacing(4)
 
         self.header = _Header()
-        self.header.setObjectName("ResultHeader")
-        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
         hl = QHBoxLayout(self.header)
         hl.setContentsMargins(4, 2, 2, 2)
-        self.name_label = QLabel(service_name)
+        self.name_label = QLabel()
         self.name_label.setObjectName("ServiceName")
         self.status = QLabel("")
         self.status.setObjectName("Status")
@@ -376,17 +389,22 @@ class ResultCard(QFrame):
         tools = QHBoxLayout()
         tools.setContentsMargins(0, 2, 0, 0)
         tools.setSpacing(2)
-        self.speak_btn = _tool("speaker", tr("朗读"), palette)
-        self.copy_btn = _tool("copy", tr("复制"), palette)
-        self.link_btn = _tool("link", tr("在网页中查看"), palette)
-        self.retry_btn = _tool("retry", tr("重试"), palette)
-        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
+        self.speak_btn = tool_button("speaker", tr("朗读"), palette)
+        self.copy_btn = tool_button("copy", tr("复制"), palette)
+        self.link_btn = tool_button("link", tr("在网页中查看"), palette)
+        self.retry_btn = tool_button("retry", tr("重试"), palette)
+        self.configure_btn = tool_button("settings", tr("设置此服务"), palette)
+        self.configure_btn.setText(tr("设置此服务"))
+        self.configure_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._tools = (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn, self.configure_btn)
+        for b in self._tools:
             tools.addWidget(b)
         tools.addStretch(1)
         self.speak_btn.clicked.connect(self._speak_result)
         self.copy_btn.clicked.connect(self._copy)
         self.link_btn.clicked.connect(self._open_link)
         self.retry_btn.clicked.connect(lambda: self.retry.emit(self.service_id))
+        self.configure_btn.clicked.connect(lambda: self.configure.emit(self.service_id))
         bl.addLayout(tools)
         root.addWidget(self.body)
 
@@ -396,11 +414,21 @@ class ResultCard(QFrame):
         self._partial_due = 0.0       # monotonic time before which no partial is rendered
         self._pending_partial: str | None = None
 
+        self.set_name(service_name)
         self._state: tuple[Any, ...] = ("loading",)
         self.set_loading()
         self._apply_collapsed()
 
+    def set_name(self, name: str) -> None:
+        self.name_label.setText(name)
+        self.header.setAccessibleName(name)
+        self.content.setAccessibleName(name)
+
     # ------------------------------------------------------------- state
+    def _show_tools(self, *shown: QToolButton) -> None:
+        for b in self._tools:
+            b.setVisible(b in shown)
+
     def _apply_collapsed(self) -> None:
         self.body.setVisible(not self._collapsed)
         self.chevron.setPixmap(icon("chevron-right" if self._collapsed else "chevron-down",
@@ -426,7 +454,7 @@ class ResultCard(QFrame):
         self.skeleton.set_color(palette.border)
         for b in self.findChildren(QToolButton):
             if b.property("edIconName"):
-                b.setIcon(icon(b.property("edIconName"), palette.secondary, b.property("edIconSize") or 16))
+                set_icon(b, b.property("edIconName"), palette.secondary)
         self._apply_collapsed()
         kind, *args = self._state
         getattr(self, f"set_{kind}")(*args)
@@ -439,8 +467,7 @@ class ResultCard(QFrame):
         self.status.setText(tr("已折叠，展开后查询"))
         self._clear_word_row()
         self._set_rich("")
-        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
-            b.hide()
+        self._show_tools()
 
     def is_pending(self) -> bool:
         return self._state[0] == "pending"
@@ -454,8 +481,7 @@ class ResultCard(QFrame):
         self._clear_word_row()
         self._set_rich("")
         self.skeleton.show()
-        for b in (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn):
-            b.hide()
+        self._show_tools()
 
     def _set_rich(self, rich_text: str) -> None:
         self.content.setTextFormat(Qt.TextFormat.RichText)
@@ -502,21 +528,20 @@ class ResultCard(QFrame):
         self.notice.setText(tr("译文不完整：{reason}").format(reason=reason) if reason else "")
         self.notice.setVisible(bool(reason))
 
-    def set_error(self, message: str) -> None:
+    def set_error(self, message: str, configurable: bool = False) -> None:
+        """``configurable``: the service has settings that may fix it, so offer to open them."""
         if self._state[0] == "partial" and self._state[1].strip():
             # keep what was already streamed (and maybe read) instead of replacing it
             self.set_result(QueryResult(self.service_id, translation=self._state[1], incomplete=message),
                             self.target_lang)
             return
-        self._state = ("error", message)
+        self._state = ("error", message, configurable)
         self._drop_partial()
         self.result = None
         self.status.setText(tr("失败"))
         self._clear_word_row()
         self._set_rich(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
-        for b in (self.speak_btn, self.copy_btn, self.link_btn):
-            b.hide()
-        self.retry_btn.show()
+        self._show_tools(self.retry_btn, *([self.configure_btn] if configurable else []))
 
     def set_result(self, result: QueryResult, target_lang: str) -> None:
         self._state = ("result", result, target_lang)
@@ -539,7 +564,7 @@ class ResultCard(QFrame):
                 self.word_layout.addWidget(lbl)
                 speak_text = ph.speak_text or result.word
                 if speak_text:  # nothing to say: no (dead) speaker button
-                    btn = _tool("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
+                    btn = tool_button("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
                     btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
                     self.word_layout.addWidget(btn)
             self.word_layout.addStretch(1)
@@ -560,11 +585,9 @@ class ResultCard(QFrame):
                 self._set_markdown(final_text)
         else:
             self._set_rich(render_result_html(result, p))
-        has_text = bool(result.translation.strip())
-        self.speak_btn.setVisible(has_text)
-        self.copy_btn.setVisible(bool(result.copy_text()))
-        self.link_btn.setVisible(bool(result.link))
-        self.retry_btn.setVisible(self.markdown or bool(result.incomplete))
+        self._show_tools(*(button for button, useful in (
+            (self.speak_btn, result.translation.strip()), (self.copy_btn, result.copy_text()),
+            (self.link_btn, result.link), (self.retry_btn, self.markdown or result.incomplete)) if useful))
 
     # ----------------------------------------------------------- actions
     def _speak_result(self) -> None:
@@ -575,7 +598,11 @@ class ResultCard(QFrame):
         if self.result:
             text = self.result.copy_text()
             QGuiApplication.clipboard().setText(text)
+            self.show_copied()
             self.copied.emit(text)
+
+    def show_copied(self) -> None:
+        flash_done(self.copy_btn, self.palette_)
 
     def _open_link(self) -> None:
         if self.result and self.result.link:

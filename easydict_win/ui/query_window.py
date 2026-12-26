@@ -37,9 +37,11 @@ from ..i18n import N_, tr
 from ..languages import AUTO, LANGUAGE_CODES, display_name
 from ..query import QueryController
 from ..services import QueryRequest, QueryResult, service_class, service_name
+from .empty_state import EmptyState
 from .result_card import ResultCard
-from .theme import Palette, icon
+from .theme import Palette
 from .tts import Speaker
+from .widgets import flash_done, set_icon, set_tip, tool_button
 
 log = logging.getLogger(__name__)
 
@@ -58,11 +60,17 @@ IN_APP_SHORTCUTS: list[tuple[tuple[str, ...], str, str]] = [
     (("Ctrl+P",), N_("固定 / 取消固定窗口"), "toggle_pin"),
     (("Ctrl+D",), N_("收藏 / 取消收藏当前查询"), "toggle_favorite"),
     (("Ctrl+H",), N_("打开查询历史"), "show_history"),
+    (("Ctrl+,",), N_("打开设置"), "show_settings"),
     (("Ctrl+W",), N_("隐藏窗口（也可按 Esc）"), "hide"),
     (("Ctrl+=", "Ctrl++"), N_("增大字号"), "increase_font"),
     (("Ctrl+-",), N_("减小字号"), "decrease_font"),
     (("Ctrl+Return", "Ctrl+Enter"), N_("用 Google 搜索输入内容"), "search_web"),
 ]
+
+
+def shortcut_of(method: str) -> str:
+    """The first key sequence of a window action, for tooltips."""
+    return next((keys[0] for keys, _desc, name in IN_APP_SHORTCUTS if name == method), "")
 
 
 class InputEdit(QPlainTextEdit):
@@ -75,6 +83,8 @@ class InputEdit(QPlainTextEdit):
         super().__init__(parent)
         self.setObjectName("InputEdit")
         self.setPlaceholderText(tr("输入文字，Enter 翻译，Shift+Enter 换行"))
+        self.setAccessibleName(tr("要翻译的文字"))
+        self.setTabChangesFocus(True)       # Tab reaches the buttons instead of typing a tab
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -131,6 +141,8 @@ class TitleBar(QFrame):
 class QueryWindow(QWidget):
     open_settings = Signal()
     open_history = Signal()
+    #: "open this service in the settings" (a service id, or "" for the list)
+    configure_service = Signal(str)
     request_snip = Signal()
     hidden = Signal()
     #: +1 / -1: the app changes Settings.font_size and re-applies the theme
@@ -193,14 +205,15 @@ class QueryWindow(QWidget):
         title.setObjectName("Title")
         tl.addWidget(title)
         tl.addStretch(1)
-        self.pin_btn = self._tool("pin", tr("固定窗口（不自动隐藏）"))
+        self.pin_btn = self._tool("pin", tr("固定窗口（不自动隐藏）"), "toggle_pin")
         self.pin_btn.setCheckable(True)
         self.pin_btn.toggled.connect(self.set_pinned)
-        self.history_btn = self._tool("history", tr("查询历史 (Ctrl+H)"))
+        self.history_btn = self._tool("history", tr("查询历史"), "show_history")
         self.history_btn.clicked.connect(self.open_history)
-        self.settings_btn = self._tool("settings", tr("设置"))
+        self.settings_btn = self._tool("settings", tr("设置"), "show_settings")
         self.settings_btn.clicked.connect(self.open_settings)
-        self.close_btn = self._tool("close", tr("隐藏 (Esc)"))
+        self.close_btn = self._tool("close", tr("隐藏"), "")
+        set_tip(self.close_btn, tr("隐藏"), "Esc")
         self.close_btn.clicked.connect(self.hide)
         for b in (self.pin_btn, self.history_btn, self.settings_btn, self.close_btn):
             tl.addWidget(b)
@@ -222,15 +235,15 @@ class QueryWindow(QWidget):
         self.detected_label.setObjectName("Secondary")
         irow.addWidget(self.detected_label)
         irow.addStretch(1)
-        self.speak_input_btn = self._tool("speaker", tr("朗读输入"), 16)
+        self.speak_input_btn = self._tool("speaker", tr("朗读输入"), "speak_input", 16)
         self.speak_input_btn.clicked.connect(self._speak_input)
-        self.copy_input_btn = self._tool("copy", tr("复制输入"), 16)
-        self.copy_input_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.input.toPlainText()))
-        self.favorite_btn = self._tool("star", tr("收藏当前查询 (Ctrl+D)"), 16)
+        self.copy_input_btn = self._tool("copy", tr("复制输入"), "copy_query", 16)
+        self.copy_input_btn.clicked.connect(self.copy_query)
+        self.favorite_btn = self._tool("star", tr("收藏当前查询"), "toggle_favorite", 16)
         self.favorite_btn.clicked.connect(self.toggle_favorite)
-        self.ocr_btn = self._tool("camera", tr("截图翻译"), 16)
+        self.ocr_btn = self._tool("camera", tr("截图翻译"), "", 16)
         self.ocr_btn.clicked.connect(self.request_snip)
-        self.clear_btn = self._tool("clear", tr("清空"), 16)
+        self.clear_btn = self._tool("clear", tr("清空"), "clear", 16)
         self.clear_btn.clicked.connect(self.clear)
         for b in (self.speak_input_btn, self.copy_input_btn, self.favorite_btn, self.ocr_btn, self.clear_btn):
             irow.addWidget(b)
@@ -240,9 +253,10 @@ class QueryWindow(QWidget):
         # --- language bar
         lrow = QHBoxLayout()
         lrow.setSpacing(6)
-        self.source_combo = self._lang_combo()
-        self.target_combo = self._lang_combo()
-        self.swap_btn = self._tool("swap", tr("交换语言"))
+        self.source_combo = self._lang_combo(display_name(AUTO), tr("源语言"))
+        self.target_combo = self._lang_combo(tr("自动选择"), tr("目标语言"))
+        self.target_combo.setToolTip(tr("“自动选择”按设置里的第一、第二语言决定译成哪种语言"))
+        self.swap_btn = self._tool("swap", tr("交换语言"), "swap_languages")
         self.swap_btn.clicked.connect(self.swap_languages)
         lrow.addWidget(self.source_combo, 1)
         lrow.addWidget(self.swap_btn)
@@ -260,6 +274,9 @@ class QueryWindow(QWidget):
         self.results_layout = QVBoxLayout(holder)
         self.results_layout.setContentsMargins(0, 0, 2, 0)
         self.results_layout.setSpacing(8)
+        self.empty_state = EmptyState(s.hotkeys)
+        self.empty_state.open_services.connect(lambda: self.configure_service.emit(""))
+        self.results_layout.addWidget(self.empty_state)
         self.results_layout.addStretch(1)
         self.results_scroll.setWidget(holder)
         lay.addWidget(self.results_scroll, 1)
@@ -284,6 +301,7 @@ class QueryWindow(QWidget):
                 sc.activated.connect(getattr(self, method))
                 self.shortcuts.setdefault(method, []).append(sc)
 
+        self.refresh_hotkeys()
         self.input.setFocus()       # not the first button, however the window is shown
 
         controller.started.connect(self._on_started)
@@ -305,23 +323,34 @@ class QueryWindow(QWidget):
             self._suppress_auto_hide_count = max(0, self._suppress_auto_hide_count - 1)
 
     # ------------------------------------------------------------- helpers
-    def _tool(self, name: str, tip: str, size: int = 18) -> QToolButton:
-        b = QToolButton()
-        b.setProperty("edIconName", name)
-        b.setProperty("edIconSize", size)
-        b.setIcon(icon(name, self.palette_.secondary, size))
-        b.setToolTip(tip)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
+    def _tool(self, name: str, tip: str, method: str, size: int = 18) -> QToolButton:
+        b = tool_button(name, tip, self.palette_, size, shortcut_of(method))
         self._own_tools.append(b)
         return b
 
-    def _lang_combo(self) -> QComboBox:
+    def _lang_combo(self, auto_label: str, accessible_name: str) -> QComboBox:
         c = QComboBox()
-        c.addItem(display_name(AUTO), AUTO)
+        c.setAccessibleName(accessible_name)
+        c.addItem(auto_label, AUTO)
         for code in LANGUAGE_CODES:
             c.addItem(display_name(code), code)
         c.setMaxVisibleItems(16)
         return c
+
+    def refresh_hotkeys(self) -> None:
+        """Show the current global hotkeys (they can be changed in the settings)."""
+        hotkeys = self.store.settings.hotkeys
+        set_tip(self.ocr_btn, tr("截图翻译"), hotkeys.snip_translate)
+        self.empty_state.set_hotkeys(hotkeys)
+
+    def _update_empty_state(self) -> None:
+        req = self._last_request
+        if not self.cards:
+            if req is None:
+                self.empty_state.show_guide()
+            else:
+                self.empty_state.show_no_service(f"{display_name(req.detected)} → {display_name(req.target)}")
+        self.empty_state.setVisible(not self.cards)
 
     def apply_native_frame(self) -> bool:
         """Apply DWM corners/shadow/border color; needs the native window handle."""
@@ -343,9 +372,7 @@ class QueryWindow(QWidget):
         if self.isVisible():
             self.apply_native_frame()  # border color follows the theme
         for b in self._own_tools:
-            name = b.property("edIconName")
-            if name:
-                b.setIcon(icon(name, palette.secondary, b.property("edIconSize") or 18))
+            set_icon(b, b.property("edIconName"), palette.secondary)
         for card in self.cards.values():
             card.set_palette(palette)
         self._show_favorite(self.favorite)
@@ -551,6 +578,7 @@ class QueryWindow(QWidget):
         self._failed_services = set()
         self._last_request = None
         self._show_favorite(False)
+        self._update_empty_state()
         self.input.setFocus()
 
     def set_text(self, text: str) -> None:
@@ -617,6 +645,7 @@ class QueryWindow(QWidget):
         card = self.cards.pop(sid, None)
         if card is not None:
             self.results_layout.removeWidget(card)
+            card.hide()             # it is deleted only when the event loop gets there
             card.deleteLater()
 
     def _ensure_card(self, sid: str, collapsed_set: set[str]) -> ResultCard:
@@ -629,8 +658,9 @@ class QueryWindow(QWidget):
             card.speak.connect(self.speaker.speak)
             card.toggled.connect(self._on_card_toggled)
             card.retry.connect(self.retry_service)
+            card.configure.connect(self.configure_service)
             self.cards[sid] = card
-        card.name_label.setText(name)  # a custom service may have been renamed in the settings
+        card.set_name(name)  # a custom service may have been renamed in the settings
         return card
 
     def _on_started(self, qid: int, req: QueryRequest, service_ids: list[str],
@@ -656,6 +686,7 @@ class QueryWindow(QWidget):
                 card.set_pending()
             else:
                 card.set_loading()
+        self._update_empty_state()
         self.results_scroll.verticalScrollBar().setValue(0)
 
     def _on_services_updated(self, qid: int, req: QueryRequest, service_ids: list[str],
@@ -684,12 +715,12 @@ class QueryWindow(QWidget):
                     card.set_pending()
                 else:
                     card.set_loading()
+        self._update_empty_state()
         self._maybe_auto_copy(qid)
 
     def _show_languages(self, req: QueryRequest) -> None:
         prefix = tr("识别为 ") if req.source == AUTO else ""
-        suffix = tr("（没有启用适用的服务）") if not self._service_order else ""
-        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}{suffix}")
+        self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
 
     def _on_redetected(self, qid: int, req: QueryRequest) -> None:
         """A translation service corrected the offline language guess (same target)."""
@@ -713,6 +744,7 @@ class QueryWindow(QWidget):
                 if text:
                     self._copied_for = qid
                     QGuiApplication.clipboard().setText(text)
+                    self.cards[sid].show_copied()
                     return
                 continue
             if sid in self._failed_services:
@@ -747,7 +779,8 @@ class QueryWindow(QWidget):
             req = self.controller.current_request
             if req is not None:
                 self.cards[sid].target_lang = req.target    # for reading a partial answer aloud
-            self.cards[sid].set_error(message)
+            cls = service_class(sid)
+            self.cards[sid].set_error(message, configurable=cls is not None and bool(cls.config_fields))
             self._deferred_services.discard(sid)
             self._failed_services.add(sid)
             self._maybe_auto_copy(qid)
@@ -791,22 +824,22 @@ class QueryWindow(QWidget):
         text = self.input.toPlainText().strip()
         if text:
             QGuiApplication.clipboard().setText(text)
+            flash_done(self.copy_input_btn, self.palette_)
 
-    def first_result_text(self) -> str:
-        incomplete = ""     # used only when no service gave a complete answer
-        for i in range(self.results_layout.count()):
-            item = self.results_layout.itemAt(i)
-            card = item.widget() if item is not None else None
-            if isinstance(card, ResultCard) and card.result is not None and card.result.copy_text():
+    def first_result_card(self) -> ResultCard | None:
+        incomplete = None     # used only when no service gave a complete answer
+        for sid in self._service_order:
+            card = self.cards.get(sid)
+            if card is not None and card.result is not None and card.result.copy_text():
                 if not card.result.incomplete:
-                    return card.result.copy_text()
-                incomplete = incomplete or card.result.copy_text()
+                    return card
+                incomplete = incomplete or card
         return incomplete
 
     def copy_first_result(self) -> None:
-        text = self.first_result_text()
-        if text:
-            QGuiApplication.clipboard().setText(text)
+        card = self.first_result_card()
+        if card is not None:
+            card._copy()
 
     def speak_input(self) -> None:
         self._speak_input()
@@ -816,6 +849,9 @@ class QueryWindow(QWidget):
 
     def show_history(self) -> None:
         self.open_history.emit()
+
+    def show_settings(self) -> None:
+        self.open_settings.emit()
 
     def toggle_favorite(self) -> None:
         """Star / unstar the query on screen (kept in the history even when it is cleared)."""
@@ -831,10 +867,9 @@ class QueryWindow(QWidget):
 
     def _show_favorite(self, favorite: bool) -> None:
         self.favorite = favorite
-        self.favorite_btn.setProperty("edIconName", "star-filled" if favorite else "star")
-        color = self.palette_.accent if favorite else self.palette_.secondary
-        self.favorite_btn.setIcon(icon("star-filled" if favorite else "star", color, 16))
-        self.favorite_btn.setToolTip(tr("取消收藏 (Ctrl+D)") if favorite else tr("收藏当前查询 (Ctrl+D)"))
+        set_icon(self.favorite_btn, "star-filled" if favorite else "star",
+                 self.palette_.accent if favorite else self.palette_.secondary)
+        set_tip(self.favorite_btn, tr("取消收藏") if favorite else tr("收藏当前查询"), shortcut_of("toggle_favorite"))
 
     def increase_font(self) -> None:
         self.font_size_step.emit(1)

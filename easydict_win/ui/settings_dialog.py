@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from typing import Any
 
 import httpx
-from PySide6.QtCore import QLocale, QObject, QSize, Qt, Signal
+from PySide6.QtCore import QLocale, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,6 +56,7 @@ from ..services import (
     service_class,
     service_name,
 )
+from .widgets import Hint
 
 HOTKEY_LABELS = {
     "input_translate": N_("输入翻译"),
@@ -65,6 +66,8 @@ HOTKEY_LABELS = {
     "show_window": N_("显示 / 隐藏窗口"),
     "clipboard_translate": N_("翻译剪贴板内容"),
 }
+
+GENERAL_TAB, HOTKEYS_TAB, SERVICES_TAB, ABOUT_TAB = range(4)
 
 REPO_URL = "https://github.com/farshore9212/EasyDict"
 UPSTREAM_URL = "https://github.com/tisfeng/Easydict"
@@ -104,24 +107,6 @@ def ocr_language_choices(current: str) -> list[tuple[str, str]]:
     return items
 
 
-class _Hint(QLabel):
-    """Small gray explanation under a field, wrapped to the width of the form.
-
-    ``QFormLayout`` reserves the size hint's height, which Qt computes for a much narrower
-    label: without the overrides every hint is followed by one or two empty lines."""
-
-    def __init__(self, text: str) -> None:
-        super().__init__(text)
-        self.setObjectName("Secondary")
-        self.setWordWrap(True)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(super().sizeHint().width(), self.fontMetrics().height())
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(0, self.fontMetrics().height())
-
-
 class _TestBridge(QObject):
     done = Signal(str, bool, int)
 
@@ -149,7 +134,7 @@ class ServiceEditor(QWidget):
         header.addWidget(self.enable_check)
         lay.addLayout(header)
         if cls.description:
-            desc = _Hint(tr(cls.description))
+            desc = Hint(tr(cls.description))
             lay.addWidget(desc)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -164,11 +149,11 @@ class ServiceEditor(QWidget):
             else:
                 form.addRow(tr(f.label) + ("*" if f.required else ""), w)
             if f.help:
-                hl = _Hint(tr(f.help))
+                hl = Hint(tr(f.help))
                 form.addRow("", hl)
         lay.addLayout(form)
         if not cls.config_fields:
-            note = _Hint(tr("该服务无需配置。"))
+            note = Hint(tr("该服务无需配置。"))
             lay.addWidget(note)
         row = QHBoxLayout()
         self.test_btn = QPushButton(tr("测试"))
@@ -390,99 +375,145 @@ class SettingsDialog(QDialog):
         buttons.addWidget(save)
         lay.addLayout(buttons)
 
+    def show_service(self, sid: str = "") -> None:
+        """Open the services page, at one service if its id is given."""
+        self.tabs.setCurrentIndex(SERVICES_TAB)
+        item = self._service_items.get(sid)
+        if item is not None:
+            self.service_list.setCurrentItem(item)
+            self.service_list.scrollToItem(item)
+            editor = self._ensure_editor(sid)
+            field = next((w for w in editor.widgets.values() if isinstance(w, QLineEdit)), None)
+            if field is not None:       # usually the API key
+                field.setFocus()
+
     # ------------------------------------------------------------ general
     def _general_tab(self) -> QWidget:
-        s = self.s
         page = QWidget()
         form = QFormLayout(page)
-        form.setContentsMargins(16, 16, 16, 16)
+        form.setContentsMargins(16, 8, 16, 16)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.first_lang = _lang_combo(s.first_language)
-        self.second_lang = _lang_combo(s.second_language)
+        self.checks: dict[str, QCheckBox] = {}
+        for title, add_rows in (
+            (tr("语言"), self._language_rows),
+            (tr("划词翻译"), self._selection_rows),
+            (tr("截图与文字识别"), self._ocr_rows),
+            (tr("查询结果"), self._result_rows),
+            (tr("窗口与外观"), self._window_rows),
+            (tr("查询历史"), self._history_rows),
+            (tr("启动与网络"), self._system_rows),
+        ):
+            heading = QLabel(title)
+            heading.setObjectName("Section")
+            form.addRow(heading)
+            add_rows(form)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        return scroll
+
+    def _add_check(self, form: QFormLayout, key: str, label: str, needs: str = "") -> None:
+        """A check box for the bool setting ``key``; grayed out while the one of ``needs`` is off."""
+        box = QCheckBox(label)
+        box.setChecked(bool(getattr(self.s, key)))
+        self.checks[key] = box
+        form.addRow("", box)
+        if needs:
+            self._enable_with(needs, box)
+
+    def _enable_with(self, key: str, widget: QWidget) -> None:
+        self.checks[key].toggled.connect(widget.setEnabled)
+        widget.setEnabled(self.checks[key].isChecked())
+
+    def _language_rows(self, form: QFormLayout) -> None:
+        self.first_lang = _lang_combo(self.s.first_language)
+        self.second_lang = _lang_combo(self.s.second_language)
         form.addRow(tr("第一语言"), self.first_lang)
         form.addRow(tr("第二语言"), self.second_lang)
-        hint = _Hint(tr("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。"))
-        form.addRow("", hint)
-
-        self.checks: dict[str, QCheckBox] = {}
-        for key, label in [
-            ("mouse_select_translate", tr("鼠标划词后显示查询图标")),
-            ("popup_query_on_hover", tr("鼠标悬停在图标上即查询（否则需点击）")),
-            ("popup_require_text_cursor", tr("仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）")),
-            ("window_follows_cursor", tr("划词 / 截图翻译时窗口显示在鼠标附近")),
-            ("window_auto_height", tr("窗口高度随查询结果自动调整（最高不超过手动拖拽的高度）")),
-            ("hide_on_deactivate", tr("窗口失去焦点时自动隐藏（固定时除外）")),
-            ("clear_input_on_show", tr("输入翻译时清空上次的输入")),
-            ("skip_collapsed_services", tr("折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）")),
-            ("auto_query_ocr", tr("截图识别后自动翻译")),
-            ("auto_copy_ocr_text", tr("截图翻译时自动复制识别出的文字")),
-            ("ocr_merge_lines", tr("文字识别时把自动换行的文字合并成段落")),
-            ("auto_copy_first_result", tr("自动复制第一个翻译结果")),
-            ("auto_play_word_audio", tr("查询单词时自动播放发音")),
-            ("restore_clipboard", tr("划词取词后恢复剪贴板原有内容")),
-            ("history_enabled", tr("记录查询历史（只保存在本机，可在“查询历史”窗口中搜索、收藏和清空）")),
-            ("show_window_on_startup", tr("启动时显示窗口")),
-            ("launch_at_login", tr("开机自动启动")),
-        ]:
-            cb = QCheckBox(label)
-            cb.setChecked(bool(getattr(s, key)))
-            self.checks[key] = cb
-            form.addRow("", cb)
-
+        form.addRow("", Hint(tr("输入第一语言时翻译为第二语言，其他语言翻译为第一语言。")))
         # each language under its own name, whatever the current interface language is
         self.ui_language = _choice_combo(
             [("system", tr("跟随系统")), ("zh", LANGUAGES["zh-Hans"].name_zh), ("en", LANGUAGES["en"].name_en)],
-            s.ui_language)
+            self.s.ui_language)
         form.addRow(tr("界面语言"), self.ui_language)
-        language_hint = _Hint(tr("更改界面语言后需要重新启动 Easydict。"))
-        form.addRow("", language_hint)
-        self.theme = _choice_combo([("system", tr("跟随系统")), ("light", tr("浅色")), ("dark", tr("深色"))], s.theme)
+        form.addRow("", Hint(tr("更改界面语言后需要重新启动 Easydict。")))
+
+    def _selection_rows(self, form: QFormLayout) -> None:
+        mouse = "mouse_select_translate"
+        self._add_check(form, mouse, tr("鼠标划词后显示查询图标"))
+        self._add_check(form, "popup_query_on_hover", tr("鼠标悬停在图标上即查询（否则需点击）"), needs=mouse)
+        self._add_check(form, "popup_require_text_cursor",
+                        tr("仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）"), needs=mouse)
+        self.popup_ignored_apps = QLineEdit(", ".join(self.s.popup_ignored_apps))
+        self.popup_ignored_apps.setPlaceholderText(tr("进程名用逗号分隔，例如 WindowsTerminal.exe, mstsc.exe"))
+        form.addRow(tr("划词忽略应用"), self.popup_ignored_apps)
+        self._enable_with(mouse, self.popup_ignored_apps)
+        self._add_check(form, "restore_clipboard", tr("划词取词后恢复剪贴板原有内容"))
+
+    def _ocr_rows(self, form: QFormLayout) -> None:
+        from ..platform.ocr import rapidocr_installed
+        self._add_check(form, "auto_query_ocr", tr("截图识别后自动翻译"))
+        self._add_check(form, "auto_copy_ocr_text", tr("截图翻译时自动复制识别出的文字"))
+        self._add_check(form, "ocr_merge_lines", tr("文字识别时把自动换行的文字合并成段落"))
+        engine = self.s.ocr_engine
+        engines = [("auto", tr("自动（推荐）"))]
+        # RapidOCR ships with the app; a source checkout may lack the packages.
+        if rapidocr_installed() or engine == "rapidocr":
+            engines.append(("rapidocr", tr("RapidOCR（离线，中文更准）") if rapidocr_installed()
+                            else tr("RapidOCR（未安装）")))
+        engines.append(("windows", tr("Windows 系统 OCR")))
+        self.ocr = _choice_combo(engines, engine)
+        form.addRow(tr("OCR 引擎"), self.ocr)
+        self.ocr_language = _choice_combo(ocr_language_choices(self.s.ocr_language), self.s.ocr_language)
+        form.addRow(tr("OCR 语言"), self.ocr_language)
+        form.addRow("", Hint(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
+                                "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
+                                "列出的是系统已安装识别组件的语言。")))
+
+    def _result_rows(self, form: QFormLayout) -> None:
+        self._add_check(form, "skip_collapsed_services", tr("折叠的服务不自动查询，展开时再查（节省付费 AI 服务的费用）"))
+        self._add_check(form, "auto_copy_first_result", tr("自动复制第一个翻译结果"))
+        self._add_check(form, "auto_play_word_audio", tr("查询单词时自动播放发音"))
+        self.tts = _choice_combo([("youdao", tr("有道在线发音（英文）+ 系统语音")), ("system", tr("仅系统语音"))],
+                                 self.s.tts_engine)
+        form.addRow(tr("发音"), self.tts)
+
+    def _window_rows(self, form: QFormLayout) -> None:
+        self.theme = _choice_combo([("system", tr("跟随系统")), ("light", tr("浅色")), ("dark", tr("深色"))],
+                                   self.s.theme)
         form.addRow(tr("外观"), self.theme)
         self.font_size = QSpinBox()
         self.font_size.setRange(11, 22)
-        _init_spin(self.font_size, s.font_size)
+        _init_spin(self.font_size, self.s.font_size)
         form.addRow(tr("字号"), self.font_size)
-        self.tts = _choice_combo([("youdao", tr("有道在线发音（英文）+ 系统语音")), ("system", tr("仅系统语音"))], s.tts_engine)
-        form.addRow(tr("发音"), self.tts)
-        from ..platform.ocr import rapidocr_installed
-        ocr_engines = [("auto", tr("自动（推荐）"))]
-        # RapidOCR ships with the app; a source checkout may lack the packages.
-        if rapidocr_installed() or s.ocr_engine == "rapidocr":
-            ocr_engines.append(("rapidocr", tr("RapidOCR（离线，中文更准）") if rapidocr_installed()
-                                else tr("RapidOCR（未安装）")))
-        ocr_engines.append(("windows", tr("Windows 系统 OCR")))
-        self.ocr = _choice_combo(ocr_engines,
-                                 s.ocr_engine)
-        form.addRow(tr("OCR 引擎"), self.ocr)
-        self.ocr_language = _choice_combo(ocr_language_choices(s.ocr_language), s.ocr_language)
-        form.addRow(tr("OCR 语言"), self.ocr_language)
-        ocr_hint = _Hint(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
-                            "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
-                            "列出的是系统已安装识别组件的语言。"))
-        form.addRow("", ocr_hint)
+        self._add_check(form, "window_follows_cursor", tr("划词 / 截图翻译时窗口显示在鼠标附近"))
+        self._add_check(form, "window_auto_height", tr("窗口高度随查询结果自动调整（最高不超过手动拖拽的高度）"))
+        self._add_check(form, "hide_on_deactivate", tr("窗口失去焦点时自动隐藏（固定时除外）"))
+        self._add_check(form, "clear_input_on_show", tr("输入翻译时清空上次的输入"))
+
+    def _history_rows(self, form: QFormLayout) -> None:
+        self._add_check(form, "history_enabled",
+                        tr("记录查询历史（只保存在本机，可在“查询历史”窗口中搜索、收藏和清空）"))
         self.history_limit = QSpinBox()
         self.history_limit.setRange(100, 100000)
         self.history_limit.setSingleStep(500)
         self.history_limit.setSuffix(tr(" 条"))
-        _init_spin(self.history_limit, s.history_limit)
+        _init_spin(self.history_limit, self.s.history_limit)
         form.addRow(tr("历史记录上限"), self.history_limit)
-        self.popup_ignored_apps = QLineEdit(", ".join(s.popup_ignored_apps))
-        self.popup_ignored_apps.setPlaceholderText(tr("进程名用逗号分隔，例如 WindowsTerminal.exe, mstsc.exe"))
-        form.addRow(tr("划词忽略应用"), self.popup_ignored_apps)
-        self.proxy = QLineEdit(s.proxy)
+        self._enable_with("history_enabled", self.history_limit)
+
+    def _system_rows(self, form: QFormLayout) -> None:
+        self._add_check(form, "launch_at_login", tr("开机自动启动"))
+        self._add_check(form, "show_window_on_startup", tr("启动时显示窗口"))
+        self.proxy = QLineEdit(self.s.proxy)
         self.proxy.setPlaceholderText(tr("留空使用系统代理，例如 http://127.0.0.1:7890"))
         form.addRow(tr("网络代理"), self.proxy)
         self.timeout = QDoubleSpinBox()
         self.timeout.setRange(3, 120)
         self.timeout.setDecimals(1)
         self.timeout.setSuffix(tr(" 秒"))
-        _init_spin(self.timeout, s.timeout)
+        _init_spin(self.timeout, self.s.timeout)
         form.addRow(tr("超时时间"), self.timeout)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(page)
-        return scroll
 
     # ------------------------------------------------------------ hotkeys
     def _hotkey_tab(self) -> QWidget:
@@ -512,7 +543,7 @@ class SettingsDialog(QDialog):
                 err.setObjectName("Error")
                 form.addRow("", err)
             self.hotkey_edits[key] = edit
-        note = _Hint(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
+        note = Hint(tr("全局快捷键需至少包含 Ctrl / Alt / Shift / Win 之一（F1–F24 除外）。\n"
                         "划词翻译优先直接读取选中的文字，程序不支持时才模拟 Ctrl+C。"))
         form.addRow("", note)
         self.hotkey_status = QLabel("")
@@ -755,12 +786,12 @@ class SettingsDialog(QDialog):
                     parsed = parse_hotkey(seq)
                 except HotkeyParseError as e:
                     self.hotkey_status.setText(tr("{label}：{seq} 无效（{e}）").format(label=tr(HOTKEY_LABELS[key]), seq=seq, e=e))
-                    self.tabs.setCurrentIndex(1)
+                    self.tabs.setCurrentIndex(HOTKEYS_TAB)
                     return None
                 if parsed in seen:
                     self.hotkey_status.setText(tr("{seq} 同时用于“{first}”和“{second}”").format(
                         seq=seq, first=tr(HOTKEY_LABELS[seen[parsed]]), second=tr(HOTKEY_LABELS[key])))
-                    self.tabs.setCurrentIndex(1)
+                    self.tabs.setCurrentIndex(HOTKEYS_TAB)
                     return None
                 seen[parsed] = key
             setattr(hk, key, seq)

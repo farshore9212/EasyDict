@@ -7,7 +7,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -60,6 +60,7 @@ class HistoryWindow(QWidget):
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("搜索原文或结果"))
+        self.search.setAccessibleName(tr("搜索原文或结果"))
         self.search.setClearButtonEnabled(True)
         self.favorites_only = QCheckBox(tr("只看收藏"))
         top.addWidget(self.search, 1)
@@ -67,6 +68,7 @@ class HistoryWindow(QWidget):
         lay.addLayout(top)
 
         self.tree = QTreeWidget()
+        self.tree.setAccessibleName(tr("查询历史"))
         self.tree.setColumnCount(len(COLUMNS))
         self.tree.setHeaderLabels([tr(c) for c in COLUMNS])
         self.tree.setRootIsDecorated(False)
@@ -81,6 +83,11 @@ class HistoryWindow(QWidget):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
         lay.addWidget(self.tree, 1)
+        self.empty = QLabel(self.tree.viewport())
+        self.empty.setObjectName("Secondary")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.tree.viewport().installEventFilter(self)
 
         bottom = QHBoxLayout()
         self.status = QLabel("")
@@ -89,10 +96,13 @@ class HistoryWindow(QWidget):
         self.requery_btn.setObjectName("Primary")
         self.favorite_btn = QPushButton(tr("收藏 / 取消收藏"))
         self.delete_btn = QPushButton(tr("删除"))
+        self.undo_btn = QPushButton(tr("撤销删除"))
+        self.undo_btn.hide()        # only offered right after deleting
+        self._deleted: list[HistoryEntry] = []      # in memory only: the file no longer has them
         self.export_btn = QPushButton(tr("导出 CSV…"))
         self.clear_btn = QPushButton(tr("清空…"))
         bottom.addWidget(self.status, 1)
-        for b in (self.requery_btn, self.favorite_btn, self.delete_btn, self.export_btn, self.clear_btn):
+        for b in (self.undo_btn, self.requery_btn, self.favorite_btn, self.delete_btn, self.export_btn, self.clear_btn):
             bottom.addWidget(b)
         lay.addLayout(bottom)
 
@@ -117,9 +127,12 @@ class HistoryWindow(QWidget):
         self.delete_btn.clicked.connect(self.delete_selected)
         self.export_btn.clicked.connect(self.export)
         self.clear_btn.clicked.connect(self.clear)
+        self.undo_btn.clicked.connect(self.undo_delete)
         delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tree)
         delete.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete.activated.connect(self.delete_selected)
+        undo = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
+        undo.activated.connect(self.undo_delete)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self._loaded_fresh = False
@@ -183,7 +196,15 @@ class HistoryWindow(QWidget):
             self.tree.setUpdatesEnabled(True)
         shown = len(entries)
         self.status.setText(tr("共 {total} 条").format(total=total) if shown == total else tr("显示 {shown} / {total} 条").format(shown=shown, total=total))
+        if not shown:
+            self.empty.setText(tr("还没有记录：查询过的文字会出现在这里") if not total else tr("没有符合条件的记录"))
+        self.empty.setVisible(not shown)
         self._update_buttons()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self.tree.viewport() and event.type() == QEvent.Type.Resize:
+            self.empty.resize(event.size())
+        return super().eventFilter(obj, event)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -197,6 +218,7 @@ class HistoryWindow(QWidget):
         self._live_timer.stop()
         self._pending_live_refresh = False
         self._loaded_fresh = False
+        self._set_undo([])
         super().hideEvent(event)
         self.closed.emit()
 
@@ -234,17 +256,30 @@ class HistoryWindow(QWidget):
 
     def delete_selected(self) -> None:
         entries = self.selected_entries()
-        if entries:
-            self._mutate(lambda: self.history.delete([e.id for e in entries]))
+        if entries and self._mutate(lambda: self.history.delete([e.id for e in entries])):
+            self._set_undo(entries)
+            self.status.setText(tr("已删除 {n} 条").format(n=len(entries)))
 
-    def _mutate(self, change: Callable[[], object]) -> None:
+    def undo_delete(self) -> None:
+        entries = self._deleted
+        if entries and self._mutate(lambda: self.history.restore(entries)):
+            self._set_undo([])
+
+    def _set_undo(self, entries: list[HistoryEntry]) -> None:
+        self._deleted = entries
+        self.undo_btn.setVisible(bool(entries))
+
+    def _mutate(self, change: Callable[[], object]) -> bool:
         """Run a database change, refresh, and tell the app (the query window's star may follow)."""
+        ok = True
         try:
             change()
         except sqlite3.Error:
             log.exception("could not change the history")
+            ok = False
         self.refresh()
         self.changed.emit()
+        return ok
 
     def export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, tr("导出查询历史"), "easydict-history.csv", "CSV (*.csv)")
@@ -260,4 +295,5 @@ class HistoryWindow(QWidget):
     def clear(self) -> None:
         answer = QMessageBox.question(self, tr("清空查询历史"), tr("删除全部历史记录？收藏的条目会保留。"))
         if answer == QMessageBox.StandardButton.Yes:
+            self._set_undo([])
             self._mutate(lambda: self.history.clear(keep_favorites=True))

@@ -229,6 +229,16 @@ class HistoryStore:
         self._non_fav_count = None
         self._scrub()
 
+    def restore(self, entries: list[HistoryEntry]) -> int:
+        """Put deleted entries back as they were; one queried again in the meantime stays as it is."""
+        rows = [(e.id, e.text, e.source, e.target, e.result, e.service, int(e.favorite), e.count, e.created, e.updated)
+                for e in entries]
+        with self._db:
+            cur = self._db.executemany(
+                f"INSERT OR IGNORE INTO history ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        self._non_fav_count = None
+        return cur.rowcount
+
     def discard_unused(self, entry_id: int) -> bool:
         """Delete an entry unless it is starred or has a result (an abandoned attempt)."""
         with self._db:

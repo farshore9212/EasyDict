@@ -706,7 +706,7 @@ def test_phonetics_only_card_and_size_grip_drag_cap(store, qtbot):
     w._on_finished(1, "youdao_dict", QueryResult("youdao_dict", phonetics=[Phonetic("音标", "/həˈloʊ/")]))
     assert not w.cards["youdao_dict"].copy_btn.isVisible()
     w._on_finished(1, "google", QueryResult("google", translation="你好"))
-    assert w.first_result_text() == "你好"
+    assert w.first_result_card().result.copy_text() == "你好"
 
     # A size-grip drag updates _height_cap even while a LayoutRequest (_fit_pending) is queued
     w._fit_pending = True
@@ -961,9 +961,9 @@ def test_query_window_screen_none_swap_guard_empty_hint_and_collapse_flag(store,
         req = QueryRequest("hi", "auto", "zh-Hans", "en")
         ctrl.current_id, ctrl.current_request = 1, req
         w._on_services_updated(1, req, [], [], [])
-        assert "没有启用适用的服务" in w.detected_label.text()
+        assert w.empty_state.button.isVisibleTo(w)
         w._on_redetected(1, req)
-        assert "没有启用适用的服务" in w.detected_label.text()
+        assert w.empty_state.button.isVisibleTo(w)
 
         # Collapsing a card when skip_collapsed_services=False must not cancel the in-flight service
         store.settings.skip_collapsed_services = False

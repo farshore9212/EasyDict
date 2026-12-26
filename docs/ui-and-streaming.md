@@ -24,7 +24,7 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
   from the color scheme. `apply_theme()` sets all three; `sync_color_scheme()` must run before
   `current_palette("system")`, which reads the scheme back.
 - A QSS rule on `QKeySequenceEdit` or on the text of a spin box has no effect: style the `QLineEdit` inside the former,
-  use `lineEdit().setTextMargins()` for the latter. Hints under form fields are `settings_dialog._Hint`, because
+  use `lineEdit().setTextMargins()` for the latter. Hints under form fields are `widgets.Hint`, because
   `QFormLayout` reserves a word-wrapped `QLabel`'s size hint (1-2 empty lines).
 - **Never clear `QApplication.setStyleSheet("")`** in Qt 6.12 (e.g. in test teardowns): unwrapping the global
   `QStyleSheetStyle` leaves stale style state that segfaults when a later `qapp.setStyleSheet(...)` runs;
@@ -89,7 +89,15 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
   permanently mutates the `QTimer`'s stored interval; `popup()` must explicitly call
   `_hide_timer.start(POPUP_TIMEOUT_MS)` rather than no-arg `start()`.
 - **In-app shortcuts** live in one single table: `ui/query_window.py:IN_APP_SHORTCUTS` (drives both key
-  bindings and the settings dialog list).
+  bindings, the settings dialog list and, through `shortcut_of()`, the button tooltips).
+- **Icon buttons need a name**: create them with `widgets.tool_button()` / `set_tip()`, which set the tooltip and
+  the accessible name together. `tests/test_usability.py` walks all three windows and fails on an unnamed control.
+- **Empty states**: `QueryWindow._update_empty_state()` is the only place that decides between the hotkey guide,
+  "no enabled service fits" and nothing; do not append such messages to `detected_label` (it widens the window).
+- **A card inserted into a visible layout is hidden until the next event pass** (Qt shows it with a queued call):
+  tests must wait for it before checking `isVisible()` of anything inside.
+- **Undo of a history delete** keeps the entries in memory only (`HistoryWindow._deleted`) and drops them on hide
+  and on clear, because deleted text must not stay on disk (see `docs/services-and-network.md`).
 - **`HistoryWindow` & z-order**: `refresh_if_visible()` uses a **leading + trailing** 100 ms throttle (first
   live signal refreshes synchronously; bursts within 100 ms coalesce into one trailing refresh with batched
   `addTopLevelItems`). `open_history()` hides an unpinned auto-hide `QueryWindow` or temporarily demotes its

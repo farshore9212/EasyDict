@@ -127,7 +127,8 @@ class EasydictApp(QObject):
         self.controller = QueryController(store, self)
         self.speaker = Speaker(store.settings, self, runner=self.controller.async_runner)
         self.window = QueryWindow(store, self.controller, self.speaker, self.palette)
-        self.window.open_settings.connect(self.open_settings)
+        self.window.open_settings.connect(lambda: self.open_settings())
+        self.window.configure_service.connect(self.open_service_settings)
         self.history = HistoryStore(store.directory / "history.db")
         self.recorder = HistoryRecorder(store, self.history, self.controller, self)
         self.window.recorder = self.recorder
@@ -266,7 +267,7 @@ class EasydictApp(QObject):
         self.mouse_action.toggled.connect(self._toggle_mouse_select)
         menu.addAction(self.mouse_action)
         settings = QAction(tr("设置…"), menu)
-        settings.triggered.connect(self.open_settings)
+        settings.triggered.connect(lambda: self.open_settings())
         menu.addAction(settings)
         menu.addSeparator()
         quit_action = QAction(tr("退出"), menu)
@@ -327,6 +328,7 @@ class EasydictApp(QObject):
             self.watcher.stop()
             self._hide_popup()
         self.popup.hover_mode = s.popup_query_on_hover
+        self.window.refresh_hotkeys()
         if hasattr(self, "mouse_action"):
             self.mouse_action.blockSignals(True)
             self.mouse_action.setChecked(s.mouse_select_translate)
@@ -358,9 +360,15 @@ class EasydictApp(QObject):
                     for k, v in self.hotkey_errors.items()]
             self.notify(tr("部分快捷键注册失败：\n") + "\n".join(msgs))
 
-    def open_settings(self) -> None:
+    def open_service_settings(self, service_id: str) -> None:
+        """From a result card: straight to the service that needs an API key, for example."""
+        self.open_settings(lambda dlg: dlg.show_service(service_id))
+
+    def open_settings(self, prepare: Callable[[SettingsDialog], None] | None = None) -> None:
         if self._settings_open:
             if self._settings_dialog is not None:   # may be buried under other windows
+                if prepare is not None:
+                    prepare(self._settings_dialog)
                 self._settings_dialog.raise_()
                 self._settings_dialog.activateWindow()
             return
@@ -381,6 +389,8 @@ class EasydictApp(QObject):
             dlg = SettingsDialog(self.store.settings, self.hotkey_errors, async_runner=self.controller.async_runner)
             dlg.setWindowIcon(app_icon())
             self._settings_dialog = dlg
+            if prepare is not None:
+                prepare(dlg)
             result = dlg.exec()
             self._settings_dialog = None
             if result:

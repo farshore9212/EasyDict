@@ -100,7 +100,7 @@ Python 3.10+。发布版安装包和便携版已内置离线 OCR 文件，开箱
 | `Ctrl+T` | 交换语言 | `Ctrl+P` | 固定 / 取消固定 |
 | `Ctrl+W` / `Esc` | 隐藏窗口 | `Ctrl+=` / `Ctrl+-` | 增大 / 减小字号 |
 | `Ctrl+D` | 收藏 / 取消收藏当前查询 | `Ctrl+H` | 打开查询历史 |
-| `Ctrl+Enter` | 用 Google 搜索输入内容 | | |
+| `Ctrl+Enter` | 用 Google 搜索输入内容 | `Ctrl+,` | 打开设置 |
 
 ## 使用提示
 

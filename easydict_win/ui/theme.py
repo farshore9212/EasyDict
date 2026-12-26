@@ -136,6 +136,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
 
     QLabel#Secondary, QLabel#Status {{ color: {p.secondary}; font-size: {small}px; }}
     QLabel#ServiceName {{ font-weight: 600; }}
+    QLabel#Section {{ font-weight: 600; font-size: {font_size + 1}px; padding-top: 10px; }}
     QLabel#Error {{ color: {p.error}; }}
     QLabel#Phonetic {{ color: {p.secondary}; }}
     QLabel#Notice {{ color: {p.error}; font-size: {small}px; }}
@@ -176,7 +177,9 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QCheckBox::indicator:checked, QListWidget::indicator:checked {{ background: {p.accent_fill}; border-color: {p.accent_fill}; image: url("{check}"); }}
     QCheckBox::indicator:focus {{ border: 2px solid {p.accent}; width: 12px; height: 12px; }}
     QCheckBox::indicator:checked:focus {{ border-color: {p.text}; }}
-    QCheckBox::indicator:disabled {{ border-color: {p.border}; }}
+    QCheckBox::indicator:disabled {{ border-color: {p.border}; background: {p.window}; }}
+    QCheckBox::indicator:checked:disabled {{ border-color: {p.disabled}; background: {p.disabled}; }}
+    QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{ background: {p.window}; color: {p.disabled}; }}
 
     QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
     QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
