@@ -182,7 +182,6 @@ def test_background_message_does_not_show_window(app):
 
 def test_snip_session_closed_externally_resets_app(app, qapp, monkeypatch):
     app.capture.snip_translate(False)
-    from PySide6.QtCore import QTimer  # noqa: F401
     qapp.processEvents()
     import time
     end = time.monotonic() + 2

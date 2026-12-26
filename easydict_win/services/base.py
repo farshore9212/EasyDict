@@ -59,10 +59,6 @@ class CancelEvent(threading.Event):
             except Exception:
                 pass
 
-    def remove_callback(self, callback: Callable[[], Any]) -> None:
-        with self._cb_lock:
-            self._callbacks = [cb for cb in self._callbacks if cb is not callback]
-
     def set(self) -> None:
         super().set()
         with self._cb_lock:

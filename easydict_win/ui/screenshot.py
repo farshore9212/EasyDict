@@ -33,7 +33,6 @@ class _Overlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setMouseTracking(True)
-        self.screen_ = screen
         self.shot = shot
         self.accent = QColor(accent)
         self.origin: QPoint | None = None

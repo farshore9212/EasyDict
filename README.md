@@ -156,7 +156,11 @@ GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型�
 
 ```
 easydict_win/
-├── app.py              # 入口：托盘、快捷键、划词、截图、单实例
+├── startup.py          # 入口：命令行参数、单实例、日志初始化，然后启动 app.py
+├── app.py              # 应用主体：托盘、快捷键、设置与各窗口的协调
+├── capture.py          # 划词 / 剪贴板 / 截图 OCR 取得待翻译的文本
+├── selection_popup.py  # 划词后出现的悬浮图标
+├── logs.py             # 日志与崩溃日志
 ├── query.py            # 并发查询调度（asyncio），流式结果、语言重检测
 ├── net.py              # 网络线程、HTTP 客户端与代理
 ├── config.py           # 设置（JSON，密钥用 DPAPI 加密）
@@ -172,7 +176,10 @@ easydict_win/
 │   ├── mouse_hook.py   #   Raw Input 鼠标划词手势识别
 │   ├── ocr.py          #   OCR 入口（引擎在 ocr_rapid.py / ocr_windows.py，段落合并在 text_layout.py）
 │   └── autostart.py    #   开机自启
-└── ui/                 # PySide6 界面：查询窗口、结果卡片、截图选区、悬浮图标、设置
+└── ui/                 # PySide6 界面
+    ├── query_window.py #   查询窗口（窗口行为在 floating_window.py，语言栏在 language_bar.py）
+    ├── result_card.py  #   结果卡片（正文与流式 Markdown 渲染在 result_view.py）
+    └── settings_dialog.py  # 设置（各分页在 settings_general.py / settings_services.py）
 ```
 
 #### 新增一个翻译服务

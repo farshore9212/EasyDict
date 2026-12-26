@@ -42,8 +42,8 @@ Read this document before changing version metadata, PyInstaller packaging (`eas
 ## CI Pipeline & Artifact Storage Quota
 
 - `.github/workflows/ci.yml` runs on every push and PR (a newer push to the same branch cancels the prior run;
-  full run takes ~7 minutes). Job `lint-test` (Ubuntu: `ruff`, `mypy` for Linux and with `--platform win32`,
-  `pytest` + coverage) gates job `windows`:
+  full run takes ~7 minutes). Job `lint-test` (Ubuntu: `ruff` including function complexity `<= 15`,
+  `mypy` in strict mode for Linux and with `--platform win32`, `pytest` + coverage) gates job `windows`:
   1. Optional Chinese Windows OCR language pack (`workflow_dispatch` with `install_zh_ocr`, 10+ min).
   2. Unit tests (`pytest`) and `--selftest` from source.
   3. `scripts/e2e_windows.py` (drives real `SendInput` keyboard/mouse against Notepad and full `EasydictApp`).

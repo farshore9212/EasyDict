@@ -85,6 +85,6 @@ storage (`history.py`), language detection (`langdetect.py`), or single-instance
   - Every `HistoryRecorder` call invoked from `QueryWindow` must swallow `sqlite3.Error`.
   - Deletions by the user go through `_scrub()`: `secure_delete` alone leaves stale copies in unused page
     space and in the WAL, so the database is rewritten (`VACUUM`) and the WAL truncated.
-- **Single-instance IPC** (`single_instance.py`, `app.py`): `main()` enforces one instance via `QLockFile` +
+- **Single-instance IPC** (`single_instance.py`, `startup.py`): `main()` enforces one instance via `QLockFile` +
   `QLocalServer` supporting messages `show`, `ocr`, `query:<text>`, `quit`, and `noop` (CLI flags:
   `--background`, `--text "..."`, `--ocr`, `--quit`, `--selftest [report.json]`).

@@ -74,10 +74,10 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
   closed one alive, ~190 widgets re-polished on every theme change). It takes over only the fields the user
   edited (`app.merge_edited_settings`), since the live settings can change meanwhile (tray toggle, geometry),
   and `apply_settings()` must not register hotkeys while `_settings_dialog` is set.
-- **Screenshots hide the window**: `_restore_after_ocr` brings it back (`QueryWindow.show_inactive()`, without
+- **Screenshots hide the window**: `TextCapture._restore_later` (`capture.py`) brings it back (`QueryWindow.show_inactive()`, without
   taking focus) after silent, empty, failed or cancelled OCR.
-- **Temporary target language**: a history re-query uses `QueryWindow.override_target()`, which applies to that
-  text only. Any new entry point that shows other text must call `end_language_override()`.
+- **Temporary target language**: a history re-query uses `LanguageBar.override_target()` (`window.languages`), which
+  applies to that text only. Any new entry point that shows other text must call `languages.end_override()`.
 - **IME safety**: an *active* `QueryWindow` is hidden only by losing activation; the mouse-hook "outside
   click" path applies only when shown without activation. Otherwise clicking an IME candidate window hides
   `QueryWindow` mid-typing.
@@ -88,7 +88,7 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
 - **`PopupButton._hide_timer` explicit interval**: `leaveEvent()` calls `_hide_timer.start(1500)`, which
   permanently mutates the `QTimer`'s stored interval; `popup()` must explicitly call
   `_hide_timer.start(POPUP_TIMEOUT_MS)` rather than no-arg `start()`.
-- **In-app shortcuts** live in one single table: `ui/query_window.py:IN_APP_SHORTCUTS` (drives both key
+- **In-app shortcuts** live in one single table: `ui/shortcuts.py:IN_APP_SHORTCUTS` (drives the key
   bindings, the settings dialog list and, through `shortcut_of()`, the button tooltips).
 - **Icon buttons need a name**: create them with `widgets.tool_button()` / `set_tip()`, which set the tooltip and
   the accessible name together. `tests/test_usability.py` walks all three windows and fails on an unnamed control.

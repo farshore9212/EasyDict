@@ -54,7 +54,6 @@ class SettingsDialog(QDialog):
         self.setObjectName("SettingsDialog")
         self.setWindowTitle(tr("Easydict 设置"))
         self.resize(840 if language() == "en" else 780, 580)   # English labels are longer
-        self.original = settings
         self.s = copy.deepcopy(settings)
         self.hotkey_errors = hotkey_errors or {}
         self._own_runner = async_runner is None

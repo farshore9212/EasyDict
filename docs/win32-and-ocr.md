@@ -115,7 +115,7 @@ clipboard/UIA selection capture, autostart, DPAPI secrets, primary-only logging,
 
 ### Threading, Lifecycle, Path Encoding & Image Prep
 
-- `EasydictApp._ocr_image` calls `ocr.preload()` on the GUI thread (loading the C library, Qt image/buffer/
+- `TextCapture._ocr_image` (`capture.py`) calls `ocr.preload()` on the GUI thread (loading the C library, Qt image/buffer/
   painter types, and `asyncio.windows_events` on Windows) and passes the raw `QImage` to the worker thread,
   which flattens/scales and loads ONNX models lazily with **zero** first-imports on the worker (audited by
   `tests/scripts/ocr_worker_imports.py`).
