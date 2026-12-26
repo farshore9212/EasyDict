@@ -37,7 +37,7 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 ## Verification Status
 
 - **Unreleased work**: `ruff`, `mypy` (strict, both platforms) and all tests pass locally, coverage 85%. CI is
-  still running for `2f57980` when this was written (run `51980061398`); `25806bb` (run `51978106638`) was green.
+  100% green on `2f57980` (run `51980061398`: Linux checks, Windows unit tests, selftest, e2e, build, installer).
 - Refactoring checked against the previous version: parsers, language detection, text layout and UIA walk give the
   same output on about 270,000 generated inputs; position, text and tab order of every control are the same.
 - **`v0.4.0` (`5ca3ac1`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are 100% green.
