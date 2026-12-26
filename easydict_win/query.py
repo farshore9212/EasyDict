@@ -110,8 +110,8 @@ class QueryController(QObject):
         self._service_cancels: dict[str, CancelEvent] = {}
         self._shown: list[str] = []
         self._async_http: httpx.AsyncClient | None = None
-        self._async_http_key: tuple | None = None
-        self._async_http_error: tuple[tuple, Exception] | None = None
+        self._async_http_key: tuple[object, ...] | None = None
+        self._async_http_error: tuple[tuple[object, ...], Exception] | None = None
         self._http_lock = threading.Lock()
         self._stale_async_clients: list[tuple[threading.Timer, httpx.AsyncClient]] = []
         self._cache = _ResultCache()
@@ -124,7 +124,7 @@ class QueryController(QObject):
         self._target_auto = True
         self._ran: set[str] = set()  # services started for the current query
         self._bypass_cache = False
-        self._warned_http_key: tuple | None = None
+        self._warned_http_key: tuple[object, ...] | None = None
         self._shutting_down = False
         self._job_event.connect(self._on_job_event)
         self.finished.connect(self._maybe_redetect)

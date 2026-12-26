@@ -12,6 +12,7 @@ import binascii
 import ctypes
 import logging
 import sys
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -25,15 +26,15 @@ class _Blob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
 
-def _make_blob(data: bytes) -> tuple[_Blob, ctypes.Array]:
+def _make_blob(data: bytes) -> tuple[_Blob, ctypes.Array[ctypes.c_char]]:
     buf = ctypes.create_string_buffer(data, len(data))
     return _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))), buf  # keep ``buf`` alive
 
 
-_functions: tuple | None = None
+_functions: tuple[Any, Any, Any] | None = None
 
 
-def _load():  # pragma: no cover - Windows only
+def _load() -> tuple[Any, Any, Any]:  # pragma: no cover - Windows only
     global _functions
     if sys.platform != "win32":
         raise OSError("DPAPI is only available on Windows")

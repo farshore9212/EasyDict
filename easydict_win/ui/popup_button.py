@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QEnterEvent, QGuiApplication, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QWidget
 
 from ..i18n import tr
@@ -67,23 +67,23 @@ class PopupButton(QWidget):
             self.hide()
             self.triggered.emit()
 
-    def enterEvent(self, e):
+    def enterEvent(self, e: QEnterEvent) -> None:
         self._hide_timer.stop()
         if self.hover_mode:
             self._hover_timer.start()
         super().enterEvent(e)
 
-    def leaveEvent(self, e):
+    def leaveEvent(self, e: QEvent) -> None:
         self._hover_timer.stop()
         if self.isVisible():
             self._hide_timer.start(1500)
         super().leaveEvent(e)
 
-    def mousePressEvent(self, e):
+    def mousePressEvent(self, e: QMouseEvent) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
             self._fire()
 
-    def paintEvent(self, _):
+    def paintEvent(self, _: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QColor(self.palette_.border))

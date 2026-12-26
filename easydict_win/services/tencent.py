@@ -7,6 +7,7 @@ import hmac
 import json
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from ..i18n import N_, tr
 from .base import (
@@ -77,7 +78,7 @@ class TencentService(BaseService):
                               "2018-03-21", self.option("region") or "ap-guangzhou", payload)
         return payload.encode("utf-8"), headers
 
-    def _parse(self, data: dict) -> QueryResult:
+    def _parse(self, data: dict[str, Any]) -> QueryResult:
         js = data["Response"]
         if "Error" in js:
             raise ServiceError(tr("腾讯翻译错误：{code} {message}").format(

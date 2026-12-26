@@ -84,7 +84,7 @@ tool-only rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, subdi
   Unicode escapes in layout regexes.
 - **UI, Streaming & i18n** -> [docs/ui-and-streaming.md](docs/ui-and-streaming.md): Always normalize CRLF and
   run `markdown_fmt._neutralize_markup` before Qt Markdown rendering, avoid hard breaks inside lists, and use
-  incremental block commits in `_ResultView` (ignoring `QEvent::Wheel` in `event`/`viewportEvent`/`wheelEvent`).
+  incremental block commits in `ResultView` (ignoring `QEvent::Wheel` in `event`/`viewportEvent`/`wheelEvent`).
   `suppress_auto_hide` is a refcount, `PopupButton._hide_timer` must pass explicit timeout on `popup()`, tray
   grace windows prevent instant re-open, and `open_settings()` must stop global hotkeys before `dlg.exec()`
   and `deleteLater()` the dialog.

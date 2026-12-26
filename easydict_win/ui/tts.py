@@ -24,6 +24,21 @@ class _AudioBridge(QObject):
     ready = Signal(int, object)
 
 
+async def _download(client: httpx.AsyncClient, url: str, cancel: CancelEvent) -> bytes | None:
+    """The audio file, or ``None`` if there is none, it is too large or nobody waits for it any more."""
+    chunks: list[bytes] = []
+    total = 0
+    async with client.stream("GET", url) as resp:
+        if resp.status_code >= 400:
+            return None
+        async for chunk in resp.aiter_bytes():
+            total += len(chunk)
+            if cancel.is_set() or total > _MAX_AUDIO_BYTES:
+                return None
+            chunks.append(chunk)
+    return b"".join(chunks) or None
+
+
 class Speaker(QObject):
     def __init__(self, settings: Settings, parent: QObject | None = None,
                  runner: AsyncLoopThread | None = None) -> None:
@@ -48,7 +63,7 @@ class Speaker(QObject):
         self._bridge.ready.connect(self._on_audio_fetched)
 
     # lazily create heavy multimedia objects
-    def _media(self):
+    def _media(self) -> Any:
         if self._player is None:
             try:
                 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -63,7 +78,7 @@ class Speaker(QObject):
                 self._player = False
         return self._player or None
 
-    def _engine(self):
+    def _engine(self) -> Any:
         if self._tts is None and not self._tts_failed:
             try:
                 from PySide6.QtTextToSpeech import QTextToSpeech
@@ -82,7 +97,7 @@ class Speaker(QObject):
         if getattr(state, "name", "") == "PlayingState":
             self._fallback = None
 
-    def _on_media_error(self, *_args) -> None:
+    def _on_media_error(self, *_args: object) -> None:
         """Offline / audio URL unreachable: speak with the system voice instead of staying silent."""
         pending, self._fallback = self._fallback, None
         if pending is not None:
@@ -185,27 +200,13 @@ class Speaker(QObject):
             return False
 
         async def afetch() -> None:
-            payload: bytes | None = None
             try:
-                async with aclient.stream("GET", url) as resp:
-                    if resp.status_code < 400:
-                        chunks: list[bytes] = []
-                        total = 0
-                        async for chunk in resp.aiter_bytes():
-                            if cancel.is_set():
-                                return
-                            total += len(chunk)
-                            if total > _MAX_AUDIO_BYTES:
-                                break
-                            chunks.append(chunk)
-                        if total <= _MAX_AUDIO_BYTES and chunks:
-                            payload = b"".join(chunks)
+                payload = await _download(aclient, url, cancel)
             except asyncio.CancelledError:
                 return
             except Exception:
-                if cancel.is_set():
-                    return
                 log.debug("proxied pronunciation fetch failed", exc_info=True)
+                payload = None
             if not cancel.is_set():
                 try:
                     bridge.ready.emit(seq, payload)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..i18n import N_, tr
 from .base import (
     AsyncQueryContext,
@@ -34,7 +36,7 @@ class NiutransService(BaseService):
         return {"from": self.lang(req.source), "to": self.lang(req.target),
                 "apikey": self.option("api_key"), "src_text": req.text}
 
-    def _parse(self, js: dict) -> QueryResult:
+    def _parse(self, js: dict[str, Any]) -> QueryResult:
         if "error_code" in js:
             raise ServiceError(tr("小牛翻译错误 {code}：{message}").format(
                 code=js["error_code"], message=js.get("error_msg", "")))

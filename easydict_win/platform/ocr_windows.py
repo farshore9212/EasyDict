@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from typing import Any
 
 from ..i18n import tr
 from .text_layout import OcrLine, merge_lines, normalize_ocr_text
@@ -102,7 +103,7 @@ def resolve_ocr_tag(setting: str | None, preferred: list[str], installed: list[s
     return choose_ocr_language(preferred, installed)
 
 
-def _line_box(line) -> OcrLine:  # pragma: no cover - Windows only
+def _line_box(line: Any) -> OcrLine:  # pragma: no cover - Windows only
     rects = [w.bounding_rect for w in line.words]
     if not rects:
         return OcrLine(line.text, 0, 0, 0, 0)
@@ -110,7 +111,7 @@ def _line_box(line) -> OcrLine:  # pragma: no cover - Windows only
     return OcrLine(line.text, x, y, max(r.x + r.width for r in rects) - x, max(r.y + r.height for r in rects) - y)
 
 
-def _close_winrt(obj) -> None:  # pragma: no cover - Windows only
+def _close_winrt(obj: Any) -> None:  # pragma: no cover - Windows only
     if obj is not None:
         try:
             obj.close()

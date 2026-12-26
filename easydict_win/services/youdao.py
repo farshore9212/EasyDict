@@ -184,7 +184,7 @@ class YoudaoService(BaseService):
             "sign": youdao_sign(app_key, app_secret, req.text, salt, curtime),
         }
 
-    def _parse(self, req: QueryRequest, js: dict) -> QueryResult:
+    def _parse(self, req: QueryRequest, js: dict[str, Any]) -> QueryResult:
         code = str(js.get("errorCode", ""))
         if code != "0":
             if code in _ERRORS:

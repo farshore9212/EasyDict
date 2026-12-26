@@ -12,11 +12,16 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, Signal
 
 from .i18n import tr
 from .services import QueryRequest, QueryResult, service_name
+
+if TYPE_CHECKING:
+    from .config import ConfigStore
+    from .query import QueryController
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +84,7 @@ class HistoryEntry:
     updated: float
 
 
-def _entry(row: tuple) -> HistoryEntry:
+def _entry(row: tuple[Any, ...]) -> HistoryEntry:
     return HistoryEntry(row[0], row[1], row[2], row[3], row[4], row[5], bool(row[6]), row[7], row[8], row[9])
 
 
@@ -346,7 +351,8 @@ class HistoryRecorder(QObject):
 
     changed = Signal()
 
-    def __init__(self, store, history: HistoryStore, controller, parent: QObject | None = None) -> None:
+    def __init__(self, store: ConfigStore, history: HistoryStore, controller: QueryController,
+                 parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store, self.history, self.controller = store, history, controller
         self._qid = 0
@@ -364,8 +370,8 @@ class HistoryRecorder(QObject):
         if hasattr(controller, "services_updated"):
             controller.services_updated.connect(self._on_services_updated)
 
-    def _on_services_updated(self, qid: int, _req: QueryRequest, shown: list,
-                             _added: list, _deferred: list) -> None:
+    def _on_services_updated(self, qid: int, _req: QueryRequest, shown: list[str],
+                             _added: list[str], _deferred: list[str]) -> None:
         if qid == self._qid:
             self._shown_rank = {sid: i for i, sid in enumerate(shown)}
             if self._best_sid is not None:
@@ -373,7 +379,7 @@ class HistoryRecorder(QObject):
                 if self._best_rank is None:
                     self._best_sid = None
 
-    def _on_started(self, qid: int, req: QueryRequest, shown: list, _deferred: list) -> None:
+    def _on_started(self, qid: int, req: QueryRequest, shown: list[str], _deferred: list[str]) -> None:
         redispatched = bool(getattr(self.controller, "redispatched", False))
         if (redispatched and self._entry_id is not None
                 and (req.text, req.target) == (self._text, self._target)):

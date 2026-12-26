@@ -4,8 +4,9 @@ import respx
 from easydict_win.query import QueryController
 from easydict_win.services import QueryRequest, QueryResult
 from easydict_win.services.base import Definition, Phonetic
+from easydict_win.ui.markdown_fmt import render_result_html
 from easydict_win.ui.query_window import QueryWindow
-from easydict_win.ui.result_card import ResultCard, render_result_html
+from easydict_win.ui.result_card import ResultCard
 from easydict_win.ui.settings_dialog import SettingsDialog
 from easydict_win.ui.theme import DARK, LIGHT, icon, stylesheet
 from easydict_win.ui.tts import Speaker
@@ -195,7 +196,7 @@ def _md_blocks(md_text):
 
 
 def test_markdown_line_breaks(qapp):
-    from easydict_win.ui.result_card import markdown_with_line_breaks as md
+    from easydict_win.ui.markdown_fmt import markdown_with_line_breaks as md
     # dictionary-style lines keep their line breaks
     assert md("hello [həˈləʊ]\nint. 你好\nn. 招呼") == "hello [həˈləʊ]  \nint. 你好  \nn. 招呼"
     assert [t for t, _ in _md_blocks(md("hello [x]\nint. 你好\nn. 招呼"))] == ["hello [x]", "int. 你好", "n. 招呼"]
@@ -210,7 +211,7 @@ def test_markdown_line_breaks(qapp):
 
 
 def test_markdown_list_continuation_keeps_numbering(qapp):
-    from easydict_win.ui.result_card import markdown_with_line_breaks as md
+    from easydict_win.ui.markdown_fmt import markdown_with_line_breaks as md
     text = "例句\n1. Can you translate this?\n   你能翻译这个吗？\n2. Second one\n   第二个"
     blocks = _md_blocks(md(text))
     assert blocks == [("例句", None), ("Can you translate this?", 1), ("你能翻译这个吗？", None),
@@ -450,7 +451,7 @@ def test_closing_a_screenshot_overlay_ends_the_session(qtbot, qapp):
 def _md_text(md_text):
     from PySide6.QtGui import QTextDocument
 
-    from easydict_win.ui.result_card import markdown_with_line_breaks
+    from easydict_win.ui.markdown_fmt import markdown_with_line_breaks
     doc = QTextDocument()
     doc.setMarkdown(markdown_with_line_breaks(md_text))
     return doc.toPlainText()
@@ -911,7 +912,7 @@ def test_result_view_incremental_markdown_streaming_speed_and_wheel_propagation(
     assert "Section 0" in card.content.toPlainText() and "Section 94" in card.content.toPlainText()
     assert "<tag>" in card.content.toPlainText()
 
-    # Wheel events arriving on _ResultView's viewport must pass all the way to a parent QScrollArea
+    # Wheel events arriving on ResultView's viewport must pass all the way to a parent QScrollArea
     from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
     sa = QScrollArea()
     sa.setWidgetResizable(True)

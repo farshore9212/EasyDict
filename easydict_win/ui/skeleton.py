@@ -6,7 +6,7 @@ import math
 import time
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QHideEvent, QPainter, QPaintEvent, QShowEvent
 from PySide6.QtWidgets import QSizePolicy, QStyle, QWidget
 
 FRAME_MS = 60
@@ -36,17 +36,17 @@ class Skeleton(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(120, self.fontMetrics().lineSpacing() * len(LINES))
 
-    def showEvent(self, e) -> None:
+    def showEvent(self, e: QShowEvent) -> None:
         # 0 when "animation effects" are turned off in the system's accessibility settings
         if self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration, None, self) > 0:
             self._timer.start()
         super().showEvent(e)
 
-    def hideEvent(self, e) -> None:
+    def hideEvent(self, e: QHideEvent) -> None:
         self._timer.stop()
         super().hideEvent(e)
 
-    def paintEvent(self, _) -> None:
+    def paintEvent(self, _: QPaintEvent) -> None:
         phase = math.sin(time.monotonic() * 2 * math.pi / PERIOD_S) if self._timer.isActive() else 0.0
         color = QColor(self._color)
         color.setAlphaF(0.65 + 0.35 * phase)

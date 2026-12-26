@@ -7,8 +7,8 @@ import sqlite3
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QHideEvent, QKeySequence, QResizeEvent, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -54,9 +54,29 @@ class HistoryWindow(QWidget):
         self.setWindowTitle(tr("Easydict 查询历史"))
         self.resize(760, 520)
         self.history = history
+        self._deleted: list[HistoryEntry] = []      # in memory only: the file no longer has them
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
+        lay.addLayout(self._create_filters())
+        lay.addWidget(self._create_list(), 1)
+        lay.addLayout(self._create_buttons())
+        # typing refreshes after a short pause, not on every key
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(200)
+        self._search_timer.timeout.connect(self.refresh)
+        # live updates from concurrent query signals coalesce bursts within 100 ms
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(100)
+        self._live_timer.timeout.connect(self._flush_live_refresh)
+        self._pending_live_refresh = False
+        self._connect_controls()
+        self._loaded_fresh = False
+        self.refresh()
+        self._loaded_fresh = True
 
+    def _create_filters(self) -> QHBoxLayout:
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("搜索原文或结果"))
@@ -65,8 +85,9 @@ class HistoryWindow(QWidget):
         self.favorites_only = QCheckBox(tr("只看收藏"))
         top.addWidget(self.search, 1)
         top.addWidget(self.favorites_only)
-        lay.addLayout(top)
+        return top
 
+    def _create_list(self) -> QTreeWidget:
         self.tree = QTreeWidget()
         self.tree.setAccessibleName(tr("查询历史"))
         self.tree.setColumnCount(len(COLUMNS))
@@ -82,13 +103,14 @@ class HistoryWindow(QWidget):
         for col in (3, 4, 5):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
-        lay.addWidget(self.tree, 1)
         self.empty = QLabel(self.tree.viewport())
         self.empty.setObjectName("Secondary")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.tree.viewport().installEventFilter(self)
+        return self.tree
 
+    def _create_buttons(self) -> QHBoxLayout:
         bottom = QHBoxLayout()
         self.status = QLabel("")
         self.status.setObjectName("Secondary")
@@ -98,25 +120,14 @@ class HistoryWindow(QWidget):
         self.delete_btn = QPushButton(tr("删除"))
         self.undo_btn = QPushButton(tr("撤销删除"))
         self.undo_btn.hide()        # only offered right after deleting
-        self._deleted: list[HistoryEntry] = []      # in memory only: the file no longer has them
         self.export_btn = QPushButton(tr("导出 CSV…"))
         self.clear_btn = QPushButton(tr("清空…"))
         bottom.addWidget(self.status, 1)
         for b in (self.undo_btn, self.requery_btn, self.favorite_btn, self.delete_btn, self.export_btn, self.clear_btn):
             bottom.addWidget(b)
-        lay.addLayout(bottom)
+        return bottom
 
-        # typing refreshes after a short pause, not on every key
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(200)
-        self._search_timer.timeout.connect(self.refresh)
-        # live updates from concurrent query signals coalesce bursts within 100 ms
-        self._live_timer = QTimer(self)
-        self._live_timer.setSingleShot(True)
-        self._live_timer.setInterval(100)
-        self._live_timer.timeout.connect(self._flush_live_refresh)
-        self._pending_live_refresh = False
+    def _connect_controls(self) -> None:
         self.search.textChanged.connect(lambda _: self._search_timer.start())
         self.favorites_only.toggled.connect(lambda _: self.refresh())
         self.tree.itemActivated.connect(lambda item, _col: self._requery_item(item))
@@ -135,9 +146,6 @@ class HistoryWindow(QWidget):
         undo.activated.connect(self.undo_delete)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
-        self._loaded_fresh = False
-        self.refresh()
-        self._loaded_fresh = True
 
     # ------------------------------------------------------------- content
     def refresh_if_visible(self) -> None:
@@ -201,19 +209,19 @@ class HistoryWindow(QWidget):
         self.empty.setVisible(not shown)
         self._update_buttons()
 
-    def eventFilter(self, obj, event) -> bool:
-        if obj is self.tree.viewport() and event.type() == QEvent.Type.Resize:
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self.tree.viewport() and isinstance(event, QResizeEvent):
             self.empty.resize(event.size())
         return super().eventFilter(obj, event)
 
-    def showEvent(self, event) -> None:
+    def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         if self._loaded_fresh:
             self._loaded_fresh = False
         else:
             self.refresh()
 
-    def hideEvent(self, event) -> None:
+    def hideEvent(self, event: QHideEvent) -> None:
         self._search_timer.stop()  # no refresh behind the scenes (the store may be closed by then)
         self._live_timer.stop()
         self._pending_live_refresh = False

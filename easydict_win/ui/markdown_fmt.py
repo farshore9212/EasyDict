@@ -60,7 +60,7 @@ def has_reference_definitions(text: str) -> bool:
     return False
 
 
-def _find_safe_commit_offset(text: str, start: int) -> tuple[int, int] | None:
+def find_safe_commit_offset(text: str, start: int) -> tuple[int, int] | None:
     """Return ``(commit_end, next_start)`` for the latest safe top-level block boundary in ``text[start:]``.
 
     ``start`` must already sit at a clean top-level boundary (outside any fence). A boundary is

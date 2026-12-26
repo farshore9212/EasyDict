@@ -204,7 +204,7 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows CI only
         ole32 = None
         oleaut32 = None
 
-    def _sig(fn, restype, *argtypes):
+    def _sig(fn: Any, restype: Any, *argtypes: Any) -> None:
         fn.restype = restype
         fn.argtypes = list(argtypes)
 
@@ -334,7 +334,7 @@ def root_window_at(x: int, y: int) -> tuple[int, tuple[int, int, int, int], int]
     return int(hwnd or 0), window_rect(hwnd), window_pid(hwnd)
 
 
-def in_client_area(hwnd, x: int, y: int) -> bool:
+def in_client_area(hwnd: int, x: int, y: int) -> bool:
     """False for title bars, borders and the menu bar (non-client area).
 
     Uses no window messages (no cross-process sends from the mouse thread).
@@ -352,21 +352,21 @@ def in_client_area(hwnd, x: int, y: int) -> bool:
     return min(tl.x, br.x) <= x < max(tl.x, br.x) and min(tl.y, br.y) <= y < max(tl.y, br.y)
 
 
-def window_rect(hwnd) -> tuple[int, int, int, int]:
+def window_rect(hwnd: int) -> tuple[int, int, int, int]:
     rect = wt.RECT()
     if IS_WINDOWS and hwnd:
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
     return rect.left, rect.top, rect.right, rect.bottom
 
 
-def window_pid(hwnd) -> int:
+def window_pid(hwnd: int) -> int:
     pid = wt.DWORD()
     if IS_WINDOWS and hwnd:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return int(pid.value)
 
 
-def window_class_name(hwnd) -> str:
+def window_class_name(hwnd: int) -> str:
     """Win32 class name of ``hwnd`` (empty string off Windows or on error)."""
     if not IS_WINDOWS or not hwnd:
         return ""
@@ -465,7 +465,7 @@ def _dwm_set(hwnd: int, attribute: int, value: int) -> bool:
     data = ctypes.c_int(value)
     hr = dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), wt.DWORD(attribute), ctypes.byref(data),
                                       wt.DWORD(ctypes.sizeof(data)))
-    return hr == 0
+    return bool(hr == 0)
 
 
 def apply_native_frame(hwnd: int, border_rgb: tuple[int, int, int] | None = None) -> bool:

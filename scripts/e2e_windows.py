@@ -910,7 +910,7 @@ def _():
     sb = w.results_scroll.verticalScrollBar()
     max_scroll = sb.maximum()
     before_scroll = sb.value()
-    # Real mouse wheel over the visible portion of _ResultView must scroll QueryWindow.results_scroll
+    # Real mouse wheel over the visible portion of ResultView must scroll QueryWindow.results_scroll
     vp = w.results_scroll.viewport()
     center = vp.mapToGlobal(vp.rect().center())
     over = qapp.widgetAt(center)

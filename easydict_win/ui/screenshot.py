@@ -3,7 +3,20 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QKeyEvent, QPainter, QPen, QPixmap, QScreen
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QCursor,
+    QGuiApplication,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+    QScreen,
+)
 from PySide6.QtWidgets import QWidget
 
 from ..i18n import tr
@@ -33,7 +46,7 @@ class _Overlay(QWidget):
             return QRect()
         return QRect(self.origin, self.current).normalized()
 
-    def paintEvent(self, _):
+    def paintEvent(self, _: QPaintEvent) -> None:
         p = QPainter(self)
         p.drawPixmap(self.rect(), self.shot)
         sel = self.selection()
@@ -65,7 +78,7 @@ class _Overlay(QWidget):
     def _scale(self) -> tuple[float, float]:
         return self.shot.width() / max(1, self.width()), self.shot.height() / max(1, self.height())
 
-    def mousePressEvent(self, e):
+    def mousePressEvent(self, e: QMouseEvent) -> None:
         if e.button() == Qt.MouseButton.RightButton:
             self.cancelled.emit()
             return
@@ -73,12 +86,12 @@ class _Overlay(QWidget):
             self.origin = self.current = e.position().toPoint()
             self.update()
 
-    def mouseMoveEvent(self, e):
+    def mouseMoveEvent(self, e: QMouseEvent) -> None:
         if self.origin is not None:
             self.current = e.position().toPoint()
             self.update()
 
-    def mouseReleaseEvent(self, e):
+    def mouseReleaseEvent(self, e: QMouseEvent) -> None:
         if e.button() != Qt.MouseButton.LeftButton or self.origin is None:
             return
         self.current = e.position().toPoint()
@@ -99,11 +112,11 @@ class _Overlay(QWidget):
             return
         self.selected.emit(img.copy(src))
 
-    def keyPressEvent(self, e: QKeyEvent):
+    def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.key() == Qt.Key.Key_Escape:
             self.cancelled.emit()
 
-    def closeEvent(self, e):
+    def closeEvent(self, e: QCloseEvent) -> None:
         self.closed.emit()  # Alt+F4 or the system closing it: the session must still end
         super().closeEvent(e)
 

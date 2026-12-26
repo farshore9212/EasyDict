@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..i18n import N_
 from .base import (
     AsyncQueryContext,
@@ -47,7 +49,7 @@ class AzureService(BaseService):
         endpoint = self.option("endpoint").rstrip("/")
         return f"{endpoint}/translate", params, headers, [{"Text": req.text}]
 
-    def _parse(self, data: list) -> QueryResult:
+    def _parse(self, data: list[Any]) -> QueryResult:
         item = data[0]
         detected = (item.get("detectedLanguage") or {}).get("language")
         return QueryResult(self.id, translation=item["translations"][0]["text"],

@@ -8,6 +8,7 @@ uses the official v2 REST API instead.
 from __future__ import annotations
 
 import html
+from typing import Any
 
 from ..i18n import N_, language, tr
 from .base import (
@@ -81,7 +82,7 @@ class GoogleService(BaseService):
                 "被 Google 判定为异常流量，一般过一段时间会恢复；也可以换一个节点、在设置中填写 "
                 "Cloud Translation API Key，或启用其他翻译服务。").format(status=status_code))
 
-    def _finish_free(self, req: QueryRequest, data: dict) -> QueryResult:
+    def _finish_free(self, req: QueryRequest, data: dict[str, Any]) -> QueryResult:
         result = self.parse(data)
         source = result.detected_source or req.from_lang
         for ph in result.phonetics:  # the transliteration is of the source text
@@ -96,7 +97,7 @@ class GoogleService(BaseService):
         headers = {"X-goog-api-key": self.option("api_key")}
         return "https://translation.googleapis.com/language/translate/v2", headers, body
 
-    def _parse_official(self, data: dict) -> QueryResult:
+    def _parse_official(self, data: dict[str, Any]) -> QueryResult:
         t = data["data"]["translations"][0]
         detected = t.get("detectedSourceLanguage")
         return QueryResult(
@@ -120,7 +121,7 @@ class GoogleService(BaseService):
         await araise_for_status(resp)
         return self._finish_free(req, resp.json())
 
-    def parse(self, data: dict) -> QueryResult:
+    def parse(self, data: dict[str, Any]) -> QueryResult:
         result = QueryResult(self.id)
         parts, translit = [], ""
         for s in data.get("sentences") or []:

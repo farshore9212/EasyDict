@@ -108,7 +108,7 @@ _libc: ctypes.CDLL | None = None
 _qt_types: tuple[Any, ...] | None = None
 
 
-def _get_qt_types():
+def _get_qt_types() -> tuple[Any, ...]:
     global _qt_types
     if _qt_types is None:
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -424,7 +424,7 @@ def _run_rapid(data: bytes | Any) -> list[tuple[list[list[float]], str, float]]:
             _schedule_idle_unload_locked()
 
 
-def rapid_lines(result: list) -> list[OcrLine]:
+def rapid_lines(result: list[Any]) -> list[OcrLine]:
     """RapidOCR boxes ``[(box, text, score), ...]`` (box = four corner points) as lines:
     boxes on the same visual row are joined left to right."""
     boxes = []

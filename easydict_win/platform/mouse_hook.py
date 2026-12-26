@@ -24,6 +24,8 @@ from . import win32
 
 log = logging.getLogger(__name__)
 
+Rect = tuple[int, int, int, int]      # left, top, right, bottom in physical pixels
+
 DRAG_MIN_DISTANCE = 8
 CLICK_SLOP = 4
 WATCHDOG_INTERVAL_MS = 5000
@@ -74,7 +76,7 @@ class SelectionGestureDetector:
     def __init__(self, double_click_ms: int = 500) -> None:
         self.double_click_s = double_click_ms / 1000.0
         self.down_pos: tuple[int, int] | None = None
-        self.down_rect: tuple | None = None
+        self.down_rect: Rect | None = None
         self.down_ibeam = False
         self.down_hwnd = 0
         self.last_up_time = 0.0
@@ -86,13 +88,13 @@ class SelectionGestureDetector:
         self.click_count = 0
         self.last_up_hwnd = 0
 
-    def on_down(self, x: int, y: int, fg_rect: tuple, ibeam: bool, hwnd: int = 0) -> None:
+    def on_down(self, x: int, y: int, fg_rect: Rect, ibeam: bool, hwnd: int = 0) -> None:
         self.down_pos = (x, y)
         self.down_rect = fg_rect
         self.down_ibeam = ibeam
         self.down_hwnd = hwnd
 
-    def on_up(self, x: int, y: int, fg_rect: tuple, now: float, hwnd: int = 0) -> str | None:
+    def on_up(self, x: int, y: int, fg_rect: Rect, now: float, hwnd: int = 0) -> str | None:
         """Return "drag", "multiclick" or None."""
         if self.down_pos is None:
             return None

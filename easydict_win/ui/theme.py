@@ -244,7 +244,7 @@ def svg_markup(name: str, color: str, stroke: float = 1.8) -> str:
             f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
 
 
-_cache: dict[tuple, QIcon] = {}
+_cache: dict[tuple[object, ...], QIcon] = {}
 
 
 def icon(name: str, color: str, size: int = 18) -> QIcon:

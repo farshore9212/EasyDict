@@ -304,7 +304,7 @@ class OpenAICompatService(LLMService):
             return {}
         return {"reasoning_effort": effort}
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         cls.config_fields = cls.make_fields()
 

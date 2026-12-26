@@ -29,7 +29,7 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
 - **Never clear `QApplication.setStyleSheet("")`** in Qt 6.12 (e.g. in test teardowns): unwrapping the global
   `QStyleSheetStyle` leaves stale style state that segfaults when a later `qapp.setStyleSheet(...)` runs;
   apply per-test QSS directly to the target widget (`dlg.setStyleSheet(...)`) instead.
-- `_ResultView(QTextBrowser)` (used for `ResultCard.content` with scrollbars disabled): in Qt 6,
+- `ResultView(QTextBrowser)` (used for `ResultCard.content` with scrollbars disabled): in Qt 6,
   `QAbstractScrollArea::event` accepts `QEvent::Wheel` even when `wheelEvent()` calls `e.ignore()`. Ignore
   `QEvent::Wheel` in `event()`, `viewportEvent()` (returning `False`), and `wheelEvent()` so mouse-wheel
   scrolling passes through to `QueryWindow.results_scroll`. Also guard `doc.setTextWidth(w)` with
@@ -49,7 +49,7 @@ updates, theme/QSS, shortcuts, tray/popup/history/settings flows, or UI translat
     from the font's point size (-1 with pixel sizes, so 0), paints links with the application palette, and starts a
     table that follows a code block with an empty line in its first cell. It visits only what follows `start`, and
     formats runs of equal blocks with one edit (a code block may have 1000s of lines).
-  - The document stylesheet (`_ResultView.set_palette`) applies to HTML results only, not to imported Markdown.
+  - The document stylesheet (`ResultView.set_palette`) applies to HTML results only, not to imported Markdown.
 - **Incremental streaming architecture**: completed top-level blocks before a safe blank-line boundary are
   committed once into `QTextDocument` via a sentinel-block `QTextDocumentFragment` (preserving heading, list,
   and table block formats); subsequent partials replace only the trailing block (~1.35 ms/update on an 18K-char

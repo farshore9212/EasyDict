@@ -49,15 +49,20 @@ line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["F", "E", "B", "UP", "I"]
+select = ["F", "E", "B", "UP", "I", "C901", "RUF100"]   # C901: function complexity, RUF100: needless noqa
 # long lines are mostly language-code tables, which read better unwrapped
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["C901"]
+"scripts/**" = ["C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
 [tool.mypy]
 python_version = "3.10"
-check_untyped_defs = true
-warn_unused_ignores = true
-warn_redundant_casts = true
+strict = true
 
 [[tool.mypy.overrides]]
 module = ["winrt.*", "respx.*"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+from typing import Any
 
 from ..i18n import N_, tr
 from .base import (
@@ -55,7 +56,7 @@ class BaiduService(BaseService):
             "appid": appid, "salt": salt, "sign": baidu_sign(appid, req.text, salt, secret),
         }
 
-    def _parse(self, js: dict) -> QueryResult:
+    def _parse(self, js: dict[str, Any]) -> QueryResult:
         if "error_code" in js and str(js["error_code"]) != "52000":
             code = str(js["error_code"])
             raise ServiceError(tr("百度翻译错误 {code}：{message}").format(

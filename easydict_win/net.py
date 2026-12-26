@@ -120,7 +120,7 @@ def preload_async_http() -> None:
             return "asyncio"
 
         _hc_sync.current_async_library = _asyncio_only
-        _hc_auto.current_async_library = _asyncio_only
+        _hc_auto.current_async_library = _asyncio_only  # type: ignore[attr-defined]
     _async_preloaded = True
 
 

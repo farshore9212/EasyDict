@@ -40,7 +40,7 @@ class _SelftestContext:
     store: Any = None
 
 
-def _check(results: dict, name: str, fn: Callable[[], object]) -> None:
+def _check(results: dict[str, Any], name: str, fn: Callable[[], object]) -> None:
     start = time.perf_counter()
     try:
         detail = fn()
@@ -412,7 +412,7 @@ _CHECKS: tuple[tuple[str, Callable[[_SelftestContext], object]], ...] = (
 def run_selftest(qapp: QApplication, report: str = "-") -> int:
     os.environ.setdefault("EASYDICT_CONFIG_DIR", tempfile.mkdtemp(prefix="easydict-selftest-"))
     ctx = _SelftestContext(qapp=qapp)
-    results: dict[str, dict] = {}
+    results: dict[str, dict[str, Any]] = {}
     for name, fn in _CHECKS:
         def _run(f: Callable[[_SelftestContext], object] = fn) -> object:
             return f(ctx)

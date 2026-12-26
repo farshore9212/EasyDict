@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..i18n import N_, tr
 from .base import (
     AsyncQueryContext,
@@ -41,13 +43,13 @@ class DeepLService(BaseService):
     def supports(self, req: QueryRequest) -> bool:
         return req.target in _TARGET and (req.source == "auto" or req.source in _SOURCE)
 
-    def _prepare(self, req: QueryRequest) -> tuple[bool, str, dict, dict[str, str]]:
+    def _prepare(self, req: QueryRequest) -> tuple[bool, str, dict[str, Any], dict[str, str]]:
         key, endpoint = self.option("api_key"), self.option("endpoint")
         source = None if req.source == "auto" else _SOURCE[req.source]
         target = _TARGET[req.target]
         if endpoint and not key:
             deeplx_target = target if target == "ZH-HANT" else target.split("-")[0]
-            body: dict = {"text": req.text, "source_lang": source or "auto", "target_lang": deeplx_target}
+            body: dict[str, Any] = {"text": req.text, "source_lang": source or "auto", "target_lang": deeplx_target}
             return True, endpoint, body, {}
         if not endpoint:
             endpoint = "https://api-free.deepl.com/v2/translate" if key.endswith(":fx") else "https://api.deepl.com/v2/translate"
@@ -56,7 +58,7 @@ class DeepLService(BaseService):
             body["source_lang"] = source
         return False, endpoint, body, {"Authorization": f"DeepL-Auth-Key {key}"}
 
-    def _parse(self, is_deeplx: bool, js: dict, req: QueryRequest) -> QueryResult:
+    def _parse(self, is_deeplx: bool, js: dict[str, Any], req: QueryRequest) -> QueryResult:
         if is_deeplx:
             if js.get("code", 200) != 200 or "data" not in js:
                 raise ServiceError(tr("DeepLX 返回错误：{message}").format(message=js.get("message") or js))

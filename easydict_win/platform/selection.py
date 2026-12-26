@@ -368,7 +368,7 @@ def send_keys(events: list[tuple[int, bool]]) -> int:
     if not win32.IS_WINDOWS:
         return 0
     arr = (win32.INPUT * len(events))(*[_key_input(vk, up) for vk, up in events])
-    return win32.user32.SendInput(len(events), arr, ctypes.sizeof(win32.INPUT))
+    return int(win32.user32.SendInput(len(events), arr, ctypes.sizeof(win32.INPUT)))
 
 
 def held_modifiers() -> list[int]:
@@ -400,14 +400,14 @@ def send_copy() -> None:
 
 # --------------------------------------------------------------- clipboard ----
 class _Clipboard:
-    def __enter__(self):
+    def __enter__(self) -> _Clipboard:
         for _ in range(20):
             if win32.user32.OpenClipboard(None):
                 return self
             time.sleep(0.015)
         raise OSError("OpenClipboard failed")
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         win32.user32.CloseClipboard()
 
 
@@ -433,7 +433,7 @@ def _clipboard_format_name(fmt: int) -> str:
     return buf.value if n else ""
 
 
-def _read_global(handle) -> bytes | None:
+def _read_global(handle: Any) -> bytes | None:
     k32 = win32.kernel32
     size = k32.GlobalSize(handle)
     if not size:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from ..i18n import N_, tr
 from .azure import AzureService
 from .baidu import BaiduService
@@ -26,6 +28,9 @@ from .llm import ClaudeService, CustomOpenAIService, DeepSeekService, GeminiServ
 from .niutrans import NiutransService
 from .tencent import TencentService
 from .youdao import YoudaoDictService, YoudaoService
+
+if TYPE_CHECKING:
+    from ..config import Settings
 
 SERVICE_CLASSES: dict[str, type[BaseService]] = {
     cls.id: cls
@@ -71,7 +76,7 @@ def service_class(service_id: str) -> type[BaseService] | None:
     return cls
 
 
-def service_name(service_id: str, settings=None) -> str:
+def service_name(service_id: str, settings: Settings | None = None) -> str:
     """Display name: custom instances are named by the user."""
     cls = service_class(service_id)
     if cls is None:
@@ -100,7 +105,7 @@ RETIRED_DEFAULTS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
-def normalize_options(service_id: str, options: dict) -> bool:
+def normalize_options(service_id: str, options: dict[str, Any]) -> bool:
     """Drop stored options that only repeat a default (current or retired), so that defaults
     updated in a later version reach existing users. Returns True if anything changed."""
     cls = service_class(service_id)
