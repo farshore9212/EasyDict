@@ -4,7 +4,7 @@ Unfinished work only. Overwrite it, do not append. Lasting rules belong in `AGEN
 
 ## Current goal
 
-None in progress. `v0.5.0` (`fd5f7b6`) is released and `main` is there; nothing user-visible is unreleased.
+None in progress. `v0.5.0` (`fd5f7b6`) is released; nothing user-visible is unreleased since then.
 
 ## Known issues
 
