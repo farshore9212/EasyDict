@@ -5,10 +5,10 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Current State
 
-- **Latest release**: **`v0.4.0`** (`5ca3ac1`, tagged & published 2026-12-22, `main` synced to `5ca3ac1`).
+- **Latest release**: **`v0.4.0`** (`5ca3ac1`, tagged & published 2026-12-22).
   - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.4.0
   - Assets: `Easydict-0.4.0-setup.exe` (55.6 MB), `Easydict-0.4.0-win-x64-portable.zip` (71.3 MB).
-- **Active branch**: `claude/sweet-hypatia-t1tr9d` (based on `claude/keen-mccarthy-czy855`; not merged, no PR). Unreleased:
+- **Active branch**: `claude/sweet-hypatia-t1tr9d` (`main` was fast-forwarded to it on 2026-12-27). Unreleased:
   a scored review (performance, usability, visuals, stability, code quality), one round per lowest score:
   - `bdf9481` visuals: contrast >= 4.5:1, focus and disabled looks, palette for native widgets, Markdown spacing,
     loading skeleton. `82dda6b` usability: first-run guide, "configure this service", undo of history deletes,
@@ -46,7 +46,7 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Next Steps & Open Risks
 
-- Owner decision: merge this branch and release. The visual changes were reviewed on offscreen Linux screenshots
+- Owner decision: when to release what is on `main`. The visual changes were reviewed on offscreen Linux screenshots
   only; look at the windows once on a real Windows desktop first (light and dark).
 - Known gaps, not fixed: about 2% of deliberately malformed service answers (JSON of the wrong shape) show the generic
   "internal error" instead of a readable reason; result texts are not reachable with `Tab` (their buttons are);
