@@ -12,8 +12,7 @@ What each module does: section 项目结构 in [README.md](README.md). State of 
    - `git branch -r --no-merged origin/main --sort=-committerdate` lists the branches with work that `main` does not
      have. Unless your task is unrelated, read the `HANDOFF.md` of the newest one and continue from there.
    - `git log --oneline HEAD..origin/main` must print nothing. If you are behind, catch up only with
-     `git merge --ff-only`. If that is refused, stop and ask the owner: the clone may still have the history from
-     before the rewrite of 2026-12-27, and merging it would bring private email addresses back.
+     `git merge --ff-only`. If that is refused, stop and ask the owner.
    - Check `HANDOFF.md` against `git status` and `git log`; where they differ, git is right.
 2. **After every finished step**, overwrite `HANDOFF.md`, commit it together with the code and push to your working
    branch, never to `main`. Record a CI result later, in a docs-only `[skip ci]` commit pushed on
