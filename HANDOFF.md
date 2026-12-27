@@ -5,26 +5,30 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Current State
 
-- **Latest release**: **`v0.4.0`** (`5ca3ac1`, tagged & published 2026-12-22).
+- **Latest release**: **`v0.4.0`** (`0d1aad9`, tagged & published 2026-12-22).
   - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.4.0
   - Assets: `Easydict-0.4.0-setup.exe` (55.6 MB), `Easydict-0.4.0-win-x64-portable.zip` (71.3 MB).
 - **Active branch**: `claude/sweet-hypatia-t1tr9d` (`main` was fast-forwarded to it on 2026-12-27). Unreleased:
   a scored review (performance, usability, visuals, stability, code quality), one round per lowest score:
-  - `bdf9481` visuals: contrast >= 4.5:1, focus and disabled looks, palette for native widgets, Markdown spacing,
-    loading skeleton. `82dda6b` usability: first-run guide, "configure this service", undo of history deletes,
+  - `26a31ea` visuals: contrast >= 4.5:1, focus and disabled looks, palette for native widgets, Markdown spacing,
+    loading skeleton. `835a739` usability: first-run guide, "configure this service", undo of history deletes,
     keyboard operation, accessible names, grouped settings.
-  - `a7006ad`..`1c29dbf` code quality, no behavior change: `app.py` split into `startup.py`, `logs.py`, `capture.py`,
+  - `cb9738e`..`6d5acc4` code quality, no behavior change: `app.py` split into `startup.py`, `logs.py`, `capture.py`,
     `selection_popup.py`; query window and settings dialog split by part; mypy strict; complexity limit 15.
-  - `0447f93`, `2f57980` performance: settings, font size changes and long texts no longer lay out content twice.
+  - `f5da278`, `418dfd2` performance: settings, font size changes and long texts no longer lay out content twice.
 - **Shipped in `v0.4.0`** (the 13 items of the owner-approved project review):
-  - `de3e268`: settings never overwritten while unreadable + last-good copy, cut-off AI answers marked, system
+  - `d9e7d79`: settings never overwritten while unreadable + last-good copy, cut-off AI answers marked, system
     proxy followed at runtime, loopback always direct, SSE connections reused.
-  - `37351d5`: settings dialog destroyed on close and merged field by field, window restored after OCR, one-off
+  - `799c40e`: settings dialog destroyed on close and merged field by field, window restored after OCR, one-off
     history target language, deleted history scrubbed from disk.
-  - `f0fd88c`: `logs/crash.log` + thread/unraisable hooks, Claude default `claude-haiku-5-5`, no GUI freeze on a
+  - `1a5f362`: `logs/crash.log` + thread/unraisable hooks, Claude default `claude-haiku-5-5`, no GUI freeze on a
     second screenshot, DeepL keeps traditional Chinese.
-  - `ba3d919`: sync network path removed (`WorkerPool`, `QueryContext`, `query()` mirrors).
-  - `89e6b78`: docs/README corrections, CI `mypy --platform win32` and token permissions, two e2e checks.
+  - `89eb7ac`: sync network path removed (`WorkerPool`, `QueryContext`, `query()` mirrors).
+  - `4f56f1d`: docs/README corrections, CI `mypy --platform win32` and token permissions, two e2e checks.
+
+- **History rewritten on 2026-12-27**: author/committer emails of some commits were changed on `main` and the working
+  branches, so every later commit id changed (same files, messages and dates). The ids here are the new ones; the CI
+  runs below ran on the old commits with identical files. Do not merge a clone that still has the old history.
 
 ## Key Active Decisions
 
@@ -37,10 +41,10 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 ## Verification Status
 
 - **Unreleased work**: `ruff`, `mypy` (strict, both platforms) and all tests pass locally, coverage 85%. CI is
-  100% green on `2f57980` (run `51980061398`: Linux checks, Windows unit tests, selftest, e2e, build, installer).
+  100% green on `418dfd2` (run `51980061398`: Linux checks, Windows unit tests, selftest, e2e, build, installer).
 - Refactoring checked against the previous version: parsers, language detection, text layout and UIA walk give the
   same output on about 270,000 generated inputs; position, text and tab order of every control are the same.
-- **`v0.4.0` (`5ca3ac1`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are 100% green.
+- **`v0.4.0` (`0d1aad9`, 2026-12-22)**: branch CI run `51097242571` and release tag run `51099034649` are 100% green.
 - Local `--selftest` on the owner's Mac fails only `rapidocr`: the OCR assets are not downloaded there
   (`scripts/fetch_ocr_assets.py`); `v0.3.0` behaves the same.
 
