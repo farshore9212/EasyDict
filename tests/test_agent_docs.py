@@ -1,7 +1,7 @@
 """Guards for AI agent context docs (Codex, Claude Code, Antigravity).
 
-- AGENTS.md is read whole every session: keep it under MAX_AGENTS_LINES (200) and MAX_AGENTS_BYTES (22,000,
-  leaving room under Antigravity's 24,000-byte cut and Codex's 32 KiB cut even with CRLF checkouts).
+- AGENTS.md is read whole every session: keep it under MAX_AGENTS_LINES (200) and MAX_AGENTS_BYTES (12,000, the
+  owner's limit; Antigravity cuts at 24,000 bytes and Codex at 32 KiB).
 - HANDOFF.md holds short-lived status only: keep it under MAX_HANDOFF_LINES so it never becomes a log.
 - CLAUDE.md imports AGENTS.md (Claude Code reads CLAUDE.md, not AGENTS.md, when both exist).
 - No tool-only rule files or nested AGENTS.md files that would drift from root AGENTS.md.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_AGENTS_LINES = 200
-MAX_AGENTS_BYTES = 22_000
+MAX_AGENTS_BYTES = 12_000
 MAX_HANDOFF_LINES = 120
 MIN_SUMMARY_CHARS = 80
 TOOL_ONLY = ("GEMINI.md", "AGENTS.override.md", ".agents/rules", ".agent/rules")
@@ -27,7 +27,7 @@ def _strip_fenced_code(text: str) -> str:
 
 
 def test_agents_md_fits_every_tool():
-    # Count LF bytes so Windows CRLF checkouts still have room under Antigravity's 24,000-byte cut.
+    # Count LF bytes, so that a Windows checkout with CRLF gives the same result.
     raw = (ROOT / "AGENTS.md").read_bytes().replace(b"\r\n", b"\n")
     size = len(raw)
     lines = len(raw.decode("utf-8").splitlines())

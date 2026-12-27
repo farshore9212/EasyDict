@@ -4,7 +4,25 @@ Easydict for Windows: a translator / dictionary app (Python + PySide6). This fil
 for coding agents (Claude Code, Codex, Antigravity). `CLAUDE.md` only imports it. Never add tool-only or nested
 rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, `AGENTS.md` in a subdirectory): they drift.
 
-What each module does: section 项目结构 in [README.md](README.md).
+What each module does: section 项目结构 in [README.md](README.md). State of the work: [HANDOFF.md](HANDOFF.md).
+
+## Taking Over & Handing Off (owner's standing instruction)
+
+1. **Before you change a file**, run `git fetch origin` and find the newest work:
+   - `git branch -r --no-merged origin/main --sort=-committerdate` lists the branches with work that `main` does not
+     have. Unless your task is unrelated, read the `HANDOFF.md` of the newest one and continue from there.
+   - `git log --oneline HEAD..origin/main` must print nothing. If you are behind, catch up only with
+     `git merge --ff-only`. If that is refused, stop and ask the owner: the clone may still have the history from
+     before the rewrite of 2026-12-27, and merging it would bring private email addresses back.
+   - Check `HANDOFF.md` against `git status` and `git log`; where they differ, git is right.
+2. **After every finished step**, overwrite `HANDOFF.md`, commit it together with the code and push to your working
+   branch, never to `main`. Record a CI result later, in a docs-only `[skip ci]` commit pushed on
+   its own.
+3. **Project knowledge goes into the repository**, never only into a tool's own memory. Merge it into an existing rule
+   or replace that one before you add a new one, and correct what became wrong in the same commit. Prefer a test or a
+   code comment; what only some tasks need belongs in `docs/`. Keep this file under 12 KB.
+4. **The repository is public**: no secrets or personal data in files or commits, and commit only with a noreply
+   address. Before a push, `git log --format='%ae%n%ce' | grep -v noreply` must print nothing.
 
 ## Working Agreements (owner's decisions)
 
@@ -12,14 +30,15 @@ What each module does: section 项目结构 in [README.md](README.md).
   messages, `AGENTS.md`, `HANDOFF.md` and `docs/*.md` are English; UI source strings, `README.md` and
   `CHANGELOG.md` are Chinese.
 - **Branches**: work on the branch your session was given, or `claude/keen-mccarthy-czy855` if it was given none.
-  Fetch first: work also arrives from other machines and sessions. Never commit to `main`; fast-forward it
-  (`git push origin <sha>:refs/heads/main`) only when the owner asks.
+  Never commit to `main`; fast-forward it (`git push origin <sha>:refs/heads/main`) only when the owner asks.
 - **No pull request, `v*` tag or GitHub release** without the owner's explicit confirmation.
 - **Changelog**: every user-visible change gets a bullet under the unreleased version in `CHANGELOG.md`, in the
   same commit.
 - **Decided or rejected** (do not propose again unless asked):
   - The app stays Python + PySide6: no native rewrite.
-  - One installer with RapidOCR built in, no second variant. No AI Vision OCR.
+  - One installer with RapidOCR built in, no second variant. RapidOCR stays the default engine (the owner found
+    Windows OCR inaccurate). No AI Vision OCR.
+  - Claude defaults to Haiku 5.5, for speed and cost: do not switch the default to a larger model.
   - MDict dictionaries and code signing of the exe / installer: not now.
   - Bing's free web translation needs its anti-abuse token scraped: use the official Azure Translator API.
   - Qt Multimedia keeps FFmpeg. Windows Media Foundation would save ~35 MB, but CI has no audio device to verify
@@ -77,14 +96,7 @@ Read the matching file before editing in its area, and only then.
 - **UI** -> [docs/ui-and-streaming.md](docs/ui-and-streaming.md): `easydict_win/ui/`, `app.py`, `i18n.py`,
   `locale_en.py`; windows, theme, Markdown and streaming, translations, UI tests.
 - **Services & storage** -> [docs/services-and-network.md](docs/services-and-network.md): `services/`, `query.py`,
-  `net.py`, `config.py`, `history.py`, `langdetect.py`, `startup.py`; adding a service, changing a default model.
+  `net.py`, `config.py`, `history.py`, `langdetect.py`, `single_instance.py`, `startup.py`; adding a service, changing
+  a default model.
 - **Release & CI** -> [docs/release-and-ci.md](docs/release-and-ci.md): cutting a release, `easydict.spec`,
   `installer.iss`, `.github/workflows/ci.yml`, dependencies, e2e tests, writing regression tests.
-
-## Maintenance
-
-1. When you take over, read `HANDOFF.md` first and check it against git (`git status`, `git log`); where they
-   differ, git is right. Update it before you pause.
-2. When a change makes a statement in the docs wrong, correct it in the same commit.
-3. Before adding a rule, merge it into an existing one or replace that one. Prefer a test or a code comment; what
-   only some tasks need belongs in `docs/`. Keep this file under 12 KB.
