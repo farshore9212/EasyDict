@@ -1,6 +1,7 @@
 # HANDOFF.md
 
-Unfinished work only. Overwrite it, do not append. Lasting rules belong in `AGENTS.md` or `docs/`.
+Unfinished work only: goal, progress, known issues, what did not work, next steps (leave out empty ones). Overwrite
+it, do not append. Lasting rules belong in `AGENTS.md` or `docs/`.
 
 ## Current goal
 

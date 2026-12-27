@@ -5,8 +5,6 @@ Read this before cutting a release or changing `easydict.spec`, `installer.iss`,
 
 ## Releasing (owner confirmation required)
 
-Never push a `v*` tag or create a GitHub release without the owner's explicit confirmation.
-
 1. Set the version in `easydict_win/__init__.py` **and** in `installer.iss` (`#define AppVersion` and the comment in
    line 1). Everything else reads the first one. CI passes it to the installer, but a local `iscc installer.iss` uses
    the second, and no test compares them. Rename `## 未发布` in `CHANGELOG.md` to `## X.Y.Z`: the tag's CI run fails

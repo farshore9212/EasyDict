@@ -4,6 +4,8 @@ Easydict for Windows: a translator / dictionary app (Python + PySide6). This fil
 for coding agents (Claude Code, Codex, Antigravity). `CLAUDE.md` only imports it. Never add tool-only or nested
 rule files (`GEMINI.md`, `AGENTS.override.md`, `.agents/rules/`, `AGENTS.md` in a subdirectory): they drift.
 
+What each module does: section 项目结构 in [README.md](README.md).
+
 ## Working Agreements (owner's decisions)
 
 - **Language**: answer the owner in Simplified Chinese (technical terms may stay English). Code, comments, commit
@@ -81,6 +83,8 @@ Read the matching file before editing in its area, and only then.
 
 ## Maintenance
 
-1. When you continue unfinished work, read `HANDOFF.md` first; update it before you pause or hand over.
+1. When you take over, read `HANDOFF.md` first and check it against git (`git status`, `git log`); where they
+   differ, git is right. Update it before you pause.
 2. When a change makes a statement in the docs wrong, correct it in the same commit.
-3. Put a new rule into a test or a code comment first. If only one kind of task needs it, it belongs in `docs/`.
+3. Before adding a rule, merge it into an existing one or replace that one. Prefer a test or a code comment; what
+   only some tasks need belongs in `docs/`. Keep this file under 12 KB.

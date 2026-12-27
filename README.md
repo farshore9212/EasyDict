@@ -150,7 +150,7 @@ python scripts/make_icon.py               # 重新生成图标
 GitHub Actions（`.github/workflows/ci.yml`）先在 Linux 上跑 lint、类型检查和单元测试（约 1 分钟），
 通过后在 `windows-latest` 上运行自检、模拟真实键鼠操作的端到端测试（`scripts/e2e_windows.py`）、打包与打包后 exe 自检，
 并产出便携版 zip 与安装包（附带 `requirements-frozen.txt`，记录该次构建所用依赖的确切版本）；
-推送 `v*` 标签时自动发布 Release。版本号只在 `easydict_win/__init__.py` 中维护。
+推送 `v*` 标签时自动发布 Release。版本号以 `easydict_win/__init__.py` 为准，发布时 `installer.iss` 里的默认值要同步修改。
 
 ### 项目结构
 
