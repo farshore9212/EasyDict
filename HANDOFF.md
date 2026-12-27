@@ -5,11 +5,12 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Current State
 
-- **Latest release**: **`v0.4.0`** (`0d1aad9`, tagged & published 2026-12-22).
-  - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.4.0
-  - Assets: `Easydict-0.4.0-setup.exe` (55.6 MB), `Easydict-0.4.0-win-x64-portable.zip` (71.3 MB).
-- **Active branch**: `claude/sweet-hypatia-t1tr9d` (`main` was fast-forwarded to it on 2026-12-27). Unreleased:
-  a scored review (performance, usability, visuals, stability, code quality), one round per lowest score:
+- **Latest release**: **`v0.5.0`** (`fd5f7b6`, tagged & published 2026-12-27).
+  - GitHub Release: https://github.com/farshore9212/EasyDict/releases/tag/v0.5.0
+  - Assets: `Easydict-0.5.0-setup.exe` (55.7 MB), `Easydict-0.5.0-win-x64-portable.zip` (71.3 MB).
+- **Active branch**: `claude/keen-mccarthy-czy855`; `main` is at `fd5f7b6`. Nothing unreleased except this file.
+- **Shipped in `v0.5.0`**: a scored review (performance, usability, visuals, stability, code quality), one round
+  per lowest score:
   - `26a31ea` visuals: contrast >= 4.5:1, focus and disabled looks, palette for native widgets, Markdown spacing,
     loading skeleton. `835a739` usability: first-run guide, "configure this service", undo of history deletes,
     keyboard operation, accessible names, grouped settings.
@@ -40,7 +41,8 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Verification Status
 
-- **Unreleased work**: `ruff`, `mypy` (strict, both platforms) and all tests pass locally, coverage 85%. CI is
+- **`v0.5.0` (`fd5f7b6`, 2026-12-27)**: branch CI run `52048302103` and release tag run `52049174061` are 100% green.
+- **Review work in it**: `ruff`, `mypy` (strict, both platforms) and all tests pass locally, coverage 85%. CI is
   100% green on `418dfd2` (run `51980061398`: Linux checks, Windows unit tests, selftest, e2e, build, installer).
 - Refactoring checked against the previous version: parsers, language detection, text layout and UIA walk give the
   same output on about 270,000 generated inputs; position, text and tab order of every control are the same.
@@ -50,8 +52,8 @@ stale status instead of appending history. Durable rules and pitfalls belong in 
 
 ## Next Steps & Open Risks
 
-- Owner decision: when to release what is on `main`. The visual changes were reviewed on offscreen Linux screenshots
-  only; look at the windows once on a real Windows desktop first (light and dark).
+- The visual changes in `v0.5.0` were reviewed on offscreen Linux screenshots only and shipped without a look on a
+  real Windows desktop: check the windows there once (light and dark).
 - Known gaps, not fixed: about 2% of deliberately malformed service answers (JSON of the wrong shape) show the generic
   "internal error" instead of a readable reason; result texts are not reachable with `Tab` (their buttons are);
   clearing the whole history asks for confirmation but cannot be undone.
