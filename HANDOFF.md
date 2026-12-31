@@ -5,30 +5,28 @@ not append. Lasting rules belong in [AGENTS.md](AGENTS.md) or `docs/`.
 
 ## Current goal
 
-None in progress. Two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en) is
-complete, CI-verified, and synced to `main` (unreleased under `## 未发布`).
+Cutting release `v0.6.0` on `claude/keen-mccarthy-czy855` (confirmed by owner): waiting for branch CI before
+fast-forwarding `main` and tagging `v0.6.0`.
 
 ## Progress
 
-- Completed Pass 1 + independent fresh expert frame critique + Pass 2 across all UI surfaces (`QueryWindow`,
-  `ResultCard`, `ResultView`, `EmptyState`, `FloatingWindow`, `InputEdit`, `LanguageBar`, `Skeleton`,
-  `SettingsDialog` / General / Hotkeys / Services / About, `HistoryWindow`, `Screenshot` overlay, `PopupButton`,
-  `TrayMenu`, `service_icons.py`, `theme.py`, and regenerated `easydict_win/resources/` icons).
-- GitHub Actions CI green on `7210999` (run `52930467840`):
-  - `lint-test` (Linux): `ruff`, `mypy`, `mypy --platform win32`, full `pytest` with coverage all passed.
-  - `windows`: Windows unit tests, source & packaged `--selftest` (`failed_critical: []`), `45/45` e2e scenarios
-    (including `settings_pages_fit_in_both_languages` with `overflow_px: {}` on Segoe UI and
-    `app_auto_height_and_native_frame`), PyInstaller bundle check, and Inno Setup install/upgrade/uninstall round trip
-    all passed.
+- Bumped `easydict_win/__init__.py` and `installer.iss` to `0.6.0` and renamed `## 未发布` in `CHANGELOG.md` to
+  `## 0.6.0`.
+- Contents of `v0.6.0`: two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en),
+  vector service brand icons, redrawn app/toolbar icons, refined Markdown/card/Settings/History/Screenshot/PopupButton/
+  TrayMenu polish (previously CI-verified on `7210999`, run `52930467840`).
 
 ## Next steps
 
+- Wait for `lint-test` and `windows` CI jobs on `claude/keen-mccarthy-czy855` to turn green.
+- Fast-forward `main` to the `Release 0.6.0` commit and publish tag/release `v0.6.0` on that commit.
+- Verify the tag CI build attaches `Easydict-0.6.0-setup.exe` and `Easydict-0.6.0-win-x64-portable.zip`, then record
+  the release in `HANDOFF.md`.
+
 To check on a real Windows desktop (not verifiable by Linux offscreen frames or headless Windows CI):
 
-- Glance at the polished UI in both light and dark themes on Win11 with native DWM frames, real Segoe UI /
+- Glance at the polished `v0.6.0` UI in both light and dark themes on Win11 with native DWM frames, real Segoe UI /
   Microsoft YaHei UI rendering, multi-monitor mixed-DPI screenshot overlay, and audible TTS playback.
-- Cut a release only when the owner explicitly asks (use a non-`[skip ci]` release commit per
-  [docs/release-and-ci.md](docs/release-and-ci.md)).
 
 Known gaps, not scheduled:
 
