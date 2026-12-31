@@ -227,7 +227,7 @@ def stylesheet(p: Palette, font_size: int = 14) -> str:
     QLabel#Secondary {{ color: {p.secondary}; font-size: {small}px; }}
     QLabel#DetectedBadge {{ background: {p.chip_bg}; color: {p.secondary}; border-radius: 5px; padding: 2px 8px; font-size: {small}px; }}
     QLabel#ServiceName {{ font-weight: 700; color: {p.text}; }}
-    QLabel#ServiceTitle {{ font-weight: 700; font-size: {font_size + 2}px; color: {p.text}; padding: 0; }}
+    QLabel#ServiceTitle {{ font-weight: 700; font-size: {font_size + 1}px; color: {p.text}; padding: 0; }}
     QLabel#Headword {{ font-weight: 700; font-size: {font_size + 3}px; color: {p.text}; }}
     QLabel#Section {{ font-weight: 700; font-size: {font_size + 1}px; color: {p.text}; padding-top: 6px; }}
     QLabel#KindPill {{ background: {p.chip_bg}; color: {p.secondary}; border: 1px solid {p.border_subtle}; border-radius: 5px; padding: 1px 7px; font-size: {tiny}px; font-weight: 700; }}

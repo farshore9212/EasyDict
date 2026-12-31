@@ -94,6 +94,7 @@ class ServiceEditor(QWidget):
         badge.setFixedSize(22, 22)
         self.title = QLabel(f"<b>{html.escape(service_name(cls.id, settings))}</b>")
         self.title.setObjectName("ServiceTitle")
+        self.title.setWordWrap(True)
         kind_raw = _KIND_LABELS.get(cls.kind, "")
         kind_pill = QLabel(tr(kind_raw) if kind_raw and kind_raw != "AI" else kind_raw)
         kind_pill.setObjectName("KindPill")
@@ -103,10 +104,10 @@ class ServiceEditor(QWidget):
         self.enable_check.toggled.connect(self.enabled_changed)
         vc = Qt.AlignmentFlag.AlignVCenter
         header.addWidget(badge, 0, vc)
-        header.addWidget(self.title, 0, vc)
+        header.addWidget(self.title, 1, vc)
         if kind_raw:
             header.addWidget(kind_pill, 0, vc)
-        header.addStretch(1)
+            header.addSpacing(4)
         header.addWidget(self.enable_check, 0, vc)
         return header
 
@@ -150,9 +151,12 @@ class ServiceEditor(QWidget):
         self.test_result.setWordWrap(True)
         self.test_result.setObjectName("TestResult")
         self.test_result.hide()
+        self._test_spacer = QWidget()
+        self._test_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         row.addWidget(self.test_btn, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.cancel_test_btn, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.test_result, 1)
+        row.addWidget(self._test_spacer, 1)
         return holder
 
     def _set_test_result(self, text: str, status: str) -> None:
@@ -160,7 +164,9 @@ class ServiceEditor(QWidget):
         if self.test_result.property("edStatus") != status:
             self.test_result.setProperty("edStatus", status)
             repolish(self.test_result)
-        self.test_result.setVisible(bool(text))
+        has_text = bool(text)
+        self.test_result.setVisible(has_text)
+        self._test_spacer.setVisible(not has_text)
 
     def _value(self, f: ConfigField) -> Any:
         return self.settings.service_option(self.cls.id, f.key, f.default)
