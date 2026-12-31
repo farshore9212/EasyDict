@@ -6,23 +6,28 @@ not append. Lasting rules belong in [AGENTS.md](AGENTS.md) or `docs/`.
 ## Current goal
 
 Two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en) on
-`claude/keen-mccarthy-czy855`, reviewed via rendered offscreen frames and an independent fresh design-critic subagent.
+`claude/keen-mccarthy-czy855` — complete and CI-verified, waiting for owner review / fast-forward decision.
 
 ## Progress
 
-- Completed Pass 1 + independent expert frame critique + Pass 2 across all UI surfaces (`QueryWindow`, `ResultCard`,
-  `ResultView`, `EmptyState`, `FloatingWindow`, `InputEdit`, `LanguageBar`, `Skeleton`, `SettingsDialog` / General /
-  Hotkeys / Services / About, `HistoryWindow`, `Screenshot` overlay, `PopupButton`, `TrayMenu`, `service_icons.py`,
-  `theme.py`, and regenerated `easydict_win/resources/` icons).
-- Local verification (Linux headless): `ruff check`, `mypy`, `mypy --platform win32`, full `pytest`, `--selftest -`,
-  and `tests/test_agent_docs.py` — pending final push & GitHub Actions CI (`lint-test` + `windows`).
+- Completed Pass 1 + independent fresh expert frame critique + Pass 2 across all UI surfaces (`QueryWindow`,
+  `ResultCard`, `ResultView`, `EmptyState`, `FloatingWindow`, `InputEdit`, `LanguageBar`, `Skeleton`,
+  `SettingsDialog` / General / Hotkeys / Services / About, `HistoryWindow`, `Screenshot` overlay, `PopupButton`,
+  `TrayMenu`, `service_icons.py`, `theme.py`, and regenerated `easydict_win/resources/` icons).
+- GitHub Actions CI green on `7210999` (run `52930467840`):
+  - `lint-test` (Linux): `ruff`, `mypy`, `mypy --platform win32`, full `pytest` with coverage all passed.
+  - `windows`: Windows unit tests, source & packaged `--selftest` (`failed_critical: []`), `45/45` e2e scenarios
+    (including `settings_pages_fit_in_both_languages` with `overflow_px: {}` on Segoe UI and
+    `app_auto_height_and_native_frame`), PyInstaller bundle check, and Inno Setup install/upgrade/uninstall round trip
+    all passed.
 
 ## Next steps
 
-- Push `claude/keen-mccarthy-czy855` and wait for GitHub Actions CI (`lint-test` and `windows`, including
-  `scripts/e2e_windows.py`) to finish, then record the CI result here in a `[skip ci]` commit.
-- On a real Windows desktop (cannot be verified in Linux/CI): glance at light & dark Win11 native DWM frames,
-  Segoe UI / Microsoft YaHei UI font rendering, multi-monitor mixed-DPI screenshot overlay, and audible TTS playback.
+To check on a real Windows desktop (not verifiable by Linux offscreen frames or headless Windows CI):
+
+- Glance at the polished UI in both light and dark themes on Win11 with native DWM frames, real Segoe UI /
+  Microsoft YaHei UI rendering, multi-monitor mixed-DPI screenshot overlay, and audible TTS playback.
+- Fast-forward `main` or cut a release only when the owner explicitly asks.
 
 Known gaps, not scheduled:
 
