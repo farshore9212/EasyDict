@@ -5,23 +5,18 @@ not append. Lasting rules belong in [AGENTS.md](AGENTS.md) or `docs/`.
 
 ## Current goal
 
-Cutting release `v0.6.0` on `claude/keen-mccarthy-czy855` (confirmed by owner): waiting for branch CI before
-fast-forwarding `main` and tagging `v0.6.0`.
+None in progress. `v0.6.0` (`ac82c45`) is released; nothing user-visible is unreleased since then.
 
 ## Progress
 
-- Bumped `easydict_win/__init__.py` and `installer.iss` to `0.6.0` and renamed `## 未发布` in `CHANGELOG.md` to
-  `## 0.6.0`.
-- Contents of `v0.6.0`: two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en),
-  vector service brand icons, redrawn app/toolbar icons, refined Markdown/card/Settings/History/Screenshot/PopupButton/
-  TrayMenu polish (previously CI-verified on `7210999`, run `52930467840`).
+- Published **`v0.6.0`** (`ac82c45`, 2026-12-31): https://github.com/farshore9212/EasyDict/releases/tag/v0.6.0
+  - Assets: `Easydict-0.6.0-setup.exe` (55.9 MB), `Easydict-0.6.0-win-x64-portable.zip` (71.4 MB).
+  - CI runs 100% green: branch (`52944980513`), `main` (`52946056067`), and tag `v0.6.0` (`52946061100`).
+  - Shipped: two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en), vector
+    service brand icons, redrawn app/toolbar icons, and refined Markdown, cards, Settings, History, Screenshot,
+    PopupButton, and TrayMenu polish.
 
 ## Next steps
-
-- Wait for `lint-test` and `windows` CI jobs on `claude/keen-mccarthy-czy855` to turn green.
-- Fast-forward `main` to the `Release 0.6.0` commit and publish tag/release `v0.6.0` on that commit.
-- Verify the tag CI build attaches `Easydict-0.6.0-setup.exe` and `Easydict-0.6.0-win-x64-portable.zip`, then record
-  the release in `HANDOFF.md`.
 
 To check on a real Windows desktop (not verifiable by Linux offscreen frames or headless Windows CI):
 
