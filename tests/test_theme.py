@@ -26,10 +26,16 @@ def _contrast(a: str, b: str) -> float:
 def test_contrast_meets_wcag_aa(p):
     text_pairs = {
         "text on card": (p.text, p.card), "text on window": (p.text, p.window), "text on badge": (p.text, p.badge),
+        "text on code_bg": (p.text, p.code_bg), "text on chip_bg": (p.text, p.chip_bg), "text on btn_bg": (p.text, p.btn_bg),
         "secondary on card": (p.secondary, p.card), "secondary on window": (p.secondary, p.window),
-        "secondary on hover": (p.secondary, p.hover), "accent on card": (p.accent, p.card),
-        "accent on badge": (p.accent, p.badge), "button text": (p.accent_text, p.accent_fill),
-        "error on card": (p.error, p.card),
+        "secondary on hover": (p.secondary, p.hover), "secondary on code_bg": (p.secondary, p.code_bg),
+        "secondary on chip_bg": (p.secondary, p.chip_bg), "secondary on btn_bg": (p.secondary, p.btn_bg),
+        "accent on card": (p.accent, p.card), "accent on badge": (p.accent, p.badge), "accent on chip_bg": (p.accent, p.chip_bg),
+        "button text": (p.accent_text, p.accent_fill), "button text hover": (p.accent_text, p.accent_hover),
+        "error on card": (p.error, p.card), "error on error_bg": (p.error, p.error_bg),
+        "success on card": (p.success, p.card), "success on success_bg": (p.success, p.success_bg),
+        "warning on card": (p.warning, p.card), "warning on warning_bg": (p.warning, p.warning_bg),
+        "star on card": (p.star, p.card),
     }
     low = {k: round(_contrast(*v), 2) for k, v in text_pairs.items() if _contrast(*v) < 4.5}
     outlines = {"control on card": (p.control, p.card), "control on input": (p.control, p.input),
@@ -49,7 +55,8 @@ def test_stylesheet_icons_are_bundled_and_current():
 def test_disabled_and_focused_states_are_styled():
     qss = theme.stylesheet(DARK)
     for selector in ("QPushButton:disabled", "QPushButton:focus", "QToolButton:focus", "QComboBox:focus",
-                     "QCheckBox::indicator:focus", "QCheckBox::indicator:checked"):
+                     "QCheckBox::indicator:focus", "QCheckBox::indicator:checked",
+                     "QMenu::indicator:checked:selected", "QComboBox:editable"):
         assert selector in qss, selector
 
 

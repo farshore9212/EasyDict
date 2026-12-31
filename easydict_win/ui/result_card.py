@@ -6,17 +6,26 @@ import html
 import time
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..i18n import tr
 from ..services import QueryResult
 from .markdown_fmt import has_reference_definitions, markdown_with_line_breaks, render_result_html
 from .result_view import ResultView
+from .service_icons import service_pixmap
 from .skeleton import Skeleton
 from .theme import Palette, icon
-from .widgets import flash_done, set_icon, tool_button
+from .widgets import FlowLayout, divider, flash_done, repolish, set_icon, tool_button
 
 
 def _open_web_link(url: str) -> None:
@@ -80,8 +89,8 @@ class ResultCard(QFrame):
         self.markdown = markdown  # AI services: render translation as Markdown
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 6, 8, 8)
-        root.setSpacing(4)
+        root.setContentsMargins(10, 7, 10, 7)
+        root.setSpacing(6)
         root.addWidget(self._create_header())
         root.addWidget(self._create_body(palette))
 
@@ -99,35 +108,60 @@ class ResultCard(QFrame):
     def _create_header(self) -> _Header:
         self.header = _Header()
         row = QHBoxLayout(self.header)
-        row.setContentsMargins(4, 2, 2, 2)
+        row.setContentsMargins(4, 3, 4, 3)
+        row.setSpacing(7)
+        self.badge_label = QLabel()
+        self.badge_label.setFixedSize(18, 18)
+        self._refresh_badge()
         self.name_label = QLabel()
         self.name_label.setObjectName("ServiceName")
         self.status = QLabel("")
         self.status.setObjectName("Status")
+        self.status.hide()
         self.chevron = QLabel()
+        row.addWidget(self.badge_label)
         row.addWidget(self.name_label)
-        row.addSpacing(6)
         row.addWidget(self.status)
         row.addStretch(1)
         row.addWidget(self.chevron)
         self.header.clicked.connect(self.toggle)
         return self.header
 
+    def _refresh_badge(self) -> None:
+        self.badge_label.setPixmap(service_pixmap(self.service_id, 18, dark=self.palette_.name == "dark"))
+
+    def _set_status(self, text: str, kind: str = "") -> None:
+        self.status.setText(text)
+        if self.status.property("edStatus") != kind:
+            self.status.setProperty("edStatus", kind)
+            repolish(self.status)
+        self.status.setVisible(bool(text))
+
     def _create_body(self, palette: Palette) -> QWidget:
         self.body = QWidget()
-        lay = QVBoxLayout(self.body)
+        outer = QVBoxLayout(self.body)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
         lay.setContentsMargins(4, 0, 4, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(6)
+        lay.addWidget(divider("CardDivider"))
         self.word_row = QWidget()
-        self.word_layout = QHBoxLayout(self.word_row)
-        self.word_layout.setContentsMargins(0, 0, 0, 0)
-        self.word_layout.setSpacing(6)
+        self.word_layout = FlowLayout(self.word_row, h_spacing=8, v_spacing=4)
+        self.word_layout.setContentsMargins(0, 2, 0, 2)
         lay.addWidget(self.word_row)
-        self.skeleton = Skeleton(palette.border)
+        self.skeleton = Skeleton(palette.skeleton, peak_color=palette.skeleton_peak)
         lay.addWidget(self.skeleton)
         self.content = ResultView(palette)
         self.content.linkActivated.connect(_open_web_link)
         lay.addWidget(self.content)
+        self.tags_row = QWidget()
+        self.tags_layout = FlowLayout(self.tags_row, h_spacing=6, v_spacing=4)
+        self.tags_layout.setContentsMargins(0, 2, 0, 0)
+        self.tags_row.hide()
+        lay.addWidget(self.tags_row)
         self.notice = QLabel()      # why the answer above is not complete
         self.notice.setObjectName("Notice")
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
@@ -135,21 +169,30 @@ class ResultCard(QFrame):
         self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.notice.hide()
         lay.addWidget(self.notice)
-        lay.addLayout(self._create_tools(palette))
+        outer.addWidget(inner)
+        self.tools_row = self._create_tools(palette)
+        outer.addWidget(self.tools_row)
         return self.body
 
-    def _create_tools(self, palette: Palette) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 2, 0, 0)
-        row.setSpacing(2)
-        self.speak_btn = tool_button("speaker", tr("朗读"), palette)
-        self.copy_btn = tool_button("copy", tr("复制"), palette)
-        self.link_btn = tool_button("link", tr("在网页中查看"), palette)
-        self.retry_btn = tool_button("retry", tr("重试"), palette)
-        self.configure_btn = tool_button("settings", tr("设置此服务"), palette)
-        self.configure_btn.setText(tr("设置此服务"))
-        self.configure_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._tools = (self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn, self.configure_btn)
+    def _create_tools(self, palette: Palette) -> QWidget:
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        # Left margin 0 offsets QToolButton's 5px internal padding+border so icons sit optically flush with text.
+        row.setContentsMargins(0, 2, 4, 0)
+        row.setSpacing(4)
+        self.configure_btn = QPushButton(tr("设置此服务"))
+        self.configure_btn.setObjectName("ConfigureServiceBtn")
+        self.configure_btn.setProperty("edIconSize", 14)
+        self.configure_btn.setIconSize(QSize(14, 14))
+        set_icon(self.configure_btn, "settings", palette.accent)
+        self.configure_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speak_btn = tool_button("speaker", tr("朗读"), palette, 15)
+        self.copy_btn = tool_button("copy", tr("复制"), palette, 15)
+        self.link_btn = tool_button("link", tr("在网页中查看"), palette, 15)
+        self.retry_btn = tool_button("retry", tr("重试"), palette, 15)
+        self._tools: tuple[QAbstractButton, ...] = (
+            self.configure_btn, self.speak_btn, self.copy_btn, self.link_btn, self.retry_btn
+        )
         for b in self._tools:
             row.addWidget(b)
         row.addStretch(1)
@@ -158,7 +201,7 @@ class ResultCard(QFrame):
         self.link_btn.clicked.connect(self._open_link)
         self.retry_btn.clicked.connect(lambda: self.retry.emit(self.service_id))
         self.configure_btn.clicked.connect(lambda: self.configure.emit(self.service_id))
-        return row
+        return holder
 
     def set_name(self, name: str) -> None:
         self.name_label.setText(name)
@@ -166,36 +209,44 @@ class ResultCard(QFrame):
         self.content.setAccessibleName(name)
 
     # ------------------------------------------------------------- state
-    def _show_tools(self, *shown: QToolButton) -> None:
+    def _show_tools(self, *shown: QAbstractButton) -> None:
         for b in self._tools:
             b.setVisible(b in shown)
+        self.tools_row.setVisible(bool(shown))
 
     def _apply_collapsed(self) -> None:
         self.body.setVisible(not self._collapsed)
         self.chevron.setPixmap(icon("chevron-right" if self._collapsed else "chevron-down",
-                                    self.palette_.secondary, 16).pixmap(16, 16))
+                                    self.palette_.secondary, 15).pixmap(15, 15))
 
     def toggle(self) -> None:
         self._collapsed = not self._collapsed
         self._apply_collapsed()
         self.toggled.emit(self.service_id, self._collapsed)
 
-    def _clear_word_row(self) -> None:
-        while self.word_layout.count():
-            item = self.word_layout.takeAt(0)
+    @staticmethod
+    def _clear_flow(layout: FlowLayout, container: QWidget) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None:
                 widget.deleteLater()
-        self.word_row.hide()
+        container.hide()
+
+    def _clear_word_row(self) -> None:
+        self._clear_flow(self.word_layout, self.word_row)
+        self._clear_flow(self.tags_layout, self.tags_row)
 
     def set_palette(self, palette: Palette) -> None:
         """Re-render the current state with new theme colors (no re-query)."""
         self.palette_ = palette
+        self._refresh_badge()
         self.content.set_palette(palette)
-        self.skeleton.set_color(palette.border)
-        for b in self.findChildren(QToolButton):
+        self.skeleton.set_color(palette.skeleton, palette.skeleton_peak)
+        for b in self.findChildren(QAbstractButton):
             if b.property("edIconName"):
-                set_icon(b, b.property("edIconName"), palette.secondary)
+                color = palette.accent if b is self.configure_btn else palette.secondary
+                set_icon(b, b.property("edIconName"), color)
         self._apply_collapsed()
         kind, *args = self._state
         getattr(self, f"set_{kind}")(*args)
@@ -205,7 +256,7 @@ class ResultCard(QFrame):
         self._state = ("pending",)
         self._drop_partial()
         self.result = None
-        self.status.setText(tr("已折叠，展开后查询"))
+        self._set_status(tr("已折叠，展开后查询"), "pending")
         self._clear_word_row()
         self._set_rich("")
         self._show_tools()
@@ -218,7 +269,7 @@ class ResultCard(QFrame):
         self._drop_partial()
         self._partial_due = 0.0  # a new query (or retry): its first partial shows at once
         self.result = None
-        self.status.setText(tr("查询中…"))
+        self._set_status(tr("查询中…"), "loading")
         self._clear_word_row()
         self._set_rich("")
         self.skeleton.show()
@@ -248,7 +299,7 @@ class ResultCard(QFrame):
             return
         start = time.monotonic()
         self.skeleton.hide()
-        self.status.setText(tr("生成中…"))
+        self._set_status(tr("生成中…"), "streaming")
         if self.markdown:
             self.content.set_streaming_markdown(text)
         else:
@@ -279,37 +330,64 @@ class ResultCard(QFrame):
         self._state = ("error", message, configurable)
         self._drop_partial()
         self.result = None
-        self.status.setText(tr("失败"))
+        self._set_status(tr("失败"), "error")
         self._clear_word_row()
         self._set_rich(f"<span style='color:{self.palette_.error}'>{html.escape(message)}</span>")
-        self._show_tools(self.retry_btn, *([self.configure_btn] if configurable else []))
+        self._show_tools(*([self.configure_btn] if configurable else []), self.retry_btn)
+
+    def _populate_word_row(self, result: QueryResult) -> None:
+        if not (result.word or result.phonetics):
+            return
+        p = self.palette_
+        if result.word:
+            w = QLabel(result.word)
+            w.setObjectName("Headword")
+            w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.word_layout.addWidget(w)
+        for ph in result.phonetics:
+            chip = QFrame()
+            chip.setObjectName("PhoneticChip")
+            chip_lay = QHBoxLayout(chip)
+            chip_lay.setContentsMargins(6, 2, 4, 2)
+            chip_lay.setSpacing(4)
+            if ph.label:
+                tag = QLabel(ph.label)
+                tag.setObjectName("PhoneticTag")
+                chip_lay.addWidget(tag)
+            lbl = QLabel(ph.text)
+            lbl.setObjectName("Phonetic")
+            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            chip_lay.addWidget(lbl)
+            speak_text = ph.speak_text or result.word
+            if speak_text:  # nothing to say: no (dead) speaker button
+                btn = tool_button("speaker", tr("朗读（{label}）").format(label=ph.label), p, 13)
+                btn.setObjectName("PhoneticSpeakBtn")
+                btn.clicked.connect(
+                    lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u)
+                )
+                chip_lay.addWidget(btn)
+            self.word_layout.addWidget(chip)
+        self.word_row.show()
+
+    def _populate_tags_row(self, tags: list[str]) -> None:
+        if not tags:
+            return
+        for tag in tags:
+            chip = QLabel(tag)
+            chip.setObjectName("TagChip")
+            self.tags_layout.addWidget(chip)
+        self.tags_row.show()
 
     def set_result(self, result: QueryResult, target_lang: str) -> None:
         self._state = ("result", result, target_lang)
         self._drop_partial()
         self.result = result
         self.target_lang = target_lang
-        self.status.setText(tr("不完整") if result.incomplete else "")
+        self._set_status(tr("不完整") if result.incomplete else "", "warning" if result.incomplete else "")
         self._set_notice(result.incomplete)
         self._clear_word_row()
         p = self.palette_
-        if result.word or result.phonetics:
-            if result.word:
-                w = QLabel(f"<b>{html.escape(result.word)}</b>")
-                w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                self.word_layout.addWidget(w)
-            for ph in result.phonetics:
-                lbl = QLabel(f"{html.escape(ph.label)} {html.escape(ph.text)}")
-                lbl.setObjectName("Phonetic")
-                lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                self.word_layout.addWidget(lbl)
-                speak_text = ph.speak_text or result.word
-                if speak_text:  # nothing to say: no (dead) speaker button
-                    btn = tool_button("speaker", tr("朗读（{label}）").format(label=ph.label), p, 14)
-                    btn.clicked.connect(lambda _=False, t=speak_text, lang=ph.lang, u=ph.audio_url: self.speak.emit(t, lang, u))
-                    self.word_layout.addWidget(btn)
-            self.word_layout.addStretch(1)
-            self.word_row.show()
+        self._populate_word_row(result)
         if result.is_empty():
             self._set_rich(f"<span style='color:{p.secondary}'>{tr('没有查询到结果')}</span>")
         elif self.markdown and not (result.definitions or result.forms or result.tags):
@@ -325,7 +403,8 @@ class ResultCard(QFrame):
             else:
                 self._set_markdown(final_text)
         else:
-            self._set_rich(render_result_html(result, p))
+            self._set_rich(render_result_html(result, p, include_tags=False))
+            self._populate_tags_row(result.tags)
         self._show_tools(*(button for button, useful in (
             (self.speak_btn, result.translation.strip()), (self.copy_btn, result.copy_text()),
             (self.link_btn, result.link), (self.retry_btn, self.markdown or result.incomplete)) if useful))

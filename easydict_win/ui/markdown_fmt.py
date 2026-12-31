@@ -199,24 +199,35 @@ def markdown_with_line_breaks(text: str) -> str:
     return "\n".join(out)
 
 
-def render_result_html(result: QueryResult, p: Palette) -> str:
+def render_result_html(result: QueryResult, p: Palette, include_tags: bool = True) -> str:
     """Rich text for the definitions / translation part of a result."""
     out: list[str] = []
     if result.translation.strip():
         text = html.escape(result.translation.strip()).replace("\n", "<br>")
-        out.append(f"<div style='margin:2px 0;'>{text}</div>")
+        out.append(f"<div style='margin:2px 0; line-height:150%;'>{text}</div>")
     if result.definitions:
         rows = []
         for d in result.definitions:
-            pos = f'<span style="color:{p.secondary}; font-style:italic;">{html.escape(d.pos)}</span>&nbsp; ' if d.pos else ""
-            rows.append(f"<div style='margin:2px 0;'>{pos}{html.escape(d.meaning)}</div>")
+            pos = (
+                f'<span style="color:{p.accent}; font-weight:700; font-style:italic;">'
+                f"{html.escape(d.pos)}</span>&nbsp;&nbsp;"
+                if d.pos else ""
+            )
+            rows.append(f"<div style='margin:3px 0; line-height:148%;'>{pos}{html.escape(d.meaning)}</div>")
         out.append("".join(rows))
     if result.forms:
-        forms = " · ".join(f"{html.escape(n)} <b>{html.escape(v)}</b>" for n, v in result.forms)
-        out.append(f"<div style='color:{p.secondary}; margin-top:6px;'>{forms}</div>")
-    if result.tags:
-        tags = "&nbsp;".join(
-            f"<span style='background:{p.badge}; color:{p.accent};'>&nbsp;{html.escape(t)}&nbsp;</span>"
-            for t in result.tags)
-        out.append(f"<div style='margin-top:6px;'>{tags}</div>")
+        forms = "&nbsp;·&nbsp;".join(
+            f"{html.escape(n)} <span style='color:{p.text}; font-weight:700;'>{html.escape(v)}</span>"
+            for n, v in result.forms
+        )
+        out.append(
+            f"<div style='color:{p.secondary}; font-size:90%; margin-top:8px; line-height:145%;'>{forms}</div>"
+        )
+    if include_tags and result.tags:
+        tags = "&nbsp;&nbsp;".join(
+            f"<span style='background:{p.badge}; color:{p.accent}; font-size:84%; font-weight:700;'>"
+            f"&nbsp;{html.escape(t)}&nbsp;</span>"
+            for t in result.tags
+        )
+        out.append(f"<div style='margin-top:8px;'>{tags}</div>")
     return "".join(out)

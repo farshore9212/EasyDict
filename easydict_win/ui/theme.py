@@ -30,17 +30,94 @@ class Palette:
     accent_fill: str    # background under accent_text (buttons, selections); accent itself is for text
     control: str        # outline that must be seen: check boxes, scroll bar handles
     disabled: str
+    border_subtle: str
+    accent_hover: str
+    accent_pressed: str
+    error_bg: str
+    error_border: str
+    success: str
+    success_bg: str
+    warning: str
+    warning_bg: str
+    warning_border: str
+    star: str
+    code_bg: str
+    chip_bg: str
+    btn_bg: str
+    success_border: str
+    skeleton: str
+    skeleton_peak: str
 
 
 # Contrast is checked by tests/test_theme.py: 4.5:1 for text, 3:1 for control outlines (WCAG AA).
-LIGHT = Palette("light", window="#f2f2f5", card="#ffffff", input="#ffffff", text="#1d1d1f",
-                secondary="#66666b", border="#e1e1e6", accent="#2563eb", accent_text="#ffffff",
-                hover="#e9e9ee", error="#d02a20", badge="#eef3fe",
-                accent_fill="#2563eb", control="#85858b", disabled="#a9a9af")
-DARK = Palette("dark", window="#1c1c1e", card="#2a2a2d", input="#232325", text="#f2f2f7",
-               secondary="#a4a4aa", border="#3a3a3d", accent="#7aa5ff", accent_text="#ffffff",
-               hover="#38383b", error="#ff7a6e", badge="#26324a",
-               accent_fill="#3b6fe3", control="#7c7c82", disabled="#66666b")
+LIGHT = Palette(
+    name="light",
+    window="#f4f5f8",
+    card="#ffffff",
+    input="#ffffff",
+    text="#18181b",
+    secondary="#5c606c",
+    border="#dfe2ea",
+    accent="#225ce0",
+    accent_text="#ffffff",
+    hover="#eaeef5",
+    error="#c92a2a",
+    badge="#eaf1ff",
+    accent_fill="#2563eb",
+    control="#777e8c",
+    disabled="#9ea4b2",
+    border_subtle="#ebedf3",
+    accent_hover="#1d4ed8",
+    accent_pressed="#1e40af",
+    error_bg="#fef0f0",
+    error_border="#f4c4c4",
+    success="#16794b",
+    success_bg="#eaf7f0",
+    warning="#945700",
+    warning_bg="#fff6e6",
+    warning_border="#f0cf8c",
+    star="#a85f00",
+    code_bg="#f4f5f9",
+    chip_bg="#f0f2f7",
+    btn_bg="#f8f9fc",
+    success_border="#b7e4cc",
+    skeleton="#dfe3ec",
+    skeleton_peak="#eef1f7",
+)
+DARK = Palette(
+    name="dark",
+    window="#16171b",
+    card="#202228",
+    input="#1b1d23",
+    text="#f1f3f7",
+    secondary="#9ea5b5",
+    border="#323642",
+    accent="#7aa8ff",
+    accent_text="#ffffff",
+    hover="#2b2e37",
+    error="#ff8078",
+    badge="#21304d",
+    accent_fill="#3467db",
+    control="#7c8396",
+    disabled="#626878",
+    border_subtle="#292c36",
+    accent_hover="#3b6de0",
+    accent_pressed="#2b58c2",
+    error_bg="#361e20",
+    error_border="#663438",
+    success="#4ade80",
+    success_bg="#183024",
+    warning="#fbbf24",
+    warning_bg="#332815",
+    warning_border="#5e471e",
+    star="#f5b82e",
+    code_bg="#181a20",
+    chip_bg="#292d38",
+    btn_bg="#282b34",
+    success_border="#27573f",
+    skeleton="#383e4e",
+    skeleton_peak="#4e566b",
+)
 
 
 def current_palette(theme: str) -> Palette:
@@ -71,8 +148,8 @@ def qt_palette(p: Palette) -> QPalette:
     """The same colors as a ``QPalette``: widgets read some of them from there, whatever the QSS says."""
     pal = QPalette()
     role = QPalette.ColorRole
-    for r, color in ((role.Window, p.window), (role.Base, p.input), (role.AlternateBase, p.window),
-                     (role.Button, p.card), (role.WindowText, p.text), (role.Text, p.text),
+    for r, color in ((role.Window, p.window), (role.Base, p.input), (role.AlternateBase, p.code_bg),
+                     (role.Button, p.btn_bg), (role.WindowText, p.text), (role.Text, p.text),
                      (role.ButtonText, p.text), (role.ToolTipBase, p.card), (role.ToolTipText, p.text),
                      (role.Highlight, p.accent_fill), (role.HighlightedText, p.accent_text),
                      (role.Link, p.accent), (role.LinkVisited, p.accent), (role.PlaceholderText, p.secondary)):
@@ -93,7 +170,12 @@ def _icons_dir() -> Path:
 
 def qss_icons(p: Palette) -> list[tuple[str, str]]:
     """(icon, color) of the SVG files the stylesheet refers to; scripts/make_icon.py bundles them."""
-    return [("chevron-up", p.secondary), ("chevron-down", p.secondary), ("check", p.accent_text)]
+    return [
+        ("chevron-up", p.secondary),
+        ("chevron-down", p.secondary),
+        ("check", p.accent_text),
+        ("check", p.accent),
+    ]
 
 
 def qss_icon_filename(name: str, color: str) -> str:
@@ -121,124 +203,196 @@ def _asset(name: str, color: str) -> str:
 
 
 def stylesheet(p: Palette, font_size: int = 14) -> str:
-    up, down, check = (_asset(name, color) for name, color in qss_icons(p))
-    small = font_size - 2
+    up, down, check, menu_check = (_asset(name, color) for name, color in qss_icons(p))
+    small = max(10, font_size - 2)
+    tiny = max(10, font_size - 3)
     return f"""
-    * {{ font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: {font_size}px; color: {p.text}; }}
+    * {{ font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: {font_size}px; color: {p.text}; }}
     #QueryWindow, #SettingsDialog, #HistoryWindow, QDialog {{ background: {p.window}; }}
-    #QueryRoot {{ background: {p.window}; border: 1px solid {p.border}; border-radius: 10px; }}
+    #QueryRoot {{ background: {p.window}; border: 1px solid {p.border}; border-radius: 12px; }}
     #QueryRoot[nativeFrame="true"] {{ border: none; border-radius: 0; }}
-    #TitleBar QLabel#Title {{ color: {p.secondary}; font-weight: 600; font-size: {font_size - 1}px; }}
-    #InputCard, #ResultCard {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 8px; }}
-    #ResultHeader {{ border: 1px solid transparent; border-radius: 6px; }}
+    #TitleBar QLabel#Title {{ color: {p.text}; font-weight: 700; font-size: {font_size - 1}px; }}
+
+    #InputCard {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
+    #InputCard[edFocused="true"] {{ border-color: {p.accent}; }}
+    #ResultCard {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
+    #EmptyStateCard {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
+    #InfoCard {{ background: {p.code_bg}; border: 1px solid {p.border_subtle}; border-radius: 8px; }}
+    #CardDivider, #Divider {{ background: {p.border_subtle}; border: none; }}
+
+    #ResultHeader {{ border: 1px solid transparent; border-radius: 7px; }}
     #ResultHeader:hover {{ background: {p.hover}; }}
     #ResultHeader:focus {{ border-color: {p.accent}; }}
 
-    QLabel#Secondary, QLabel#Status {{ color: {p.secondary}; font-size: {small}px; }}
-    QLabel#ServiceName {{ font-weight: 600; }}
-    QLabel#Section {{ font-weight: 600; font-size: {font_size + 1}px; padding-top: 10px; }}
-    QLabel#Error {{ color: {p.error}; }}
-    QLabel#Phonetic {{ color: {p.secondary}; }}
-    QLabel#Notice {{ color: {p.error}; font-size: {small}px; }}
+    QLabel#Secondary {{ color: {p.secondary}; font-size: {small}px; }}
+    QLabel#DetectedBadge {{ background: {p.chip_bg}; color: {p.secondary}; border-radius: 5px; padding: 2px 8px; font-size: {small}px; }}
+    QLabel#ServiceName {{ font-weight: 700; color: {p.text}; }}
+    QLabel#ServiceTitle {{ font-weight: 700; font-size: {font_size + 2}px; color: {p.text}; padding: 0; }}
+    QLabel#Headword {{ font-weight: 700; font-size: {font_size + 3}px; color: {p.text}; }}
+    QLabel#Section {{ font-weight: 700; font-size: {font_size + 1}px; color: {p.text}; padding-top: 6px; }}
+    QLabel#KindPill {{ background: {p.chip_bg}; color: {p.secondary}; border: 1px solid {p.border_subtle}; border-radius: 5px; padding: 1px 7px; font-size: {tiny}px; font-weight: 700; }}
+    QLabel#TagChip {{ background: {p.badge}; color: {p.accent}; border-radius: 5px; padding: 1px 7px; font-size: {tiny}px; font-weight: 700; }}
+    QLabel#VersionPill {{ background: {p.badge}; color: {p.accent}; border-radius: 6px; padding: 2px 9px; font-size: {small}px; font-weight: 700; }}
+    QLabel#Keycap {{ background: {p.chip_bg}; color: {p.text}; border: 1px solid {p.border}; border-radius: 5px; padding: 1px 6px; font-family: "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace; font-size: {small}px; font-weight: 700; }}
+    QLabel#Error {{ color: {p.error}; font-size: {small}px; }}
+    QLabel#Success {{ color: {p.success}; font-size: {small}px; }}
+    QLabel#Phonetic {{ color: {p.secondary}; font-size: {small}px; }}
+    QLabel#PhoneticTag {{ color: {p.accent}; font-weight: 700; font-size: {tiny}px; }}
+    QFrame#PhoneticChip {{ background: {p.chip_bg}; border: 1px solid {p.border_subtle}; border-radius: 6px; }}
 
-    QToolButton {{ border: 1px solid transparent; border-radius: 6px; padding: 2px; background: transparent; }}
+    QLabel#Status {{ color: {p.secondary}; font-size: {tiny}px; padding: 1px 7px; border-radius: 5px; }}
+    QLabel#Status[edStatus="loading"] {{ background: {p.chip_bg}; color: {p.secondary}; }}
+    QLabel#Status[edStatus="streaming"] {{ background: {p.badge}; color: {p.accent}; font-weight: 700; }}
+    QLabel#Status[edStatus="warning"] {{ background: {p.warning_bg}; color: {p.warning}; font-weight: 700; }}
+    QLabel#Status[edStatus="error"] {{ background: {p.error_bg}; color: {p.error}; font-weight: 700; }}
+    QLabel#Status[edStatus="pending"] {{ background: {p.chip_bg}; color: {p.secondary}; }}
+
+    QLabel#TestResult {{ color: {p.secondary}; font-size: {small}px; padding: 4px 2px; }}
+    QLabel#TestResult[edStatus="success"] {{ background: {p.success_bg}; color: {p.success}; border: 1px solid {p.success_border}; border-radius: 6px; padding: 4px 10px; }}
+    QLabel#TestResult[edStatus="error"] {{ background: {p.error_bg}; color: {p.error}; border: 1px solid {p.error_border}; border-radius: 6px; padding: 4px 10px; }}
+
+    QLabel#Notice {{ background: {p.warning_bg}; color: {p.warning}; border: 1px solid {p.warning_border}; border-radius: 7px; padding: 6px 10px; font-size: {small}px; }}
+
+    QToolButton {{ border: 1px solid transparent; border-radius: 6px; padding: 4px; background: transparent; }}
     QToolButton:hover {{ background: {p.hover}; }}
     QToolButton:pressed, QToolButton:checked {{ background: {p.badge}; }}
     QToolButton:focus {{ border-color: {p.accent}; }}
-    QPushButton {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 6px; padding: 5px 14px; }}
-    QPushButton:hover, QPushButton:focus {{ border-color: {p.accent}; }}
-    QPushButton:pressed {{ background: {p.hover}; }}
-    QPushButton#Primary {{ background: {p.accent_fill}; color: {p.accent_text}; border-color: {p.accent_fill}; }}
-    QPushButton#Primary:hover, QPushButton#Primary:focus {{ border-color: {p.text}; }}
-    QPushButton:disabled, QPushButton#Primary:disabled {{ background: {p.window}; color: {p.disabled}; border-color: {p.border}; }}
+    QToolButton:disabled {{ background: transparent; color: {p.disabled}; }}
+    QToolButton#CloseBtn:hover {{ background: {p.error_bg}; border-color: {p.error_border}; }}
+    QToolButton#SwapBtn {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 7px; padding: 4px; min-height: 22px; min-width: 22px; }}
+    QToolButton#SwapBtn:hover {{ background: {p.hover}; border-color: {p.accent}; }}
+    QToolButton#SwapBtn:pressed {{ background: {p.badge}; border-color: {p.accent}; }}
+    QToolButton#SwapBtn:focus {{ border-color: {p.accent}; }}
+    QToolButton#PhoneticSpeakBtn {{ border-radius: 4px; padding: 2px; }}
+    QToolButton#ClearHotkeyBtn {{ background: {p.chip_bg}; color: {p.secondary}; border: 1px solid {p.border}; border-radius: 6px; padding: 5px 12px; min-height: 20px; font-size: {small}px; }}
+    QToolButton#ClearHotkeyBtn:hover {{ color: {p.text}; border-color: {p.accent}; background: {p.hover}; }}
+    QToolButton#ClearHotkeyBtn:focus {{ border-color: {p.accent}; }}
+    QToolButton#ClearHotkeyBtn:disabled {{ background: {p.window}; color: {p.disabled}; border-color: {p.border_subtle}; }}
+
+    QPushButton {{ background: {p.btn_bg}; color: {p.text}; border: 1px solid {p.border}; border-radius: 7px; padding: 5px 14px; min-height: 20px; }}
+    QPushButton:hover {{ background: {p.hover}; border-color: {p.control}; }}
+    QPushButton:focus {{ border-color: {p.accent}; }}
+    QPushButton:pressed {{ background: {p.chip_bg}; border-color: {p.accent}; }}
+    QPushButton#MenuBtn {{ padding-right: 26px; }}
+    QPushButton::menu-indicator {{ image: url("{down}"); width: 12px; height: 12px; subcontrol-origin: padding; subcontrol-position: center right; right: 7px; }}
+    QPushButton#Primary {{ background: {p.accent_fill}; color: {p.accent_text}; border-color: {p.accent_fill}; font-weight: 700; }}
+    QPushButton#Primary:hover {{ background: {p.accent_hover}; border-color: {p.accent_hover}; }}
+    QPushButton#Primary:focus {{ border-color: {p.text}; }}
+    QPushButton#Primary:pressed {{ background: {p.accent_pressed}; border-color: {p.accent_pressed}; }}
+    QPushButton#AccentBtn {{ background: {p.badge}; color: {p.accent}; border: 1px solid {p.border}; font-weight: 700; }}
+    QPushButton#AccentBtn:hover, QPushButton#AccentBtn:focus {{ border-color: {p.accent}; background: {p.hover}; }}
+    QPushButton#ConfigureServiceBtn {{ background: {p.badge}; color: {p.accent}; border: 1px solid {p.border}; border-radius: 6px; padding: 3px 11px; margin-left: 4px; min-height: 18px; font-size: {small}px; font-weight: 700; }}
+    QPushButton#ConfigureServiceBtn:hover, QPushButton#ConfigureServiceBtn:focus {{ border-color: {p.accent}; background: {p.hover}; }}
+    QPushButton:disabled, QPushButton#Primary:disabled, QPushButton#AccentBtn:disabled {{ background: {p.window}; color: {p.disabled}; border-color: {p.border_subtle}; }}
 
     QPlainTextEdit#InputEdit {{ background: transparent; border: none; selection-background-color: {p.accent_fill}; selection-color: {p.accent_text}; }}
     QTextBrowser#ResultContent {{ background: transparent; border: none; padding: 0; selection-background-color: {p.accent_fill}; selection-color: {p.accent_text}; }}
-    QLineEdit, QAbstractSpinBox {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 6px; min-height: 20px; }}
-    QLineEdit:focus, QAbstractSpinBox:focus {{ border-color: {p.accent}; }}
-    QAbstractSpinBox {{ padding: 4px 0; }}
-    QAbstractSpinBox QLineEdit {{ background: transparent; border: none; padding: 0 8px; }}
-    QComboBox QLineEdit {{ background: transparent; border: none; padding: 0; }}
-    QAbstractSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 20px; border: none; }}
-    QAbstractSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: none; }}
-    QAbstractSpinBox::up-arrow {{ image: url("{up}"); width: 10px; height: 10px; }}
-    QAbstractSpinBox::down-arrow {{ image: url("{down}"); width: 10px; height: 10px; }}
 
-    QComboBox {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 6px; padding: 3px 8px; min-height: 22px; }}
-    QComboBox:hover, QComboBox:focus {{ border-color: {p.accent}; }}
-    QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 20px; border: none; }}
+    QLineEdit, QAbstractSpinBox {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 7px; padding: 5px 9px; min-height: 20px; }}
+    QLineEdit:hover, QAbstractSpinBox:hover {{ border-color: {p.control}; }}
+    QLineEdit:focus, QAbstractSpinBox:focus {{ border-color: {p.accent}; }}
+    QLineEdit[edError="true"] {{ border-color: {p.error}; }}
+    QAbstractSpinBox {{ padding: 4px 0; }}
+    QAbstractSpinBox QLineEdit {{ background: transparent; border: none; padding: 0 9px; }}
+    QComboBox QLineEdit {{ background: transparent; border: none; padding: 0; }}
+    QAbstractSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border: none; border-left: 1px solid {p.border_subtle}; border-top-right-radius: 6px; }}
+    QAbstractSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border: none; border-left: 1px solid {p.border_subtle}; border-bottom-right-radius: 6px; }}
+    QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: {p.hover}; }}
+    QAbstractSpinBox::up-arrow {{ image: url("{up}"); width: 11px; height: 11px; }}
+    QAbstractSpinBox::down-arrow {{ image: url("{down}"); width: 11px; height: 11px; }}
+
+    QComboBox {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 7px; padding: 4px 10px; min-height: 22px; }}
+    QComboBox:editable {{ background: {p.input}; }}
+    QComboBox:hover {{ border-color: {p.control}; background: {p.hover}; }}
+    QComboBox:editable:hover {{ background: {p.input}; border-color: {p.control}; }}
+    QComboBox:focus, QComboBox:on {{ border-color: {p.accent}; }}
+    QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 24px; border: none; }}
     QComboBox::down-arrow {{ image: url("{down}"); width: 12px; height: 12px; }}
-    QComboBox QAbstractItemView {{ background: {p.card}; border: 1px solid {p.border}; selection-background-color: {p.accent_fill}; selection-color: {p.accent_text}; outline: none; }}
+    QComboBox QAbstractItemView {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 7px; padding: 3px; selection-background-color: {p.badge}; selection-color: {p.text}; outline: none; }}
 
     QCheckBox {{ spacing: 8px; }}
     QCheckBox:disabled {{ color: {p.disabled}; }}
-    QCheckBox::indicator, QListWidget::indicator {{ width: 14px; height: 14px; border: 1px solid {p.control}; border-radius: 4px; background: {p.input}; }}
+    QCheckBox::indicator, QListWidget::indicator {{ width: 15px; height: 15px; border: 1px solid {p.control}; border-radius: 4px; background: {p.input}; }}
+    QListWidget::indicator {{ margin-right: 4px; }}
     QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color: {p.accent}; }}
     QCheckBox::indicator:checked, QListWidget::indicator:checked {{ background: {p.accent_fill}; border-color: {p.accent_fill}; image: url("{check}"); }}
-    QCheckBox::indicator:focus {{ border: 2px solid {p.accent}; width: 12px; height: 12px; }}
+    QCheckBox::indicator:focus {{ border: 2px solid {p.accent}; width: 13px; height: 13px; }}
     QCheckBox::indicator:checked:focus {{ border-color: {p.text}; }}
     QCheckBox::indicator:disabled {{ border-color: {p.border}; background: {p.window}; }}
     QCheckBox::indicator:checked:disabled {{ border-color: {p.disabled}; background: {p.disabled}; }}
-    QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{ background: {p.window}; color: {p.disabled}; }}
+    QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{ background: {p.window}; color: {p.disabled}; border-color: {p.border_subtle}; }}
 
     QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
-    QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-    QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 2px; }}
-    QScrollBar::handle {{ background: {p.control}; border-radius: 2px; }}
+    QScrollBar:vertical {{ background: transparent; width: 7px; margin: 4px 1px; }}
+    QScrollBar:horizontal {{ background: transparent; height: 7px; margin: 1px 4px; }}
+    QScrollBar::handle {{ background: {p.control}; border-radius: 3px; }}
     QScrollBar::handle:hover {{ background: {p.secondary}; }}
-    QScrollBar::handle:vertical {{ min-height: 30px; }}
-    QScrollBar::handle:horizontal {{ min-width: 30px; }}
+    QScrollBar::handle:vertical {{ min-height: 32px; }}
+    QScrollBar::handle:horizontal {{ min-width: 32px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
-    QTabWidget::pane {{ border: 1px solid {p.border}; border-radius: 8px; background: {p.card}; top: -1px; }}
-    QTabBar::tab {{ padding: 6px 16px; border: none; border-bottom: 2px solid transparent; color: {p.secondary}; }}
-    QTabBar::tab:hover {{ color: {p.text}; }}
-    QTabBar::tab:selected {{ color: {p.accent}; border-bottom-color: {p.accent}; }}
-    QTabBar::tab:selected:focus {{ background: {p.badge}; }}
+    QTabWidget::pane {{ border: 1px solid {p.border}; border-radius: 10px; background: {p.card}; margin-top: 0; }}
+    QTabBar::tab {{ padding: 6px 16px; margin: 0 4px 6px 0; border: 1px solid transparent; border-radius: 7px; color: {p.secondary}; background: transparent; }}
+    QTabBar::tab:hover {{ color: {p.text}; background: {p.hover}; }}
+    QTabBar::tab:selected {{ color: {p.accent}; font-weight: 700; background: {p.badge}; border-color: transparent; }}
+    QTabBar::tab:focus {{ border-color: {p.accent}; }}
 
-    QListWidget, QTreeWidget {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 6px; outline: none; }}
+    QListWidget, QTreeWidget {{ background: {p.input}; border: 1px solid {p.border}; border-radius: 8px; outline: none; }}
+    QListWidget {{ padding: 4px; }}
     QListWidget:focus, QTreeWidget:focus {{ border-color: {p.accent}; }}
-    QListWidget::item {{ padding: 5px; border-radius: 4px; }}
+    QListWidget::item {{ padding: 6px 8px; border-radius: 6px; margin: 1px 5px 1px 0; }}
     QListWidget::item:hover, QTreeWidget::item:hover {{ background: {p.hover}; }}
     QListWidget::item:selected, QTreeWidget::item:selected {{ background: {p.badge}; color: {p.text}; }}
-    QTreeWidget {{ alternate-background-color: {p.window}; }}
-    QTreeWidget::item {{ padding: 4px 6px; }}
-    QHeaderView, QHeaderView::section {{ background: {p.card}; color: {p.secondary}; border: none; }}
-    QHeaderView::section {{ border-bottom: 1px solid {p.border}; padding: 5px 6px; }}
+    QTreeWidget {{ alternate-background-color: {p.code_bg}; }}
+    QTreeWidget::item {{ padding: 6px 8px; }}
+    QHeaderView {{ background: transparent; border: none; }}
+    QHeaderView::section {{ background: {p.card}; color: {p.secondary}; border: none; border-bottom: 1px solid {p.border}; padding: 7px 8px; font-weight: 700; font-size: {small}px; }}
+    QHeaderView::section:first {{ border-top-left-radius: 7px; }}
+    QHeaderView::section:last {{ border-top-right-radius: 7px; }}
 
-    QMenu {{ background: {p.card}; border: 1px solid {p.border}; padding: 4px; }}
-    QMenu::item {{ padding: 5px 24px; border-radius: 4px; }}
+    QMenu {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 8px; padding: 5px; }}
+    QMenu::item {{ padding: 5px 14px 5px 28px; border-radius: 5px; margin: 1px 0; }}
     QMenu::item:selected {{ background: {p.accent_fill}; color: {p.accent_text}; }}
-    QMenu::separator {{ height: 1px; background: {p.border}; margin: 4px 8px; }}
-    QToolTip {{ background: {p.card}; color: {p.text}; border: 1px solid {p.border}; padding: 3px; }}
+    QMenu::icon {{ left: 8px; }}
+    QMenu::indicator {{ width: 14px; height: 14px; left: 8px; }}
+    QMenu::indicator:checked {{ image: url("{menu_check}"); }}
+    QMenu::indicator:checked:selected {{ image: url("{check}"); }}
+    QMenu::separator {{ height: 1px; background: {p.border}; margin: 4px 10px; }}
+    QToolTip {{ background: {p.card}; color: {p.text}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 8px; font-size: {small}px; }}
     """
 
 
 # 24x24 stroke icons (drawn for this project). "currentColor" is replaced at render time.
 _SVG = {
-    "copy": '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
-    "speaker": '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/>',
-    "pin": '<path d="M9 4h6l-1 6 3.5 3.5h-11L10 10z"/><path d="M12 13.5V20"/>',
-    "settings": '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
-    "swap": '<path d="M7 7h12l-3-3M17 17H5l3 3"/>',
-    "check": '<path d="M5.5 12.5l4.5 4.5 8.5-9.5"/>',
-    "chevron-down": '<path d="M6 9l6 6 6-6"/>',
-    "chevron-up": '<path d="M6 15l6-6 6 6"/>',
-    "chevron-right": '<path d="M9 6l6 6-6 6"/>',
-    "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "copy": '<rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M5 15V6.2A2.2 2.2 0 0 1 7.2 4H15"/>',
+    "speaker": '<path d="M4 9.5v5h3.4L12 18.5v-13L7.4 9.5z"/><path d="M15.4 9.2a3.8 3.8 0 0 1 0 5.6"/><path d="M18 6.8a7.2 7.2 0 0 1 0 10.4"/>',
+    "pin": '<path d="M14.8 4.2l5 5-1.5 1.5-1.2-.4-3.3 3.3.6 2.6-1.4 1.4-6.6-6.6 1.4-1.4 2.6.6 3.3-3.3-.4-1.2z"/><path d="M9.6 14.4L4.5 19.5"/>',
+    "pin-filled": '<path d="M14.8 4.2l5 5-1.5 1.5-1.2-.4-3.3 3.3.6 2.6-1.4 1.4-6.6-6.6 1.4-1.4 2.6.6 3.3-3.3-.4-1.2z" fill="currentColor"/><path d="M9.6 14.4L4.5 19.5"/>',
+    "settings": '<path d="M4 7h9M17 7h3M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    "swap": '<path d="M5 8.5h14M15.5 5l3.5 3.5-3.5 3.5M19 15.5H5M8.5 12L5 15.5 8.5 19"/>',
+    "check": '<path d="M5.5 12.5l4.2 4.3 8.8-9.3"/>',
+    "chevron-down": '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
+    "chevron-up": '<path d="M6.5 14.5l5.5-5.5 5.5 5.5"/>',
+    "chevron-right": '<path d="M9.5 6.5l5.5 5.5-5.5 5.5"/>',
+    "close": '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
     "clear": '<circle cx="12" cy="12" r="8"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/>',
-    "camera": '<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
-    "link": '<path d="M14 5h5v5M19 5l-8 8"/><path d="M17 14v5H5V7h5"/>',
-    "translate": '<path d="M4 6h9M8.5 4v2c0 4-2 7-4.5 8.5M6.5 10c1 2 3 3.5 5 4"/><path d="M13 20l3.5-8 3.5 8M14.2 17.5h4.6"/>',
-    "history": '<path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5"/><path d="M4 4.5v3.5h3.5"/><path d="M12 8v4.2l2.8 1.8"/>',
-    "star": '<path d="M12 4l2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z"/>',
-    "star-filled": '<path d="M12 4l2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z" fill="currentColor"/>',
-    "retry": '<path d="M19 12a7 7 0 1 1-2-4.9"/><path d="M19 4v4h-4"/>',
+    "camera": '<path d="M4 8.5h3l1.5-2.2h7L17 8.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.1"/>',
+    "clipboard": '<rect x="6" y="5" width="12" height="15" rx="2"/><path d="M9.5 3.5h5v3h-5z"/>',
+    "folder": '<path d="M3.5 7.5a2 2 0 0 1 2-2h4.2l2 2h6.8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+    "link": '<path d="M14 5h5v5M19 5l-8.5 8.5"/><path d="M17.5 14v4.2a1.3 1.3 0 0 1-1.3 1.3H5.8a1.3 1.3 0 0 1-1.3-1.3V7.8A1.3 1.3 0 0 1 5.8 6.5H10"/>',
+    "translate": '<path d="M8.5 4v2.5M4 6.8h9M10.8 6.8c-.7 3.2-2.6 5.8-5.8 7.6M6.3 9c1.2 2.1 3 3.9 5.3 5.2"/><path d="M13.3 20l3.3-8.4L20 20M14.4 17.4h4.4"/>',
+    "history": '<path d="M4.5 12a7.5 7.5 0 1 0 2.3-5.4"/><path d="M4 4.5v3.5h3.5"/><path d="M12 7.8v4.4l2.8 1.8"/>',
+    "star": '<path d="M12 4.2l2.3 4.8 5.2.7-3.8 3.7.9 5.2-4.6-2.5-4.6 2.5.9-5.2-3.8-3.7 5.2-.7z"/>',
+    "star-filled": '<path d="M12 4.2l2.3 4.8 5.2.7-3.8 3.7.9 5.2-4.6-2.5-4.6 2.5.9-5.2-3.8-3.7 5.2-.7z" fill="currentColor"/>',
+    "retry": '<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5v4h-4"/>',
+    "search": '<circle cx="10.8" cy="10.8" r="6.2"/><path d="M15.4 15.4l4.1 4.1"/>',
+    "eye": '<path d="M2.8 12s3.4-5.5 9.2-5.5S21.2 12 21.2 12s-3.4 5.5-9.2 5.5S2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.6"/>',
+    "eye-off": '<path d="M3.5 3.5l17 17"/><path d="M9.9 6.7A9.4 9.4 0 0 1 12 6.5c5.8 0 9.2 5.5 9.2 5.5a16.8 16.8 0 0 1-3.1 3.7M6.3 8.1A16.5 16.5 0 0 0 2.8 12s3.4 5.5 9.2 5.5c1.1 0 2.1-.2 3-.5"/>',
 }
 
 
-def svg_markup(name: str, color: str, stroke: float = 1.8) -> str:
+def svg_markup(name: str, color: str, stroke: float = 1.75) -> str:
     body = _SVG[name].replace("currentColor", color)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
             f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
@@ -257,6 +411,7 @@ def icon(name: str, color: str, size: int = 18) -> QIcon:
         img = QImage(QSize(size * scale, size * scale), QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
         painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         renderer.render(painter, QRectF(0, 0, size * scale, size * scale))
         painter.end()
         pm = QPixmap.fromImage(img)
@@ -267,11 +422,44 @@ def icon(name: str, color: str, size: int = 18) -> QIcon:
 
 
 APP_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#4f8cff"/><stop offset="1" stop-color="#2a5bd7"/></linearGradient></defs>
-<rect x="12" y="12" width="232" height="232" rx="56" fill="url(#g)"/>
-<path d="M70 70h70M105 58v12c0 30-14 52-34 64M90 104c8 16 22 28 38 34" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M128 198l30-70 30 70M139 174h38" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<defs>
+  <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
+    <stop offset="0" stop-color="#5c9bff"/>
+    <stop offset="0.52" stop-color="#2e67ec"/>
+    <stop offset="1" stop-color="#1e46be"/>
+  </linearGradient>
+  <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.26"/>
+    <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.04"/>
+    <stop offset="1" stop-color="#0b1e59" stop-opacity="0.16"/>
+  </linearGradient>
+</defs>
+<rect x="10" y="10" width="236" height="236" rx="58" fill="url(#bg)"/>
+<rect x="10" y="10" width="236" height="236" rx="58" fill="url(#sheen)"/>
+<rect x="14" y="14" width="228" height="228" rx="54" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="3"/>
+<g transform="translate(0, 5)" opacity="0.22" stroke="#0b1e59" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M98 54v19M60 75h76M116 75c-6 28-23 50-51 66M78 96c11 19 27 35 48 46"/>
+  <path d="M130 198l31-76 31 76M141 173h40"/>
+</g>
+<g stroke="#ffffff" stroke-width="14.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M98 54v19M60 75h76M116 75c-6 28-23 50-51 66M78 96c11 19 27 35 48 46"/>
+  <path d="M130 198l31-76 31 76M141 173h40"/>
+</g>
+</svg>"""
+
+_APP_ICON_SMALL_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs>
+  <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
+    <stop offset="0" stop-color="#5c9bff"/>
+    <stop offset="0.52" stop-color="#2e67ec"/>
+    <stop offset="1" stop-color="#1e46be"/>
+  </linearGradient>
+</defs>
+<rect x="4" y="4" width="248" height="248" rx="60" fill="url(#bg)"/>
+<g stroke="#ffffff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M96 50v20M54 74h84M116 74c-7 30-25 54-56 71M74 96c12 21 30 38 52 50"/>
+  <path d="M128 202l33-80 33 80M140 175h42"/>
+</g>
 </svg>"""
 
 
@@ -282,15 +470,18 @@ def app_icon() -> QIcon:
     global _app_icon
     if _app_icon is not None:
         return _app_icon
-    renderer = QSvgRenderer(QByteArray(APP_ICON_SVG.encode()))
+    large = QSvgRenderer(QByteArray(APP_ICON_SVG.encode()))
+    small = QSvgRenderer(QByteArray(_APP_ICON_SMALL_SVG.encode()))
     ic = QIcon()
     for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
         painter = QPainter(img)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        renderer.render(painter, QRectF(0, 0, size, size))
+        (small if size <= 24 else large).render(painter, QRectF(0, 0, size, size))
         painter.end()
         ic.addPixmap(QPixmap.fromImage(img))
     _app_icon = ic
     return ic
+
+

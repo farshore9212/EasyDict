@@ -317,6 +317,7 @@ def test_auto_height_can_be_disabled(store, qtbot, qapp):
 def test_native_frame_path(store, qtbot, monkeypatch):
     """Windows 11 path (DWM mocked): no translucency, painted frame off, border follows theme."""
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
 
     from easydict_win.platform import win32
     calls = []
@@ -327,9 +328,9 @@ def test_native_frame_path(store, qtbot, monkeypatch):
     assert w.native_frame and not w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert w.root.property("nativeFrame") is True
     w.show()
-    assert calls == [(0xE1, 0xE1, 0xE6)]           # LIGHT.border
+    assert calls == [QColor(LIGHT.border).getRgb()[:3]]
     w.apply_palette(DARK)
-    assert calls[-1] == (0x3A, 0x3A, 0x3D)         # DARK.border
+    assert calls[-1] == QColor(DARK.border).getRgb()[:3]
     ctrl.shutdown()
 
 
@@ -1303,3 +1304,98 @@ def test_pronunciation_is_fetched_through_the_proxy(qtbot, monkeypatch):
     assert sorted(fetched, key=str) == [None, b"mp3 data"]
     assert sorted(requested) == ["http://voice.test/good", "http://voice.test/missing"]
     assert sp._runner.closed and not sp.play_url("http://voice.test/good")
+
+
+def test_ui_polish_invariants_across_cards_icons_settings_history_and_tray(store, qtbot, qapp):
+    from PySide6.QtGui import QTextDocument, QTextFormat
+    from PySide6.QtWidgets import QLabel, QLineEdit
+
+    from easydict_win.config import DEFAULT_SERVICE_ORDER
+    from easydict_win.history import HistoryStore
+    from easydict_win.services import Definition
+    from easydict_win.ui.history_window import NO_STAR, STAR, HistoryWindow
+    from easydict_win.ui.markdown_style import style_markdown
+    from easydict_win.ui.service_icons import service_icon, service_pixmap
+    from easydict_win.ui.theme import DARK
+    from easydict_win.ui.widgets import TrayMenu
+
+    # Service brand badges render cleanly for every built-in, custom, and unknown service id
+    for dark in (False, True):
+        for sid in (*DEFAULT_SERVICE_ORDER, "custom_openai:2", "unknown_plugin"):
+            pm = service_pixmap(sid, 18, dark=dark)
+            assert not pm.isNull() and not service_icon(sid, 16, dark=dark).isNull()
+
+    # Markdown code blocks wrap (nonBreakableLines disabled) and consecutive heading levels stay distinct
+    doc = QTextDocument()
+    doc.setMarkdown("# One\n\n## Two\n\n### Three\n\n#### Four\n\n```python\n" + "x" * 120 + "\n```")
+    style_markdown(doc, 0, DARK)
+    by_text = {b.text(): b for b in (doc.findBlockByNumber(i) for i in range(doc.blockCount())) if b.text()}
+    adj = QTextFormat.Property.FontSizeAdjustment
+    assert by_text["One"].begin().fragment().charFormat().property(adj) == 2
+    assert by_text["Two"].begin().fragment().charFormat().property(adj) == 1
+    assert by_text["Three"].begin().fragment().charFormat().property(adj) == 1
+    assert by_text["Four"].begin().fragment().charFormat().property(adj) == 0
+    assert not by_text["x" * 120].blockFormat().nonBreakableLines()
+
+    # QueryWindow hides dead input buttons when empty and tracks #InputCard focus
+    w, ctrl = make_window(store, qtbot)
+    w.show()
+    assert not w.copy_input_btn.isVisible() and not w.clear_btn.isVisible() and w.ocr_btn.isVisible()
+    w._on_input_focus(True)
+    assert w.input_card.property("edFocused") is True
+    w.set_text("ephemeral")
+    assert w.copy_input_btn.isVisible() and w.clear_btn.isVisible()
+
+    # ResultCard renders native #TagChip pills, hides tools while loading, and sets semantic edStatus
+    card = ResultCard("youdao_dict", "有道词典", LIGHT)
+    qtbot.addWidget(card)
+    card.show()
+    assert card.status.property("edStatus") == "loading" and not card.tools_row.isVisible()
+    card.set_result(QueryResult("youdao_dict", word="ephemeral", definitions=[Definition("adj.", "短暂的")],
+                                tags=["CET6", "GRE"]), "zh-Hans")
+    tag_labels = [lbl.text() for lbl in card.tags_row.findChildren(QLabel) if lbl.objectName() == "TagChip"]
+    assert tag_labels == ["CET6", "GRE"] and card.tags_row.isVisible() and card.tools_row.isVisible()
+    card.set_error("missing key", configurable=True)
+    assert card.status.property("edStatus") == "error" and card.configure_btn.isVisible()
+    ctrl.shutdown()
+
+    # ServiceEditor secret visibility toggle and semantic #TestResult status pill
+    dlg = SettingsDialog(store.settings)
+    qtbot.addWidget(dlg)
+    ed = dlg.services.editor("openai")
+    api_field = ed.widgets["api_key"]
+    assert isinstance(api_field, QLineEdit) and api_field.echoMode() == QLineEdit.EchoMode.PasswordEchoOnEdit
+    api_field.actions()[0].trigger()
+    assert api_field.echoMode() == QLineEdit.EchoMode.Normal
+    api_field.actions()[0].trigger()
+    assert api_field.echoMode() == QLineEdit.EchoMode.PasswordEchoOnEdit
+    ed._test_done("✔ ok", True)
+    assert ed.test_result.property("edStatus") == "success"
+    ed._test_done("✘ err", False)
+    assert ed.test_result.property("edStatus") == "error"
+
+    # HistoryWindow disables export/clear when empty, keeps STAR/NO_STAR text with delegate, and supports apply_palette
+    hist = HistoryStore(None)
+    hwin = HistoryWindow(hist, palette=LIGHT)
+    qtbot.addWidget(hwin)
+    hwin.show()
+    assert not hwin.export_btn.isEnabled() and not hwin.clear_btn.isEnabled()
+    eid = hist.add("ephemeral", "en", "zh-Hans")
+    hist.set_favorite(eid, True)
+    hist.add("transient", "en", "zh-Hans")
+    hwin.apply_palette(DARK)
+    assert hwin.export_btn.isEnabled() and hwin.clear_btn.isEnabled()
+    texts = {hwin.tree.topLevelItem(i).text(0) for i in range(hwin.tree.topLevelItemCount())}
+    assert texts == {STAR, NO_STAR}
+    hwin.grab()
+    hist.close()
+
+    # TrayMenu widens for right-aligned shortcut hints and paints cleanly
+    menu = TrayMenu(DARK)
+    menu.add_shortcut_action("输入翻译", "Ctrl+Alt+Shift+S", "translate")
+    menu.ensurePolished()
+    menu.adjustSize()
+    assert menu.minimumWidth() > 140
+    menu.grab()
+    menu.deleteLater()
+

@@ -5,16 +5,24 @@ not append. Lasting rules belong in [AGENTS.md](AGENTS.md) or `docs/`.
 
 ## Current goal
 
-None in progress. No user-visible change is waiting for a release.
+Two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en) on
+`claude/keen-mccarthy-czy855`, reviewed via rendered offscreen frames and an independent fresh design-critic subagent.
+
+## Progress
+
+- Completed Pass 1 + independent expert frame critique + Pass 2 across all UI surfaces (`QueryWindow`, `ResultCard`,
+  `ResultView`, `EmptyState`, `FloatingWindow`, `InputEdit`, `LanguageBar`, `Skeleton`, `SettingsDialog` / General /
+  Hotkeys / Services / About, `HistoryWindow`, `Screenshot` overlay, `PopupButton`, `TrayMenu`, `service_icons.py`,
+  `theme.py`, and regenerated `easydict_win/resources/` icons).
+- Local verification (Linux headless): `ruff check`, `mypy`, `mypy --platform win32`, full `pytest`, `--selftest -`,
+  and `tests/test_agent_docs.py` — pending final push & GitHub Actions CI (`lint-test` + `windows`).
 
 ## Next steps
 
-To check:
-
-- Look at the windows of `v0.5.0` once on a real Windows desktop, light and dark: the visual changes were reviewed
-  only on offscreen Linux screenshots.
-- Not verified with live services: Claude Haiku 5.5 requests (checked against the docs only) and the real end reasons
-  of each LLM API. Not verified on a real system: switching the Windows proxy while the app runs.
+- Push `claude/keen-mccarthy-czy855` and wait for GitHub Actions CI (`lint-test` and `windows`, including
+  `scripts/e2e_windows.py`) to finish, then record the CI result here in a `[skip ci]` commit.
+- On a real Windows desktop (cannot be verified in Linux/CI): glance at light & dark Win11 native DWM frames,
+  Segoe UI / Microsoft YaHei UI font rendering, multi-monitor mixed-DPI screenshot overlay, and audible TTS playback.
 
 Known gaps, not scheduled:
 

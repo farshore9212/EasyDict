@@ -6,7 +6,7 @@ import html
 from collections.abc import Callable
 
 import httpx
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -27,17 +27,22 @@ from ..i18n import tr
 from ..net import AsyncLoopThread
 from ..services import CUSTOM_PREFIX, CUSTOM_PRESETS, new_custom_id, service_class, service_name
 from .service_editor import ServiceEditor
+from .service_icons import service_icon
+from .theme import Palette, current_palette
 
 
 class ServicesPage(QWidget):
     """Changes ``settings`` (the dialog's copy) in place; :meth:`collect` writes the forms to it."""
 
     def __init__(self, settings: Settings, runner: AsyncLoopThread,
-                 http_factory: Callable[[], httpx.AsyncClient]) -> None:
+                 http_factory: Callable[[], httpx.AsyncClient],
+                 palette: Palette | None = None) -> None:
         super().__init__()
         self.settings, self._runner, self._http_factory = settings, runner, http_factory
+        self._palette = palette or current_palette(settings.theme)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
         lay.addLayout(self._service_column())
         self.service_stack = QStackedWidget()
         lay.addWidget(self.service_stack, 1)
@@ -48,24 +53,28 @@ class ServicesPage(QWidget):
         enabled = set(settings.enabled_services)
         for sid in settings.service_order:
             self._add_service_row(sid, sid in enabled)
-        # wide enough for the longest name (English names are longer), within reason
-        self.service_list.setFixedWidth(min(270, max(210, self.service_list.sizeHintForColumn(0) + 28)))
+        # wide enough for checkbox + icon + the longest name + scrollbar gutter, within reason
+        self.service_list.setFixedWidth(min(294, max(234, self.service_list.sizeHintForColumn(0) + 50)))
         self.service_list.currentItemChanged.connect(self._on_service_selected)
         self.service_list.itemChanged.connect(self._on_service_item_changed)
         self.service_list.setCurrentRow(0)
 
     def _service_column(self) -> QVBoxLayout:
         left = QVBoxLayout()
+        left.setSpacing(8)
         tip = QLabel(tr("勾选启用，拖动排序"))
         tip.setObjectName("Secondary")
         left.addWidget(tip)
         self.service_list = QListWidget()
+        self.service_list.setIconSize(QSize(16, 16))
         self.service_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.service_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.service_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left.addWidget(self.service_list, 1)
         # several OpenAI-compatible services (Groq, SiliconFlow, a local server...) side by side
         self.add_custom_btn = QPushButton(tr("添加自定义服务"))
+        self.add_custom_btn.setObjectName("MenuBtn")
+        self.add_custom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         menu = QMenu(self.add_custom_btn)
         menu.addAction(tr("空白（手动填写）")).triggered.connect(lambda _=False: self.add_custom_service("", ""))
         menu.addSeparator()
@@ -74,9 +83,11 @@ class ServicesPage(QWidget):
             menu.addAction(name).triggered.connect(lambda _=False, n=name, u=url: self.add_custom_service(n, u))
         self.add_custom_btn.setMenu(menu)
         self.remove_custom_btn = QPushButton(tr("删除"))
+        self.remove_custom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_custom_btn.setToolTip(tr("删除选中的自定义服务（内置服务不能删除，取消勾选即可停用）"))
         self.remove_custom_btn.clicked.connect(self.remove_current_service)
         row = QHBoxLayout()
+        row.setSpacing(6)
         row.addWidget(self.add_custom_btn, 1)
         row.addWidget(self.remove_custom_btn)
         left.addLayout(row)
@@ -99,7 +110,8 @@ class ServicesPage(QWidget):
         cls = service_class(sid)
         if cls is None:
             return None
-        item = QListWidgetItem(service_name(sid, self.settings))
+        item = QListWidgetItem(service_icon(sid, 16, dark=self._palette.name == "dark"),
+                               service_name(sid, self.settings))
         item.setToolTip(item.text())
         item.setData(Qt.ItemDataRole.UserRole, sid)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
@@ -118,7 +130,8 @@ class ServicesPage(QWidget):
         if cls is None:  # pragma: no cover - _add_service_row validates service_class(sid)
             raise KeyError(sid)
         checked = item.checkState() == Qt.CheckState.Checked
-        editor = ServiceEditor(cls, self.settings, self._runner, self._http_factory, enabled=checked)
+        editor = ServiceEditor(cls, self.settings, self._runner, self._http_factory,
+                               enabled=checked, palette=self._palette)
 
         editor.enabled_changed.connect(lambda on: self._show_enabled(item, on))
         name_edit = editor.widgets.get("name")

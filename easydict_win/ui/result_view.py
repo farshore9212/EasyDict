@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
+    QColor,
+    QPainter,
     QPaintEvent,
+    QPen,
     QResizeEvent,
     QTextCursor,
     QTextDocument,
     QTextDocumentFragment,
+    QTextFormat,
+    QTextOption,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QFrame, QSizePolicy, QTextBrowser, QWidget
@@ -31,6 +36,7 @@ class ResultView(QTextBrowser):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -188,6 +194,10 @@ class ResultView(QTextBrowser):
         if doc.textWidth() != float(w):
             doc.setTextWidth(float(w))
         h = math.ceil(doc.size().height())
+        if self._format == Qt.TextFormat.MarkdownText:
+            last = doc.lastBlock()
+            if last.isValid() and last.blockFormat().hasProperty(QTextFormat.Property.BlockCodeFence):
+                h += 5  # room for bottom padding of trailing rounded code box
         if len(self._height_cache) > 8:
             self._height_cache.clear()
         self._height_cache[key] = h
@@ -230,7 +240,70 @@ class ResultView(QTextBrowser):
         vw = self.viewport().width()
         if vw > 1 and self.document().textWidth() != float(vw):
             self.document().setTextWidth(float(vw))
+        quote_runs: list[tuple[float, float]] = []
+        code_runs: list[tuple[float, float]] = []
+        if self._format == Qt.TextFormat.MarkdownText and self._raw_text and vw > 4:
+            quote_runs, code_runs = self._decoration_runs(self.document(), self.document().documentLayout())
+            if code_runs:
+                self._paint_code_backgrounds(code_runs, vw)
         super().paintEvent(e)
+        if quote_runs or code_runs:
+            self._paint_markdown_foreground(quote_runs, code_runs, vw)
+
+    @staticmethod
+    def _code_box(top: float, bottom: float, vw: int) -> QRectF:
+        box_top = max(0.5, top - 4.0)
+        box_bottom = bottom + 4.0
+        return QRectF(0.5, box_top, vw - 1.0, max(6.0, box_bottom - box_top))
+
+    def _paint_code_backgrounds(self, code_runs: list[tuple[float, float]], vw: int) -> None:
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._palette.code_bg))
+        for top, bottom in code_runs:
+            painter.drawRoundedRect(self._code_box(top, bottom, vw), 6.0, 6.0)
+        painter.end()
+
+    def _paint_markdown_foreground(
+        self, quote_runs: list[tuple[float, float]], code_runs: list[tuple[float, float]], vw: int
+    ) -> None:
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if quote_runs:
+            bar_color = QColor(self._palette.accent)
+            bar_color.setAlphaF(0.72)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bar_color)
+            for top, bottom in quote_runs:
+                painter.drawRoundedRect(QRectF(2.0, top + 1.5, 3.0, max(6.0, bottom - top - 3.0)), 1.5, 1.5)
+        if code_runs:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(self._palette.border), 1.0))
+            for top, bottom in code_runs:
+                painter.drawRoundedRect(self._code_box(top, bottom, vw), 6.0, 6.0)
+        painter.end()
+
+    @staticmethod
+    def _decoration_runs(doc: QTextDocument, layout: object) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+        quotes: list[tuple[float, float]] = []
+        codes: list[tuple[float, float]] = []
+        block = doc.begin()
+        while block.isValid():
+            fmt = block.blockFormat()
+            is_code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
+            is_quote = not is_code and fmt.hasProperty(QTextFormat.Property.BlockQuoteLevel) and bool(block.text())
+            if is_code or is_quote:
+                # blockBoundingRect() already excludes topMargin/bottomMargin and matches line extents.
+                rect = layout.blockBoundingRect(block)  # type: ignore[attr-defined]
+                top, bottom = rect.top(), rect.bottom()
+                target = codes if is_code else quotes
+                if target and abs(top - target[-1][1]) <= 2.5:
+                    target[-1] = (target[-1][0], bottom)
+                else:
+                    target.append((top, bottom))
+            block = block.next()
+        return quotes, codes
 
     def event(self, e: QEvent) -> bool:
         if e.type() == QEvent.Type.Wheel:

@@ -5,25 +5,63 @@ from __future__ import annotations
 import logging
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QCursor,
+    QEnterEvent,
     QGuiApplication,
     QHideEvent,
     QKeyEvent,
     QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
     QResizeEvent,
     QShowEvent,
 )
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QScrollArea, QSizeGrip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QSizeGrip, QVBoxLayout, QWidget
 
 from ..config import ConfigStore
 from ..platform import win32
 from .theme import Palette
 
 log = logging.getLogger(__name__)
+
+
+class _SubtleSizeGrip(QSizeGrip):
+    """Minimal 2-stroke corner resize affordance instead of Fusion's heavy dotted triangle."""
+
+    def __init__(self, parent: QWidget, color: str) -> None:
+        super().__init__(parent)
+        self._color = color
+        self._hovered = False
+        self.setFixedSize(14, 14)
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+        self.update()
+
+    def enterEvent(self, e: QEnterEvent) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e: QEvent) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(e)
+
+    def paintEvent(self, _: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = QColor(self._color)
+        c.setAlpha(185 if self._hovered else 105)
+        p.setPen(QPen(c, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        w, h = float(self.width()), float(self.height())
+        p.drawLine(QPointF(w - 8.5, h - 3.0), QPointF(w - 3.0, h - 8.5))
+        p.drawLine(QPointF(w - 4.5, h - 3.0), QPointF(w - 3.0, h - 4.5))
 
 
 class TitleBar(QFrame):
@@ -86,26 +124,30 @@ class FloatingWindow(QWidget):
         self.root.setProperty("nativeFrame", self.native_frame)
         outer.addWidget(self.root)
         self.root_layout = QVBoxLayout(self.root)
-        self.root_layout.setContentsMargins(10, 4, 10, 6)
+        self.root_layout.setContentsMargins(12, 6, 12, 10)
         self.root_layout.setSpacing(8)
         self.results_scroll = QScrollArea()
         self.results_scroll.setWidgetResizable(True)
         self.results_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.size_grip = QSizeGrip(self.root)
+        self.size_grip = _SubtleSizeGrip(self.root, palette.control)
         self.size_grip.installEventFilter(self)
 
     def _add_results(self, holder: QWidget) -> None:
-        """Finish the layout with the scrolling part and the size grip."""
+        """Finish the layout with the scrolling part and corner size grip."""
         self.results_scroll.setWidget(holder)
         self.root_layout.addWidget(self.results_scroll, 1)
-        grip_row = QHBoxLayout()
-        grip_row.setContentsMargins(0, 0, 0, 0)
-        grip_row.addStretch(1)
-        grip_row.addWidget(self.size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
-        self.root_layout.addLayout(grip_row)
+        self.size_grip.raise_()
+        self._place_grip()
         # Card updates, collapses and input growth all post LayoutRequest events.
         holder.installEventFilter(self)
         self.root.installEventFilter(self)
+
+    def _place_grip(self) -> None:
+        self.size_grip.move(
+            max(0, self.root.width() - self.size_grip.width() - 3),
+            max(0, self.root.height() - self.size_grip.height() - 3),
+        )
+        self.size_grip.raise_()
 
     @property
     def suppress_auto_hide(self) -> bool:
@@ -130,6 +172,7 @@ class FloatingWindow(QWidget):
 
     def showEvent(self, e: QShowEvent) -> None:
         super().showEvent(e)
+        self._place_grip()
         self.apply_native_frame()
 
     # --------------------------------------------------------- show / hide
@@ -234,7 +277,7 @@ class FloatingWindow(QWidget):
         width = self.results_scroll.viewport().width()
         content = lay.totalHeightForWidth(width) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
         chrome = self.height() - self.results_scroll.viewport().height()
-        return chrome + content + 2
+        return chrome + content + 4
 
     def height_limit(self) -> int:
         screen = self.screen() or QGuiApplication.primaryScreen()
@@ -275,6 +318,7 @@ class FloatingWindow(QWidget):
                 and e.oldSize().isValid() and e.size().height() != e.oldSize().height()):
             self._height_cap = self.height()
         super().resizeEvent(e)
+        self._place_grip()
 
     def save_size(self) -> None:
         s = self.store.settings

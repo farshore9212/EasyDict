@@ -20,9 +20,9 @@ from .input_edit import InputEdit
 from .language_bar import LanguageBar
 from .result_card import ResultCard
 from .shortcuts import IN_APP_SHORTCUTS, shortcut_of
-from .theme import Palette
+from .theme import Palette, app_icon
 from .tts import Speaker
-from .widgets import flash_done, set_icon, set_tip, tool_button
+from .widgets import divider, flash_done, repolish, set_icon, set_tip, tool_button
 
 
 class QueryWindow(FloatingWindow):
@@ -84,19 +84,25 @@ class QueryWindow(FloatingWindow):
         bar = TitleBar(self)
         row = QHBoxLayout(bar)
         row.setContentsMargins(2, 2, 0, 0)
-        row.setSpacing(2)
+        row.setSpacing(4)
+        brand = QLabel()
+        brand.setPixmap(app_icon().pixmap(18, 18))
+        brand.setFixedSize(18, 18)
+        row.addWidget(brand)
+        row.addSpacing(2)
         title = QLabel("Easydict")
         title.setObjectName("Title")
         row.addWidget(title)
         row.addStretch(1)
-        self.pin_btn = self._tool("pin", tr("固定窗口（不自动隐藏）"), "toggle_pin")
+        self.pin_btn = self._tool("pin", tr("固定窗口（不自动隐藏）"), "toggle_pin", 16)
         self.pin_btn.setCheckable(True)
         self.pin_btn.toggled.connect(self.set_pinned)
-        self.history_btn = self._tool("history", tr("查询历史"), "show_history")
+        self.history_btn = self._tool("history", tr("查询历史"), "show_history", 16)
         self.history_btn.clicked.connect(self.open_history)
-        self.settings_btn = self._tool("settings", tr("设置"), "show_settings")
+        self.settings_btn = self._tool("settings", tr("设置"), "show_settings", 16)
         self.settings_btn.clicked.connect(self.open_settings)
-        self.close_btn = self._tool("close", tr("隐藏"), "")
+        self.close_btn = self._tool("close", tr("隐藏"), "", 16)
+        self.close_btn.setObjectName("CloseBtn")
         set_tip(self.close_btn, tr("隐藏"), "Esc")
         self.close_btn.clicked.connect(self.hide)
         for b in (self.pin_btn, self.history_btn, self.settings_btn, self.close_btn):
@@ -104,42 +110,60 @@ class QueryWindow(FloatingWindow):
         return bar
 
     def _create_input_card(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("InputCard")
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(6, 6, 6, 4)
-        lay.setSpacing(2)
+        self.input_card = QFrame()
+        self.input_card.setObjectName("InputCard")
+        self.input_card.setProperty("edFocused", False)
+        lay = QVBoxLayout(self.input_card)
+        lay.setContentsMargins(10, 8, 10, 6)
+        lay.setSpacing(6)
         self.input = InputEdit()
         self.input.submitted.connect(self.submit)
         self.input.escaped.connect(self.hide)
+        self.input.focus_changed.connect(self._on_input_focus)
+        self.input.textChanged.connect(self._update_input_actions)
         lay.addWidget(self.input)
+        lay.addWidget(divider("CardDivider"))
         row = QHBoxLayout()
-        row.setSpacing(2)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
         self.detected_label = QLabel("")
-        self.detected_label.setObjectName("Secondary")
+        self.detected_label.setObjectName("DetectedBadge")
+        self.detected_label.hide()
         row.addWidget(self.detected_label)
         row.addStretch(1)
-        self.speak_input_btn = self._tool("speaker", tr("朗读输入"), "speak_input", 16)
+        self.speak_input_btn = self._tool("speaker", tr("朗读输入"), "speak_input", 15)
         self.speak_input_btn.clicked.connect(self.speak_input)
-        self.copy_input_btn = self._tool("copy", tr("复制输入"), "copy_query", 16)
+        self.copy_input_btn = self._tool("copy", tr("复制输入"), "copy_query", 15)
         self.copy_input_btn.clicked.connect(self.copy_query)
-        self.favorite_btn = self._tool("star", tr("收藏当前查询"), "toggle_favorite", 16)
+        self.favorite_btn = self._tool("star", tr("收藏当前查询"), "toggle_favorite", 15)
         self.favorite_btn.clicked.connect(self.toggle_favorite)
-        self.ocr_btn = self._tool("camera", tr("截图翻译"), "", 16)
+        self.ocr_btn = self._tool("camera", tr("截图翻译"), "", 15)
         self.ocr_btn.clicked.connect(self.request_snip)
-        self.clear_btn = self._tool("clear", tr("清空"), "clear", 16)
+        self.clear_btn = self._tool("clear", tr("清空"), "clear", 15)
         self.clear_btn.clicked.connect(self.clear)
+        self._text_actions = (self.speak_input_btn, self.copy_input_btn, self.favorite_btn, self.clear_btn)
         for b in (self.speak_input_btn, self.copy_input_btn, self.favorite_btn, self.ocr_btn, self.clear_btn):
             row.addWidget(b)
         lay.addLayout(row)
-        return card
+        self._update_input_actions()
+        return self.input_card
+
+    def _update_input_actions(self) -> None:
+        has_text = bool(self.input.toPlainText().strip())
+        for b in self._text_actions:
+            b.setVisible(has_text)
+
+    def _on_input_focus(self, focused: bool) -> None:
+        if self.input_card.property("edFocused") != focused:
+            self.input_card.setProperty("edFocused", focused)
+            repolish(self.input_card)
 
     def _create_results(self) -> QWidget:
         holder = QWidget()
         self.results_layout = QVBoxLayout(holder)
-        self.results_layout.setContentsMargins(0, 0, 2, 0)
+        self.results_layout.setContentsMargins(0, 0, 4, 0)
         self.results_layout.setSpacing(8)
-        self.empty_state = EmptyState(self.store.settings.hotkeys)
+        self.empty_state = EmptyState(self.store.settings.hotkeys, self.palette_)
         self.empty_state.open_services.connect(lambda: self.configure_service.emit(""))
         self.results_layout.addWidget(self.empty_state)
         self.results_layout.addStretch(1)
@@ -169,12 +193,19 @@ class QueryWindow(FloatingWindow):
         self.palette_ = palette
         if self.isVisible():
             self.apply_native_frame()  # border color follows the theme
+        self.size_grip.set_color(palette.control)
         for b in self._own_tools:
             set_icon(b, b.property("edIconName"), palette.secondary)
         self.languages.set_palette(palette)
+        self.empty_state.set_palette(palette)
         for card in self.cards.values():
             card.set_palette(palette)
+        self._update_pin_icon()
         self._show_favorite(self.favorite)
+
+    def _update_pin_icon(self) -> None:
+        set_icon(self.pin_btn, "pin-filled" if self.pinned else "pin",
+                 self.palette_.accent if self.pinned else self.palette_.secondary)
 
     def focus_input(self, select_all: bool = True) -> None:
         self.input.setFocus()
@@ -185,6 +216,7 @@ class QueryWindow(FloatingWindow):
         self.pinned = pinned
         if self.pin_btn.isChecked() != pinned:
             self.pin_btn.setChecked(pinned)
+        self._update_pin_icon()
 
     def hideEvent(self, e: QHideEvent) -> None:
         self.speaker.stop()
@@ -195,6 +227,7 @@ class QueryWindow(FloatingWindow):
         self.controller.cancel()
         self.input.clear()
         self.detected_label.setText("")
+        self.detected_label.hide()
         for sid in list(self.cards):
             self._remove_card(sid)
         self._service_order = []
@@ -311,6 +344,7 @@ class QueryWindow(FloatingWindow):
     def _show_languages(self, req: QueryRequest) -> None:
         prefix = tr("识别为 ") if req.source == AUTO else ""
         self.detected_label.setText(f"{prefix}{display_name(req.detected)} → {display_name(req.target)}")
+        self.detected_label.show()
 
     def _on_redetected(self, qid: int, req: QueryRequest) -> None:
         """A translation service corrected the offline language guess (same target)."""
@@ -460,7 +494,7 @@ class QueryWindow(FloatingWindow):
     def _show_favorite(self, favorite: bool) -> None:
         self.favorite = favorite
         set_icon(self.favorite_btn, "star-filled" if favorite else "star",
-                 self.palette_.accent if favorite else self.palette_.secondary)
+                 self.palette_.star if favorite else self.palette_.secondary)
         set_tip(self.favorite_btn, tr("取消收藏") if favorite else tr("收藏当前查询"), shortcut_of("toggle_favorite"))
 
     def increase_font(self) -> None:

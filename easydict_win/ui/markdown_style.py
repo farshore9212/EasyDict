@@ -26,9 +26,9 @@ from PySide6.QtGui import (
 
 from .theme import Palette
 
-PARAGRAPH_GAP, HEADING_GAP, ITEM_GAP = 7, 10, 3
+PARAGRAPH_GAP, HEADING_GAP, ITEM_GAP = 8, 11, 3
 INDENT_WIDTH = 22       # of one list level; Qt's default is 40
-CODE_FONTS = ["Consolas", "monospace", "Microsoft YaHei UI"]     # the last one for Chinese
+CODE_FONTS = ["Cascadia Mono", "Consolas", "DejaVu Sans Mono", "monospace", "Microsoft YaHei UI"]
 
 
 def _kind(block: QTextBlock) -> str:
@@ -37,8 +37,9 @@ def _kind(block: QTextBlock) -> str:
         return "code"
     if not block.text():
         return "empty"
-    if fmt.headingLevel():
-        return "heading"
+    level = fmt.headingLevel()
+    if level:
+        return f"heading{level}"
     if block.textList() is not None:
         return "item"
     return "quote" if fmt.hasProperty(QTextFormat.Property.BlockQuoteLevel) else "text"
@@ -64,7 +65,7 @@ def _style_text(cur: QTextCursor, blocks: list[QTextBlock], p: Palette) -> None:
     link.setForeground(QColor(p.accent))
     code.setFontFamilies(CODE_FONTS)
     code.setFontStyleHint(QFont.StyleHint.Monospace)
-    code.setBackground(QColor(p.window))
+    code.setBackground(QColor(p.chip_bg))
     # collected first: changing a format invalidates the fragment iterators
     changes = [(pos, length, link if fmt.isAnchor() else code) for block in blocks
                for pos, length, fmt in _fragments(block) if fmt.isAnchor() or fmt.fontFixedPitch()]
@@ -73,17 +74,34 @@ def _style_text(cur: QTextCursor, blocks: list[QTextBlock], p: Palette) -> None:
         cur.mergeCharFormat(fmt)
 
 
+def _heading_char_format(block: QTextBlock) -> QTextCharFormat:
+    """Keep Markdown headings proportional inside a compact translator card."""
+    level = block.blockFormat().headingLevel()
+    chars = QTextCharFormat()
+    chars.setFontWeight(QFont.Weight.Bold)
+    chars.setProperty(QTextFormat.Property.FontSizeAdjustment, 2 if level <= 1 else 1 if level <= 3 else 0)
+    return chars
+
+
 def _style_run(cur: QTextCursor, kind: str, first: QTextBlock, last: QTextBlock, p: Palette) -> None:
     """Neighbouring blocks of one kind are formatted with one edit: a code block may have 1000s."""
     fmt, start, end = QTextBlockFormat(), first.position(), last.position() + last.length() - 1
     chars: QTextCharFormat | None = None
-    gap = {"heading": HEADING_GAP, "item": ITEM_GAP, "code": 0, "empty": 0}.get(kind, PARAGRAPH_GAP)
+    is_heading = kind.startswith("heading")
+    gap = HEADING_GAP if is_heading else {"item": ITEM_GAP, "code": 0, "empty": 0}.get(kind, PARAGRAPH_GAP)
     fmt.setTopMargin(gap)
     fmt.setBottomMargin(0)
     if kind == "empty":     # Qt puts one after every table
         fmt.setLineHeight(1, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+    elif is_heading:
+        chars = _heading_char_format(first)
     elif kind == "code":
-        fmt.setBackground(QColor(p.window))
+        # Qt's Markdown importer enables non-breakable lines on code fences, which clips long lines
+        # when horizontal scrollbars are disabled.
+        fmt.setNonBreakableLines(False)
+        fmt.setBackground(QColor(p.code_bg))
+        fmt.setLeftMargin(10)
+        fmt.setRightMargin(10)
         chars = QTextCharFormat()
         chars.setFontFamilies(CODE_FONTS)
         chars.setFontStyleHint(QFont.StyleHint.Monospace)
@@ -96,7 +114,7 @@ def _style_run(cur: QTextCursor, kind: str, first: QTextBlock, last: QTextBlock,
     if chars is not None:
         cur.mergeCharFormat(chars)
     edge = QTextBlockFormat()   # the first line of a run is where the space above belongs
-    edge.setTopMargin(0 if start == 0 else HEADING_GAP if kind == "heading" else 0 if kind == "empty" else PARAGRAPH_GAP)
+    edge.setTopMargin(0 if start == 0 else HEADING_GAP if is_heading else 0 if kind == "empty" else PARAGRAPH_GAP)
     cur.setPosition(start)
     cur.mergeBlockFormat(edge)
 
@@ -113,21 +131,22 @@ def _style_table(cur: QTextCursor, table: QTextTable, p: Palette) -> None:
     fmt.setBorderBrush(QBrush(QColor(p.border)))
     fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
     fmt.setBorderCollapse(True)
-    fmt.setCellPadding(5)
+    fmt.setCellPadding(6)
     fmt.setCellSpacing(0)
-    fmt.setTopMargin(PARAGRAPH_GAP)
-    fmt.setBottomMargin(0)
-    fmt.setWidth(QTextLength())
+    fmt.setTopMargin(10)
+    fmt.setBottomMargin(2)
+    fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
     table.setFormat(fmt)
     flat, bold = QTextBlockFormat(), QTextCharFormat()
     flat.setTopMargin(0)
     flat.setBottomMargin(0)
     bold.setFontWeight(QFont.Weight.Bold)
     _select(cur, table.firstPosition(), table.lastPosition())
+    cur.mergeBlockFormat(flat)
     for column in range(table.columns()):
         cell = table.cellAt(0, column)
         cell_format = cell.format()
-        cell_format.setBackground(QColor(p.window))
+        cell_format.setBackground(QColor(p.chip_bg))
         cell.setFormat(cell_format)
         _select(cur, cell.firstPosition(), cell.lastPosition())
         cur.mergeCharFormat(bold)

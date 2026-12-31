@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QScrollArea,
@@ -21,7 +22,7 @@ from ..config import Settings
 from ..i18n import tr
 from ..languages import LANGUAGE_CODES, LANGUAGES, display_name
 from ..platform import ocr
-from .widgets import Hint
+from .widgets import Hint, divider
 
 
 def _lang_combo(current: str) -> QComboBox:
@@ -29,20 +30,22 @@ def _lang_combo(current: str) -> QComboBox:
     for code in LANGUAGE_CODES:
         c.addItem(display_name(code), code)
     c.setCurrentIndex(max(0, c.findData(current)))
+    c.setMaximumWidth(280)
     return c
 
 
-def _choice_combo(items: list[tuple[str, str]], current: str) -> QComboBox:
+def _choice_combo(items: list[tuple[str, str]], current: str, max_width: int = 340) -> QComboBox:
     c = QComboBox()
     for value, label in items:
         c.addItem(label, value)
     c.setCurrentIndex(max(0, c.findData(current)))
+    c.setMaximumWidth(max_width)
     return c
 
 
 def _init_spin(box: QSpinBox | QDoubleSpinBox, value: float) -> None:
-    box.lineEdit().setTextMargins(5, 0, 0, 0)   # the stylesheet's padding does not reach the text
     box.setValue(value)  # type: ignore[arg-type]
+    box.setMaximumWidth(160)
 
 
 def ocr_language_choices(current: str) -> list[tuple[str, str]]:
@@ -69,9 +72,11 @@ class GeneralPage(QScrollArea):
         self.setWidgetResizable(True)
         self.setWidget(page)
         form = QFormLayout(page)
-        form.setContentsMargins(16, 8, 16, 16)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        for title, add_rows in (
+        form.setContentsMargins(22, 12, 22, 20)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        sections = (
             (tr("语言"), self._language_rows),
             (tr("划词翻译"), self._selection_rows),
             (tr("截图与文字识别"), self._ocr_rows),
@@ -79,7 +84,10 @@ class GeneralPage(QScrollArea):
             (tr("窗口与外观"), self._window_rows),
             (tr("查询历史"), self._history_rows),
             (tr("启动与网络"), self._system_rows),
-        ):
+        )
+        for idx, (title, add_rows) in enumerate(sections):
+            if idx > 0:
+                form.addRow(divider())
             heading = QLabel(title)
             heading.setObjectName("Section")
             form.addRow(heading)
@@ -90,9 +98,16 @@ class GeneralPage(QScrollArea):
         box = QCheckBox(label)
         box.setChecked(bool(getattr(self.settings, key)))
         self.checks[key] = box
-        form.addRow("", box)
         if needs:
+            indent = QWidget()
+            row = QHBoxLayout(indent)
+            row.setContentsMargins(20, 0, 0, 0)
+            row.setSpacing(0)
+            form.addRow("", indent)
+            row.addWidget(box)
             self._enable_with(needs, box)
+        else:
+            form.addRow("", box)
 
     def _enable_with(self, key: str, widget: QWidget) -> None:
         self.checks[key].toggled.connect(widget.setEnabled)
@@ -107,7 +122,7 @@ class GeneralPage(QScrollArea):
         # each language under its own name, whatever the current interface language is
         self.ui_language = _choice_combo(
             [("system", tr("跟随系统")), ("zh", LANGUAGES["zh-Hans"].name_zh), ("en", LANGUAGES["en"].name_en)],
-            self.settings.ui_language)
+            self.settings.ui_language, max_width=280)
         form.addRow(tr("界面语言"), self.ui_language)
         form.addRow("", Hint(tr("更改界面语言后需要重新启动 Easydict。")))
 
@@ -119,6 +134,7 @@ class GeneralPage(QScrollArea):
                         tr("仅在文本光标（I 形）下划选时显示图标（避免拖动文件等误触发）"), needs=mouse)
         self.popup_ignored_apps = QLineEdit(", ".join(self.settings.popup_ignored_apps))
         self.popup_ignored_apps.setPlaceholderText(tr("进程名用逗号分隔，例如 WindowsTerminal.exe, mstsc.exe"))
+        self.popup_ignored_apps.setMaximumWidth(420)
         form.addRow(tr("划词忽略应用"), self.popup_ignored_apps)
         self._enable_with(mouse, self.popup_ignored_apps)
         self._add_check(form, "restore_clipboard", tr("划词取词后恢复剪贴板原有内容"))
@@ -134,9 +150,10 @@ class GeneralPage(QScrollArea):
             engines.append(("rapidocr", tr("RapidOCR（离线，中文更准）") if ocr.rapidocr_installed()
                             else tr("RapidOCR（未安装）")))
         engines.append(("windows", tr("Windows 系统 OCR")))
-        self.ocr = _choice_combo(engines, engine)
+        self.ocr = _choice_combo(engines, engine, max_width=340)
         form.addRow(tr("OCR 引擎"), self.ocr)
-        self.ocr_language = _choice_combo(ocr_language_choices(self.settings.ocr_language), self.settings.ocr_language)
+        self.ocr_language = _choice_combo(ocr_language_choices(self.settings.ocr_language),
+                                          self.settings.ocr_language, max_width=340)
         form.addRow(tr("OCR 语言"), self.ocr_language)
         form.addRow("", Hint(tr("“自动”引擎：第一、第二语言是中文、英文、日文或常见西欧语言时用 RapidOCR，"
                                 "其他语言（如韩文、俄文）用 Windows 系统 OCR。OCR 语言只对 Windows 系统 OCR 生效，"
@@ -147,12 +164,12 @@ class GeneralPage(QScrollArea):
         self._add_check(form, "auto_copy_first_result", tr("自动复制第一个翻译结果"))
         self._add_check(form, "auto_play_word_audio", tr("查询单词时自动播放发音"))
         self.tts = _choice_combo([("youdao", tr("有道在线发音（英文）+ 系统语音")), ("system", tr("仅系统语音"))],
-                                 self.settings.tts_engine)
+                                 self.settings.tts_engine, max_width=340)
         form.addRow(tr("发音"), self.tts)
 
     def _window_rows(self, form: QFormLayout) -> None:
         self.theme = _choice_combo([("system", tr("跟随系统")), ("light", tr("浅色")), ("dark", tr("深色"))],
-                                   self.settings.theme)
+                                   self.settings.theme, max_width=280)
         form.addRow(tr("外观"), self.theme)
         self.font_size = QSpinBox()
         self.font_size.setRange(11, 22)
@@ -179,6 +196,7 @@ class GeneralPage(QScrollArea):
         self._add_check(form, "show_window_on_startup", tr("启动时显示窗口"))
         self.proxy = QLineEdit(self.settings.proxy)
         self.proxy.setPlaceholderText(tr("留空使用系统代理，例如 http://127.0.0.1:7890"))
+        self.proxy.setMaximumWidth(420)
         form.addRow(tr("网络代理"), self.proxy)
         self.timeout = QDoubleSpinBox()
         self.timeout.setRange(3, 120)

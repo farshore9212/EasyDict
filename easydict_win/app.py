@@ -12,7 +12,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QSignalBlocker, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QGuiApplication
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from . import APP_NAME, __version__
 from .capture import TextCapture
@@ -29,6 +29,7 @@ from .ui.query_window import QueryWindow
 from .ui.settings_dialog import HOTKEY_LABELS, SettingsDialog
 from .ui.theme import app_icon, current_palette, qt_palette, stylesheet, sync_color_scheme
 from .ui.tts import Speaker
+from .ui.widgets import TrayMenu
 
 log = logging.getLogger("easydict")
 
@@ -199,40 +200,35 @@ class EasydictApp(QObject):
             self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)
 
     def _hk(self, key: str) -> str:
-        seq = getattr(self.store.settings.hotkeys, key, "")
-        return f"\t{seq}" if seq else ""
+        return str(getattr(self.store.settings.hotkeys, key, ""))
 
     def _hotkey_bindings(self) -> dict[str, str]:
         hk = self.store.settings.hotkeys
         return {f.name: getattr(hk, f.name) for f in fields(hk)}
 
     def _build_tray_menu(self) -> None:
-        menu = QMenu()
+        menu = TrayMenu(self.palette)
         entries = [
-            (tr("输入翻译"), "input_translate", self.input_translate),
-            (tr("截图翻译"), "snip_translate", lambda: self.capture.snip_translate()),
-            (tr("静默截图 OCR"), "silent_ocr", lambda: self.capture.snip_translate(silent=True)),
-            (tr("翻译剪贴板"), "clipboard_translate", self.capture.clipboard_translate),
+            (tr("输入翻译"), "input_translate", "translate", self.input_translate),
+            (tr("截图翻译"), "snip_translate", "camera", lambda: self.capture.snip_translate()),
+            (tr("静默截图 OCR"), "silent_ocr", "camera", lambda: self.capture.snip_translate(silent=True)),
+            (tr("翻译剪贴板"), "clipboard_translate", "clipboard", self.capture.clipboard_translate),
         ]
-        for label, key, slot in entries:
-            act = QAction(label + self._hk(key), menu)
+        for label, key, ic_name, slot in entries:
+            act = menu.add_shortcut_action(label, self._hk(key), ic_name)
             act.triggered.connect(slot)
-            menu.addAction(act)
-        history = QAction(tr("查询历史…"), menu)
+        history = menu.add_shortcut_action(tr("查询历史…"), "", "history")
         history.triggered.connect(self.open_history)
-        menu.addAction(history)
         menu.addSeparator()
         self.mouse_action = QAction(tr("鼠标划词查询"), menu, checkable=True)
         self.mouse_action.setChecked(self.store.settings.mouse_select_translate)
         self.mouse_action.toggled.connect(self._toggle_mouse_select)
         menu.addAction(self.mouse_action)
-        settings = QAction(tr("设置…"), menu)
+        settings = menu.add_shortcut_action(tr("设置…"), "", "settings")
         settings.triggered.connect(lambda: self.open_settings())
-        menu.addAction(settings)
         menu.addSeparator()
-        quit_action = QAction(tr("退出"), menu)
+        quit_action = menu.add_shortcut_action(tr("退出"), "", "close")
         quit_action.triggered.connect(self.quit)
-        menu.addAction(quit_action)
         old = self.tray.contextMenu()
         self.tray.setContextMenu(menu)
         self._menu = menu
@@ -275,6 +271,9 @@ class EasydictApp(QObject):
         if recolor:         # renders every result again; another font size only needs a new layout
             self.window.apply_palette(self.palette)
             self.selection_popup.button.set_palette(self.palette)
+            if self.history_window is not None:
+                self.history_window.apply_palette(self.palette)
+            self._build_tray_menu()
         self.window.refresh_height()
 
     def apply_settings(self, initial: bool = False) -> None:
@@ -382,7 +381,7 @@ class EasydictApp(QObject):
 
     def open_history(self) -> None:
         if self.history_window is None:
-            win = HistoryWindow(self.history)
+            win = HistoryWindow(self.history, palette=self.palette)
             win.setWindowIcon(app_icon())
             win.requery_entry.connect(self._show_for_history)
             win.changed.connect(self.window.refresh_favorite)

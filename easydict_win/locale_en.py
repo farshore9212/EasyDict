@@ -380,4 +380,9 @@ EN: dict[str, str] = {
     "未知按键：{key}": "unknown key {key}",
     "缺少主键：{text}": "no key in {text}",
     "全局快捷键需要至少一个修饰键（或使用 F1–F24）": "a global hotkey needs at least one modifier (or an F-key)",
+    "词典": "Dictionary",
+    "翻译": "Translate",
+    "显示 / 隐藏密钥": "Show / hide secret",
+    "按下快捷键": "Press shortcut",
+    "打开所在目录": "Open folder",
 }

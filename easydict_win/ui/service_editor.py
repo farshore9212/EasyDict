@@ -18,12 +18,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from ..config import Settings
-from ..i18n import tr
+from ..i18n import N_, tr
 from ..net import AsyncLoopThread, preload_async_http
 from ..services import (
     AsyncQueryContext,
@@ -35,7 +36,15 @@ from ..services import (
     ServiceError,
     service_name,
 )
-from .widgets import Hint
+from .service_icons import service_pixmap
+from .theme import Palette, current_palette, icon
+from .widgets import Hint, divider, repolish
+
+_KIND_LABELS = {
+    "dict": N_("词典"),
+    "translate": N_("翻译"),
+    "ai": "AI",
+}
 
 
 class _TestBridge(QObject):
@@ -48,10 +57,12 @@ class ServiceEditor(QWidget):
     enabled_changed = Signal(bool)
 
     def __init__(self, cls: type[BaseService], settings: Settings, runner: AsyncLoopThread,
-                 http_factory: Callable[[], httpx.AsyncClient], enabled: bool = True) -> None:
+                 http_factory: Callable[[], httpx.AsyncClient], enabled: bool = True,
+                 palette: Palette | None = None) -> None:
         super().__init__()
         self.cls, self.settings, self.http_factory = cls, settings, http_factory
         self._runner = runner
+        self._palette = palette or current_palette(settings.theme)
         self.widgets: dict[str, QWidget] = {}
         self._bridge = _TestBridge(self)
         self._bridge.done.connect(self._test_done)
@@ -59,20 +70,51 @@ class ServiceEditor(QWidget):
         self._test_seq = 0
         self._testing = False
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setContentsMargins(16, 12, 16, 14)
+        lay.setSpacing(10)
+        lay.addLayout(self._create_header(cls, settings, enabled))
+        if cls.description:
+            lay.addWidget(Hint(tr(cls.description)))
+        lay.addWidget(divider())
+        form = self._create_form(cls)
+        lay.addLayout(form)
+        if not cls.config_fields:
+            lay.addWidget(Hint(tr("该服务无需配置。")))
+            lay.addWidget(self._create_test_row())
+        else:
+            form.addRow("", self._create_test_row())
+        lay.addStretch(1)
+
+    def _create_header(self, cls: type[BaseService], settings: Settings, enabled: bool) -> QHBoxLayout:
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
+        badge = QLabel()
+        badge.setPixmap(service_pixmap(cls.id, 22, dark=self._palette.name == "dark"))
+        badge.setFixedSize(22, 22)
         self.title = QLabel(f"<b>{html.escape(service_name(cls.id, settings))}</b>")
+        self.title.setObjectName("ServiceTitle")
+        kind_raw = _KIND_LABELS.get(cls.kind, "")
+        kind_pill = QLabel(tr(kind_raw) if kind_raw and kind_raw != "AI" else kind_raw)
+        kind_pill.setObjectName("KindPill")
+        kind_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.enable_check = QCheckBox(tr("启用此服务"))
         self.enable_check.setChecked(enabled)
         self.enable_check.toggled.connect(self.enabled_changed)
-        header.addWidget(self.title, 1)
-        header.addWidget(self.enable_check)
-        lay.addLayout(header)
-        if cls.description:
-            lay.addWidget(Hint(tr(cls.description)))
+        vc = Qt.AlignmentFlag.AlignVCenter
+        header.addWidget(badge, 0, vc)
+        header.addWidget(self.title, 0, vc)
+        if kind_raw:
+            header.addWidget(kind_pill, 0, vc)
+        header.addStretch(1)
+        header.addWidget(self.enable_check, 0, vc)
+        return header
+
+    def _create_form(self, cls: type[BaseService]) -> QFormLayout:
         form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         # Labels differ a lot in length between languages and fonts: a row that does not
         # fit puts its field below the label instead of growing past the dialog.
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -81,31 +123,59 @@ class ServiceEditor(QWidget):
             self.widgets[f.key] = w
             if f.kind == "bool":
                 form.addRow("", w)
+            elif f.required:
+                lbl = QLabel(f"{html.escape(tr(f.label))} <span style='color:{self._palette.error};'>*</span>")
+                lbl.setTextFormat(Qt.TextFormat.RichText)
+                form.addRow(lbl, w)
             else:
-                form.addRow(tr(f.label) + ("*" if f.required else ""), w)
+                form.addRow(tr(f.label), w)
             if f.help:
                 form.addRow("", Hint(tr(f.help)))
-        lay.addLayout(form)
-        if not cls.config_fields:
-            lay.addWidget(Hint(tr("该服务无需配置。")))
-        row = QHBoxLayout()
+        return form
+
+    def _create_test_row(self) -> QWidget:
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 4, 0, 0)
+        row.setSpacing(10)
         self.test_btn = QPushButton(tr("测试"))
+        self.test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.test_btn.clicked.connect(self.run_test)
         self.cancel_test_btn = QPushButton(tr("取消测试"))
+        self.cancel_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_test_btn.clicked.connect(self.cancel_test)
         self.cancel_test_btn.hide()
         self.test_result = QLabel("")
         self.test_result.setTextFormat(Qt.TextFormat.PlainText)
         self.test_result.setWordWrap(True)
-        self.test_result.setObjectName("Secondary")
-        row.addWidget(self.test_btn)
-        row.addWidget(self.cancel_test_btn)
+        self.test_result.setObjectName("TestResult")
+        self.test_result.hide()
+        row.addWidget(self.test_btn, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.cancel_test_btn, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.test_result, 1)
-        lay.addLayout(row)
-        lay.addStretch(1)
+        return holder
+
+    def _set_test_result(self, text: str, status: str) -> None:
+        self.test_result.setText(text)
+        if self.test_result.property("edStatus") != status:
+            self.test_result.setProperty("edStatus", status)
+            repolish(self.test_result)
+        self.test_result.setVisible(bool(text))
 
     def _value(self, f: ConfigField) -> Any:
         return self.settings.service_option(self.cls.id, f.key, f.default)
+
+    def _attach_secret_toggle(self, line: QLineEdit) -> None:
+        p = self._palette
+        act = line.addAction(icon("eye", p.secondary, 15), QLineEdit.ActionPosition.TrailingPosition)
+        act.setToolTip(tr("显示 / 隐藏密钥"))
+
+        def toggle() -> None:
+            reveal = line.echoMode() != QLineEdit.EchoMode.Normal
+            line.setEchoMode(QLineEdit.EchoMode.Normal if reveal else QLineEdit.EchoMode.PasswordEchoOnEdit)
+            act.setIcon(icon("eye-off" if reveal else "eye", p.secondary, 15))
+
+        act.triggered.connect(toggle)
 
     def _make_field(self, f: ConfigField) -> QWidget:
         val = self._value(f)
@@ -130,6 +200,8 @@ class ServiceEditor(QWidget):
             line.setPlaceholderText(tr(f.placeholder))
         if f.kind == "secret":
             line.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+            line.setCursorPosition(0)
+            self._attach_secret_toggle(line)
         return line
 
     def apply(self) -> None:
@@ -166,7 +238,7 @@ class ServiceEditor(QWidget):
                 self.test_btn.setEnabled(True)
                 self.cancel_test_btn.hide()
                 if self.test_result.text() == tr("测试中…"):
-                    self.test_result.setText("")
+                    self._set_test_result("", "")
             except RuntimeError:  # widget already destroyed
                 pass
 
@@ -179,7 +251,7 @@ class ServiceEditor(QWidget):
         self._testing = True
         self.test_btn.setEnabled(False)
         self.cancel_test_btn.show()
-        self.test_result.setText(tr("测试中…"))
+        self._set_test_result(tr("测试中…"), "")
         text = "hello" if service.kind == "dict" else "Hello, world! This is a test."
         req = QueryRequest(text, "en", "zh-Hans", "en")
 
@@ -229,6 +301,6 @@ class ServiceEditor(QWidget):
         try:
             self.test_btn.setEnabled(True)
             self.cancel_test_btn.hide()
-            self.test_result.setText(msg)
+            self._set_test_result(msg, "success" if ok else "error")
         except RuntimeError:  # widget already destroyed
             pass
