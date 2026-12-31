@@ -5,8 +5,8 @@ not append. Lasting rules belong in [AGENTS.md](AGENTS.md) or `docs/`.
 
 ## Current goal
 
-Two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en) on
-`claude/keen-mccarthy-czy855` — complete and CI-verified, waiting for owner review / fast-forward decision.
+None in progress. Two-pass visual and interaction UI polish across all windows and states (light/dark, zh/en) is
+complete, CI-verified, and synced to `main` (unreleased under `## 未发布`).
 
 ## Progress
 
@@ -27,7 +27,8 @@ To check on a real Windows desktop (not verifiable by Linux offscreen frames or 
 
 - Glance at the polished UI in both light and dark themes on Win11 with native DWM frames, real Segoe UI /
   Microsoft YaHei UI rendering, multi-monitor mixed-DPI screenshot overlay, and audible TTS playback.
-- Fast-forward `main` or cut a release only when the owner explicitly asks.
+- Cut a release only when the owner explicitly asks (use a non-`[skip ci]` release commit per
+  [docs/release-and-ci.md](docs/release-and-ci.md)).
 
 Known gaps, not scheduled:
 
